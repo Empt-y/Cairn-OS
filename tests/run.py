@@ -11,7 +11,7 @@ def check(name, ok, detail=""):
 
 # The rules in docs/DESIGN.md that can be checked by reading the source.
 ALLOWED = {"hal", "heap", "rt", "breakout"}
-for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
     toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
     name = folder.split("/")[-1]
     if name not in ALLOWED:
@@ -20,6 +20,8 @@ for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio"] + [f"apps/{a}" fo
 check("unsafe code is forbidden by default", 'unsafe_code = "forbid"' in open(f"{ROOT}/Cargo.toml").read())
 lock = open(f"{ROOT}/Cargo.lock").read()
 check("no third-party crates", "source =" not in lock, lock)
+run = subprocess.run(["cargo", "test", "-q", "-p", "heap", "-p", "zstd"], cwd=ROOT, capture_output=True, text=True)
+check("the parts that need no computer pass their own tests", run.returncode == 0, run.stdout + run.stderr)
 
 vm = VM()
 out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")

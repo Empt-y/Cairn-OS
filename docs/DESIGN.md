@@ -34,7 +34,7 @@ So everything here is Rust for now. What rule 6 means until that changes:
   can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
   the descriptor code in `virtio`, and the services.
 - Until it can run inside Cairn, write a Rattle twin of such a part, run it on Linux
-  and compare the two on the same input. `rattle/` has the first, for `heap`. Prove
+  and compare the two on the same input. `rattle/` has them, for `heap` and `zstd` so far. Prove
   the twins once the full compiler can be built.
 - Making Rattle run without Linux is stage 5.
 

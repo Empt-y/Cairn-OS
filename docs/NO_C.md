@@ -13,7 +13,7 @@ Rust's own support library does hold some objects built from C. None are used.
 
 | What | Where the C is | Instead |
 |---|---|---|
-| zstd, for reading LCHFS | The `zstd` crate wraps the C library | Our own decoder: pure logic over bytes, so ideal for Rattle |
+| zstd, for reading LCHFS | The `zstd` crate wraps the C library | Done: our own decoder in `zstd/`, with a Rattle twin. Writing LCHFS will need a compressor too |
 | BLAKE3 | The `blake3` crate builds C and assembly by default | Its `pure` option, or our own checked against the official tests |
 | Post-quantum and other cryptography | Many crates wrap C libraries | Only crates in pure Rust |
 | TPM keys | `tss-esapi` wraps a C library | Talk to the TPM directly, later |
@@ -26,7 +26,7 @@ Rust's own support library does hold some objects built from C. None are used.
 | LLVM and LLD, inside Rust's compiler | C++ | Rattle's own compiler makes machine code and links without LLVM. For Rust code meanwhile, try Cranelift, a code generator in Rust |
 | Rattle's proof tool, AnTT | Rust, with one C memory allocator (mimalloc) | It is built by Rust, so by LLVM. Replace the allocator, then build it with Cranelift or port it to Rattle |
 | Bash and the other tools that Rattle's first stage uses | C | A small build tool of our own |
-| QEMU, Python | C | Only for testing, and never part of Cairn. Real hardware is the way out |
+| QEMU, Python | C | Only for testing, and never part of Cairn. Real hardware is the way out. Python's zstd made `zstd/tests/streams.txt`, and `against_reference.py` compares ours with it |
 | Linux or Windows | C | Build Cairn on Cairn |
 
 ## Underneath

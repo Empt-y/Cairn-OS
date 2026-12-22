@@ -7,6 +7,7 @@ Cairn, so for now each part here is a twin of a Rust part. It runs on Linux, and
 | Part | Twin of | What is compared |
 |---|---|---|
 | `heap/` | `heap/src/lib.rs` | The address given for each of 20,000 random steps of allocating and freeing |
+| `zstd/` | `zstd/src` | The length and hash of the output, or the error, for each stream in `zstd/tests`: whole, with too little room, and after 60 random changes |
 
 **Nothing is proved yet.** The first-stage compiler skips proofs, and also doesn't
 check borrows. The full compiler does both, and needs a bigger machine: Rattle's
@@ -28,7 +29,8 @@ On Linux, with 8 GB of memory:
 The three settings keep it within memory, and make it slower. With 16 GB, try without
 them. Then:
 
-    rattle/compare.sh                         # in Cairn's folder
+    rattle/compare.sh                         # in Cairn's folder: every part
+    rattle/compare.sh zstd                    # or only one
     rattle/build.sh FILE.rt PROGRAM           # to compile any one file
 
 The first run compiles Rattle's core library, which took 51 minutes on two cores.

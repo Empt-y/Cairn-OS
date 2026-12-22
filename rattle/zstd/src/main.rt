@@ -1,0 +1,1137 @@
+//! Cairn's Zstandard decoder (`zstd/src`), in Rattle.
+//!
+//! It has the same functions as the Rust one, which explains the format. The
+//! differences are small: bytes are copied one at a time, and what the Rust one
+//! gets from the standard library is written out here.
+//!
+//! `main` checks that the two agree. `compare.sh` gives it the streams in
+//! `zstd/tests` and a digest of what Rust makes of them, both as they are and after
+//! 60 random changes to each.
+
+const MAX_BLOCK: usize = 131072;
+
+#[derive(Clone, Copy)]
+enum Error {
+    Truncated,
+    NotZstd,
+    Unsupported,
+    DictionaryNeeded,
+    OutputFull,
+    BlockTooBig,
+    BadTable,
+    NoEarlierTable,
+    BadBitstream,
+    NotEnoughLiterals,
+    BadDistance,
+    WrongSize,
+    WrongChecksum,
+}
+
+/// The power of two at or below `value`, which mustn't be zero.
+fn log2(value: u32) -> u32 {
+    31 - value.leading_zeros()
+}
+
+/// `count` bytes (at most 8) from `at`, lowest first.
+fn number(data: &[u8], at: usize, count: usize) -> Result<u64, Error> {
+    if at > data.len() || data.len() - at < count {
+        return Err(Error::Truncated);
+    }
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < count {
+        value = value | ((data[at + i] as u64) << (8 * i));
+        i += 1;
+    }
+    Ok(value)
+}
+
+// Bits: zstd/src/bits.rs
+
+#[derive(Drop)]
+struct Forward<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+/// The next `count` bits (at most 16). Bits beyond the end read as zero.
+fn peek_forward(bits: &Forward, count: u32) -> u32 {
+    let first = bits.at / 8;
+    let mut word: u32 = 0;
+    let mut i = 0;
+    while i < 3 {
+        if first + i < bits.data.len() {
+            word = word | ((bits.data[first + i] as u32) << (8 * i));
+        }
+        i += 1;
+    }
+    (word >> (bits.at % 8)) & ((1u32 << count) - 1)
+}
+
+fn read_forward(bits: &mut Forward, count: u32) -> u32 {
+    let value = peek_forward(bits, count);
+    bits.at += count as usize;
+    value
+}
+
+#[derive(Drop)]
+struct Backward<'a> {
+    data: &'a [u8],
+    left: usize,
+}
+
+/// The data ends below the highest 1 of the last byte.
+fn start_backward<'a>(data: &'a [u8]) -> Result<Backward<'a>, Error> {
+    if data.len() == 0 {
+        return Err(Error::Truncated);
+    }
+    let last = data[data.len() - 1];
+    if last == 0 {
+        return Err(Error::BadBitstream);
+    }
+    let padding = last.leading_zeros() as usize + 1;
+    Ok(Backward { data: data, left: data.len() * 8 - padding })
+}
+
+/// `count` bits (at most 32) starting `start` bits into the data.
+fn bits_from(data: &[u8], start: usize, count: u32) -> u64 {
+    let first = start / 8;
+    let mut word: u64 = 0;
+    let mut i = 0;
+    while i < 8 && first + i < data.len() {
+        word = word | ((data[first + i] as u64) << (8 * i));
+        i += 1;
+    }
+    (word >> (start % 8)) & ((1u64 << count) - 1)
+}
+
+/// The next `count` bits (at most 32). Missing low bits read as zero.
+fn peek(bits: &Backward, count: u32) -> u32 {
+    let wanted = count as usize;
+    if bits.left < wanted {
+        let have = bits.left as u32;
+        return (bits_from(bits.data, 0, have) << (count - have)) as u32;
+    }
+    bits_from(bits.data, bits.left - wanted, count) as u32
+}
+
+fn skip(bits: &mut Backward, count: u32) -> Result<(), Error> {
+    let count = count as usize;
+    if count > bits.left {
+        return Err(Error::BadBitstream);
+    }
+    bits.left -= count;
+    Ok(())
+}
+
+fn read(bits: &mut Backward, count: u32) -> Result<u32, Error> {
+    let value = peek(bits, count);
+    skip(bits, count)?;
+    Ok(value)
+}
+
+// FSE: zstd/src/fse.rs
+
+#[derive(Drop)]
+struct Distribution {
+    rows: [i16; 256],
+    symbols: usize,
+    log: u32,
+}
+
+/// One value from 0 to `highest`. The smallest are written with one bit fewer.
+fn read_up_to(bits: &mut Forward, highest: u32) -> u32 {
+    let width = log2(highest) + 1;
+    let short = (1u32 << width) - 1 - highest;
+    let low_mask = (1u32 << (width - 1)) - 1;
+    let value = peek_forward(bits, width);
+    if (value & low_mask) < short {
+        bits.at += (width - 1) as usize;
+        value & low_mask
+    } else {
+        bits.at += width as usize;
+        if value > low_mask { value - short } else { value }
+    }
+}
+
+/// Runs of unused symbols. Returns how many symbols that makes.
+fn skip_unused(bits: &mut Forward, symbols: usize, max_symbols: usize) -> Result<usize, Error> {
+    let mut symbols = symbols;
+    loop {
+        let more = read_forward(bits, 2) as usize;
+        symbols += more;
+        if symbols > max_symbols {
+            return Err(Error::BadTable);
+        }
+        if more < 3 {
+            return Ok(symbols);
+        }
+    }
+}
+
+fn read_distribution(data: &[u8], max_log: u32, max_symbols: usize) -> Result<(Distribution, usize), Error> {
+    let mut bits = Forward { data: data, at: 0 };
+    let log = read_forward(&mut bits, 4) + 5;
+    if log > max_log {
+        return Err(Error::BadTable);
+    }
+    let mut rows = [0i16; 256];
+    let mut symbols = 0;
+    let mut left = 1i32 << log;
+    while left > 0 {
+        if symbols >= max_symbols {
+            return Err(Error::BadTable);
+        }
+        let count = read_up_to(&mut bits, left as u32 + 1) as i32 - 1;
+        rows[symbols] = count as i16;
+        symbols += 1;
+        left -= if count < 0 { 1 } else { count };
+        if count == 0 {
+            symbols = skip_unused(&mut bits, symbols, max_symbols)?;
+        }
+    }
+    let used = (bits.at + 7) / 8;
+    if used > data.len() {
+        return Err(Error::Truncated);
+    }
+    Ok((Distribution { rows: rows, symbols: symbols, log: log }, used))
+}
+
+fn fixed_distribution(given: &[i16], log: u32) -> Distribution {
+    let mut rows = [0i16; 256];
+    let mut i = 0;
+    while i < given.len() {
+        rows[i] = given[i];
+        i += 1;
+    }
+    Distribution { rows: rows, symbols: given.len(), log: log }
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    symbol: u8,
+    bits: u8,
+    base: u16,
+}
+
+#[derive(Drop)]
+struct Table {
+    rows: [Row; 512],
+    log: u32,
+}
+
+fn new_table() -> Table {
+    Table { rows: [Row { symbol: 0, bits: 0, base: 0 }; 512], log: 0 }
+}
+
+/// The rarest symbols take single rows from the bottom up. Returns how many
+/// rows that leaves.
+fn place_rarest(table: &mut Table, given: &Distribution, next: &mut [u16; 256], size: usize) -> usize {
+    let mut free = size;
+    let mut symbol = 0;
+    while symbol < given.symbols {
+        if given.rows[symbol] < 0 {
+            free -= 1;
+            table.rows[free].symbol = symbol as u8;
+            next[symbol] = 1;
+        } else {
+            next[symbol] = given.rows[symbol] as u16;
+        }
+        symbol += 1;
+    }
+    free
+}
+
+/// The others are scattered over the first `free` rows.
+fn scatter(table: &mut Table, given: &Distribution, free: usize, size: usize) {
+    let step = (size >> 1) + (size >> 3) + 3;
+    let mut at = 0;
+    let mut symbol = 0;
+    while symbol < given.symbols {
+        let mut i = 0;
+        while i < given.rows[symbol] {
+            table.rows[at].symbol = symbol as u8;
+            at = (at + step) & (size - 1);
+            while at >= free && free > 0 {
+                at = (at + step) & (size - 1);
+            }
+            i += 1;
+        }
+        symbol += 1;
+    }
+}
+
+fn build_table(table: &mut Table, given: &Distribution) {
+    let size = 1usize << given.log;
+    table.log = given.log;
+    let mut next = [0u16; 256];
+    let free = place_rarest(table, given, &mut next, size);
+    scatter(table, given, free, size);
+    let mut i = 0;
+    while i < size {
+        let symbol = table.rows[i].symbol as usize;
+        let share = next[symbol] as u32;
+        next[symbol] += 1;
+        let bits = given.log - log2(share);
+        table.rows[i].bits = bits as u8;
+        table.rows[i].base = ((share << bits) - size as u32) as u16;
+        i += 1;
+    }
+}
+
+fn start_state(table: &Table, bits: &mut Backward) -> Result<usize, Error> {
+    Ok(read(bits, table.log)? as usize)
+}
+
+fn advance(table: &Table, state: usize, bits: &mut Backward) -> Result<usize, Error> {
+    let row = table.rows[state];
+    Ok(row.base as usize + read(bits, row.bits as u32)? as usize)
+}
+
+// Huffman codes: zstd/src/huffman.rs
+
+const MAX_BITS: u32 = 11;
+
+#[derive(Clone, Copy)]
+struct Code {
+    byte: u8,
+    bits: u8,
+}
+
+#[derive(Drop)]
+struct Codes {
+    rows: [Code; 2048],
+    log: u32,
+}
+
+#[derive(Drop)]
+struct Weights {
+    of: [u8; 256],
+    count: usize,
+}
+
+fn read_weights(data: &[u8]) -> Result<(Weights, usize), Error> {
+    if data.len() == 0 {
+        return Err(Error::Truncated);
+    }
+    let head = data[0] as usize;
+    let mut weights = Weights { of: [0u8; 256], count: 0 };
+    let plain = head >= 128;
+    let used = if plain { 1 + (head - 126) / 2 } else { 1 + head };
+    if data.len() < used {
+        return Err(Error::Truncated);
+    }
+    if plain {
+        weights.count = head - 127;
+        let mut i = 0;
+        while i < weights.count {
+            let pair = data[1 + i / 2];
+            weights.of[i] = if i % 2 == 0 { pair >> 4 } else { pair & 15 };
+            i += 1;
+        }
+    } else {
+        read_packed(&mut weights, &data[1..used])?;
+    }
+    Ok((weights, used))
+}
+
+/// Two states take turns until the bits run out.
+fn read_packed(weights: &mut Weights, data: &[u8]) -> Result<(), Error> {
+    let (given, used) = read_distribution(data, 6, 256)?;
+    let mut table = new_table();
+    build_table(&mut table, &given);
+    let mut bits = start_backward(&data[used..])?;
+    let mut current = start_state(&table, &mut bits)?;
+    let mut other = start_state(&table, &mut bits)?;
+    loop {
+        if weights.count + 2 > 255 {
+            return Err(Error::BadTable);
+        }
+        let row = table.rows[current];
+        weights.of[weights.count] = row.symbol;
+        weights.count += 1;
+        if row.bits as usize > bits.left {
+            weights.of[weights.count] = table.rows[other].symbol;
+            weights.count += 1;
+            return Ok(());
+        }
+        let next = advance(&table, current, &mut bits)?;
+        current = other;
+        other = next;
+    }
+}
+
+/// The rows that the given weights fill.
+fn count_rows(weights: &Weights) -> Result<u32, Error> {
+    let mut rows: u32 = 0;
+    let mut i = 0;
+    while i < weights.count {
+        if weights.of[i] as u32 > MAX_BITS {
+            return Err(Error::BadTable);
+        }
+        rows += (1u32 << weights.of[i]) >> 1;
+        i += 1;
+    }
+    Ok(rows)
+}
+
+/// Adds the weight that was left out, and returns the longest code's bits.
+fn complete(weights: &mut Weights) -> Result<u32, Error> {
+    let rows = count_rows(weights)?;
+    if rows == 0 {
+        return Err(Error::BadTable);
+    }
+    let log = log2(rows) + 1;
+    if log > MAX_BITS {
+        return Err(Error::BadTable);
+    }
+    let missing = (1u32 << log) - rows;
+    if missing != 1u32 << log2(missing) {
+        return Err(Error::BadTable);
+    }
+    weights.of[weights.count] = log2(missing) as u8 + 1;
+    weights.count += 1;
+    Ok(log)
+}
+
+/// Fills the rows of every byte with one weight. Returns where they end.
+fn fill_weight(codes: &mut Codes, weights: &Weights, weight: u32, log: u32, start: usize) -> usize {
+    let mut at = start;
+    let mut byte = 0;
+    while byte < weights.count {
+        if weights.of[byte] as u32 == weight {
+            let end = at + (1usize << (weight - 1));
+            while at < end {
+                codes.rows[at] = Code { byte: byte as u8, bits: (log + 1 - weight) as u8 };
+                at += 1;
+            }
+        }
+        byte += 1;
+    }
+    at
+}
+
+fn build_codes(codes: &mut Codes, weights: &mut Weights) -> Result<(), Error> {
+    let log = complete(weights)?;
+    let mut at = 0;
+    let mut weight: u32 = 1;
+    while weight <= log {
+        at = fill_weight(codes, weights, weight, log, at);
+        if weight == 1 && at < 2 {
+            return Err(Error::BadTable);
+        }
+        weight += 1;
+    }
+    codes.log = log;
+    Ok(())
+}
+
+fn decode_codes(codes: &Codes, data: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    let mut bits = start_backward(data)?;
+    let mut i = 0;
+    while i < out.len() {
+        let row = codes.rows[peek(&bits, codes.log) as usize];
+        skip(&mut bits, row.bits as u32)?;
+        out[i] = row.byte;
+        i += 1;
+    }
+    if bits.left != 0 {
+        return Err(Error::BadBitstream);
+    }
+    Ok(())
+}
+
+// Literals: zstd/src/literals.rs
+
+/// The kinds are 0 for raw, 1 for repeat, 2 for Huffman and 3 for the same table.
+#[derive(Clone, Copy)]
+struct LiteralsHeader {
+    kind: u64,
+    count: usize,
+    packed: usize,
+    four_streams: bool,
+    len: usize,
+}
+
+fn read_literals_header(block: &[u8]) -> Result<LiteralsHeader, Error> {
+    let first = number(block, 0, 1)?;
+    let kind = first & 3;
+    let format = (first >> 2) & 3;
+    if kind < 2 {
+        let len = if format == 1 { 2 } else if format == 3 { 3 } else { 1 };
+        let shift: u32 = if len == 1 { 3 } else { 4 };
+        let count = (number(block, 0, len)? >> shift) as usize;
+        let packed = if kind == 0 { count } else { 1 };
+        return Ok(LiteralsHeader { kind: kind, count: count, packed: packed, four_streams: false, len: len });
+    }
+    let len = if format < 2 { 3 } else if format == 2 { 4 } else { 5 };
+    let width: u32 = if format < 2 { 10 } else if format == 2 { 14 } else { 18 };
+    let head = number(block, 0, len)?;
+    let mask = (1u64 << width) - 1;
+    Ok(LiteralsHeader {
+        kind: kind,
+        count: ((head >> 4) & mask) as usize,
+        packed: ((head >> (4 + width)) & mask) as usize,
+        four_streams: format != 0,
+        len: len,
+    })
+}
+
+fn decode_literals(
+    block: &[u8],
+    max: usize,
+    codes: &mut Codes,
+    ready: &mut bool,
+    out: &mut [u8; 131072],
+) -> Result<(usize, usize), Error> {
+    let header = read_literals_header(block)?;
+    let count = header.count;
+    if count > max || count > out.len() {
+        return Err(Error::BlockTooBig);
+    }
+    if block.len() - header.len < header.packed {
+        return Err(Error::Truncated);
+    }
+    let end = header.len + header.packed;
+    let data = &block[header.len..end];
+    if header.kind < 2 {
+        let mut i = 0;
+        while i < count {
+            out[i] = if header.kind == 0 { data[i] } else { data[0] };
+            i += 1;
+        }
+    } else if header.kind == 2 {
+        let (mut weights, used) = read_weights(data)?;
+        *ready = false;
+        build_codes(codes, &mut weights)?;
+        *ready = true;
+        decode_streams(&data[used..], header.four_streams, codes, &mut out[..count])?;
+    } else {
+        if !*ready {
+            return Err(Error::NoEarlierTable);
+        }
+        decode_streams(data, header.four_streams, codes, &mut out[..count])?;
+    }
+    Ok((count, end))
+}
+
+fn decode_streams(data: &[u8], four: bool, codes: &Codes, out: &mut [u8]) -> Result<(), Error> {
+    let count = out.len();
+    if !four {
+        return decode_codes(codes, data, out);
+    }
+    let a = number(data, 0, 2)? as usize;
+    let b = number(data, 2, 2)? as usize;
+    let c = number(data, 4, 2)? as usize;
+    let streams = &data[6..];
+    if a + b + c > streams.len() {
+        return Err(Error::Truncated);
+    }
+    if count < 6 {
+        return Err(Error::BadBitstream);
+    }
+    let quarter = (count + 3) / 4;
+    decode_codes(codes, &streams[..a], &mut out[..quarter])?;
+    decode_codes(codes, &streams[a..a + b], &mut out[quarter..2 * quarter])?;
+    decode_codes(codes, &streams[a + b..a + b + c], &mut out[2 * quarter..3 * quarter])?;
+    decode_codes(codes, &streams[a + b + c..], &mut out[3 * quarter..])
+}
+
+// Sequences: zstd/src/sequences.rs
+
+#[derive(Clone, Copy)]
+struct Sequence {
+    literals: usize,
+    length: usize,
+    offset: u32,
+}
+
+#[derive(Drop)]
+struct Tables {
+    literals: Table,
+    offsets: Table,
+    lengths: Table,
+}
+
+static LITERAL_BASES: [u32; 36] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128,
+    256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536,
+];
+static LITERAL_BITS: [u8; 36] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12,
+    13, 14, 15, 16,
+];
+static LENGTH_BASES: [u32; 53] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099,
+    8195, 16387, 32771, 65539,
+];
+static LENGTH_BITS: [u8; 53] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+    1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+];
+static USUAL_LITERALS: [i16; 36] = [
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1,
+    -1, -1, -1,
+];
+static USUAL_OFFSETS: [i16; 29] =
+    [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
+static USUAL_LENGTHS: [i16; 53] = [
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+];
+
+/// How many sequences there are, and how many bytes said so.
+fn count_sequences(data: &[u8]) -> Result<(usize, usize), Error> {
+    let first = number(data, 0, 1)? as usize;
+    if first < 128 {
+        Ok((first, 1))
+    } else if first < 255 {
+        Ok((((first - 128) << 8) + number(data, 1, 1)? as usize, 2))
+    } else {
+        Ok((number(data, 1, 2)? as usize + 32512, 3))
+    }
+}
+
+/// What the format fixes about a table.
+#[derive(Clone, Copy)]
+struct Rules {
+    max_log: u32,
+    codes: usize,
+    usual_log: u32,
+}
+
+fn set_up(
+    table: &mut Table,
+    rules: Rules,
+    usual: &[i16],
+    mode: u8,
+    ready: bool,
+    data: &[u8],
+) -> Result<usize, Error> {
+    if mode == 0 {
+        build_table(table, &fixed_distribution(usual, rules.usual_log));
+        return Ok(0);
+    }
+    if mode == 1 {
+        let symbol = number(data, 0, 1)? as u8;
+        if symbol as usize >= rules.codes {
+            return Err(Error::BadTable);
+        }
+        table.rows[0] = Row { symbol: symbol, bits: 0, base: 0 };
+        table.log = 0;
+        return Ok(1);
+    }
+    if mode == 2 {
+        let (given, used) = read_distribution(data, rules.max_log, rules.codes)?;
+        build_table(table, &given);
+        return Ok(used);
+    }
+    if !ready {
+        return Err(Error::NoEarlierTable);
+    }
+    Ok(0)
+}
+
+/// Sets up all three tables. Returns the bytes that they took.
+fn set_up_all(data: &[u8], tables: &mut Tables, ready: &mut bool) -> Result<usize, Error> {
+    let modes = number(data, 0, 1)? as u8;
+    if modes & 3 != 0 {
+        return Err(Error::Unsupported);
+    }
+    let earlier = *ready;
+    *ready = false;
+    let mut at = 1;
+    let rules = Rules { max_log: 9, codes: 36, usual_log: 6 };
+    at += set_up(&mut tables.literals, rules, &USUAL_LITERALS, modes >> 6, earlier, &data[at..])?;
+    let rules = Rules { max_log: 8, codes: 32, usual_log: 5 };
+    at += set_up(&mut tables.offsets, rules, &USUAL_OFFSETS, (modes >> 4) & 3, earlier, &data[at..])?;
+    let rules = Rules { max_log: 9, codes: 53, usual_log: 6 };
+    at += set_up(&mut tables.lengths, rules, &USUAL_LENGTHS, (modes >> 2) & 3, earlier, &data[at..])?;
+    *ready = true;
+    Ok(at)
+}
+
+#[derive(Drop)]
+struct Reader<'a> {
+    bits: Backward<'a>,
+    literals: usize,
+    offsets: usize,
+    lengths: usize,
+    left: usize,
+}
+
+fn new_reader<'a>(data: &'a [u8], count: usize, tables: &Tables) -> Result<Reader<'a>, Error> {
+    let mut bits = start_backward(data)?;
+    let literals = start_state(&tables.literals, &mut bits)?;
+    let offsets = start_state(&tables.offsets, &mut bits)?;
+    let lengths = start_state(&tables.lengths, &mut bits)?;
+    Ok(Reader { bits: bits, literals: literals, offsets: offsets, lengths: lengths, left: count })
+}
+
+/// The next sequence. There has to be one.
+fn read_sequence(reader: &mut Reader, tables: &Tables) -> Result<Sequence, Error> {
+    let offset_code = tables.offsets.rows[reader.offsets].symbol as u32;
+    let length_code = tables.lengths.rows[reader.lengths].symbol as usize;
+    let literals_code = tables.literals.rows[reader.literals].symbol as usize;
+    let offset = (1u32 << offset_code) + read(&mut reader.bits, offset_code)?;
+    let length = LENGTH_BASES[length_code] + read(&mut reader.bits, LENGTH_BITS[length_code] as u32)?;
+    let literals = LITERAL_BASES[literals_code] + read(&mut reader.bits, LITERAL_BITS[literals_code] as u32)?;
+    reader.left -= 1;
+    if reader.left > 0 {
+        reader.literals = advance(&tables.literals, reader.literals, &mut reader.bits)?;
+        reader.lengths = advance(&tables.lengths, reader.lengths, &mut reader.bits)?;
+        reader.offsets = advance(&tables.offsets, reader.offsets, &mut reader.bits)?;
+    }
+    Ok(Sequence { literals: literals as usize, length: length as usize, offset: offset })
+}
+
+/// The last three distances, latest first.
+#[derive(Clone, Copy)]
+struct Recent {
+    first: u32,
+    second: u32,
+    third: u32,
+}
+
+fn resolve(recent: &mut Recent, sequence: Sequence) -> Result<usize, Error> {
+    let old = *recent;
+    let choice = sequence.offset + if sequence.literals == 0 { 1 } else { 0 };
+    let now = if sequence.offset > 3 {
+        Recent { first: sequence.offset - 3, second: old.first, third: old.second }
+    } else if choice == 1 {
+        old
+    } else if choice == 2 {
+        Recent { first: old.second, second: old.first, third: old.third }
+    } else if choice == 3 {
+        Recent { first: old.third, second: old.first, third: old.second }
+    } else {
+        Recent { first: old.first - 1, second: old.first, third: old.second }
+    };
+    if now.first == 0 {
+        return Err(Error::BadDistance);
+    }
+    *recent = now;
+    Ok(now.first as usize)
+}
+
+// Frames: zstd/src/frame.rs
+
+/// The length of a skippable frame, or 0 if this isn't one.
+fn skippable(data: &[u8]) -> Result<usize, Error> {
+    if number(data, 0, 4)? & 0xFFFFFFF0 != 0x184D2A50 {
+        return Ok(0);
+    }
+    let size = number(data, 4, 4)?;
+    if size > (data.len() - 8) as u64 {
+        return Err(Error::Truncated);
+    }
+    Ok(8 + size as usize)
+}
+
+#[derive(Clone, Copy)]
+struct FrameHeader {
+    has_size: bool,
+    content_size: u64,
+    window: u64,
+    checksum: bool,
+    len: usize,
+}
+
+fn read_window(data: &[u8]) -> Result<u64, Error> {
+    let byte = number(data, 5, 1)?;
+    let log = 10 + (byte >> 3);
+    if log > 31 {
+        return Err(Error::Unsupported);
+    }
+    Ok((1u64 << log) + (1u64 << log) / 8 * (byte & 7))
+}
+
+fn read_frame_header(data: &[u8]) -> Result<FrameHeader, Error> {
+    if number(data, 0, 4)? != 0xFD2FB528 {
+        return Err(Error::NotZstd);
+    }
+    let flags = number(data, 4, 1)?;
+    if flags & 8 != 0 {
+        return Err(Error::Unsupported);
+    }
+    let single_segment = flags & 32 != 0;
+    let mut window = if single_segment { 0 } else { read_window(data)? };
+    let mut at = if single_segment { 5 } else { 6 };
+    let id_len = (1usize << (flags & 3)) >> 1;
+    if number(data, at, id_len)? != 0 {
+        return Err(Error::DictionaryNeeded);
+    }
+    at += id_len;
+    let size_flag = flags >> 6;
+    let has_size = size_flag > 0 || single_segment;
+    let size_len = if has_size { 1usize << size_flag } else { 0 };
+    let mut size = number(data, at, size_len)?;
+    if size_len == 2 {
+        size += 256;
+    }
+    at += size_len;
+    if single_segment {
+        window = size;
+    }
+    Ok(FrameHeader { has_size: has_size, content_size: size, window: window, checksum: flags & 4 != 0, len: at })
+}
+
+/// The most that one block may hold, packed or unpacked.
+fn max_block(header: FrameHeader) -> usize {
+    if header.window < 131072 { header.window as usize } else { MAX_BLOCK }
+}
+
+// Decompressing: zstd/src/lib.rs
+
+fn decompress(input: &[u8], output: &mut [u8], scratch: &mut [u8; 131072]) -> Result<usize, Error> {
+    let mut read = 0;
+    let mut written = 0;
+    loop {
+        let len = skippable(&input[read..])?;
+        if len > 0 {
+            read += len;
+        } else {
+            let (used, made) = decode_frame(&input[read..], &mut output[written..], scratch)?;
+            read += used;
+            written += made;
+        }
+        if read == input.len() {
+            return Ok(written);
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Carried {
+    codes: Codes,
+    codes_ready: bool,
+    tables: Tables,
+    tables_ready: bool,
+    recent: Recent,
+}
+
+fn decode_frame(
+    input: &[u8],
+    output: &mut [u8],
+    scratch: &mut [u8; 131072],
+) -> Result<(usize, usize), Error> {
+    let header = read_frame_header(input)?;
+    if header.has_size && header.content_size > output.len() as u64 {
+        return Err(Error::OutputFull);
+    }
+    let (end, written) = decode_blocks(input, header, output, scratch)?;
+    if header.has_size && header.content_size != written as u64 {
+        return Err(Error::WrongSize);
+    }
+    if !header.checksum {
+        return Ok((end, written));
+    }
+    if number(input, end, 4)? != hash(&output[..written]) & 0xFFFFFFFF {
+        return Err(Error::WrongChecksum);
+    }
+    Ok((end + 4, written))
+}
+
+/// Decodes a frame's blocks. Returns where they end in the input and the output.
+fn decode_blocks(
+    input: &[u8],
+    header: FrameHeader,
+    output: &mut [u8],
+    scratch: &mut [u8; 131072],
+) -> Result<(usize, usize), Error> {
+    let max = max_block(header);
+    let mut carried = Carried {
+        codes: Codes { rows: [Code { byte: 0, bits: 0 }; 2048], log: 0 },
+        codes_ready: false,
+        tables: Tables { literals: new_table(), offsets: new_table(), lengths: new_table() },
+        tables_ready: false,
+        recent: Recent { first: 1, second: 4, third: 8 },
+    };
+    let mut read = header.len;
+    let mut written = 0;
+    loop {
+        let head = number(input, read, 3)? as usize;
+        let kind = (head >> 1) & 3;
+        let size = head >> 3;
+        read += 3;
+        if kind == 3 {
+            return Err(Error::Unsupported);
+        }
+        if size > max {
+            return Err(Error::BlockTooBig);
+        }
+        let stored = if kind == 1 { 1 } else { size };
+        if input.len() - read < stored {
+            return Err(Error::Truncated);
+        }
+        let data = &input[read..read + stored];
+        read += stored;
+        written = if kind == 2 {
+            decode_block(data, output, written, header, &mut carried, scratch)?
+        } else {
+            store_block(data, output, written, size, kind == 1)?
+        };
+        if head & 1 != 0 {
+            return Ok((read, written));
+        }
+    }
+}
+
+/// A block that isn't compressed, or is one byte to repeat.
+fn store_block(data: &[u8], output: &mut [u8], start: usize, size: usize, repeat: bool) -> Result<usize, Error> {
+    if output.len() - start < size {
+        return Err(Error::OutputFull);
+    }
+    let mut i = 0;
+    while i < size {
+        output[start + i] = if repeat { data[0] } else { data[i] };
+        i += 1;
+    }
+    Ok(start + size)
+}
+
+/// How far the output of a block may go, and what is wrong if it goes further.
+#[derive(Clone, Copy)]
+struct Limit {
+    end: usize,
+    error: Error,
+}
+
+fn decode_block(
+    block: &[u8],
+    output: &mut [u8],
+    start: usize,
+    header: FrameHeader,
+    carried: &mut Carried,
+    scratch: &mut [u8; 131072],
+) -> Result<usize, Error> {
+    let max = max_block(header);
+    let (literal_count, used) =
+        decode_literals(block, max, &mut carried.codes, &mut carried.codes_ready, scratch)?;
+    let rest = &block[used..];
+    let (count, used) = count_sequences(rest)?;
+    let rest = &rest[used..];
+    let limit = if output.len() - start < max {
+        Limit { end: output.len(), error: Error::OutputFull }
+    } else {
+        Limit { end: start + max, error: Error::BlockTooBig }
+    };
+    if count == 0 {
+        if rest.len() != 0 {
+            return Err(Error::BadBitstream);
+        }
+        return append(&scratch[..literal_count], output, start, limit);
+    }
+    let used = set_up_all(rest, &mut carried.tables, &mut carried.tables_ready)?;
+    let mut reader = new_reader(&rest[used..], count, &carried.tables)?;
+    let mut at = start;
+    let mut taken = 0;
+    while reader.left > 0 {
+        let sequence = read_sequence(&mut reader, &carried.tables)?;
+        if sequence.literals > literal_count - taken {
+            return Err(Error::NotEnoughLiterals);
+        }
+        if sequence.literals + sequence.length > limit.end - at {
+            return Err(limit.error);
+        }
+        at = append(&scratch[taken..taken + sequence.literals], output, at, limit)?;
+        taken += sequence.literals;
+        let distance = resolve(&mut carried.recent, sequence)?;
+        if distance > at || distance as u64 > header.window {
+            return Err(Error::BadDistance);
+        }
+        copy_back(output, at, distance, sequence.length);
+        at += sequence.length;
+    }
+    if reader.bits.left != 0 {
+        return Err(Error::BadBitstream);
+    }
+    append(&scratch[taken..literal_count], output, at, limit)
+}
+
+/// Adds literals to the output. Returns where it now ends.
+fn append(literals: &[u8], output: &mut [u8], at: usize, limit: Limit) -> Result<usize, Error> {
+    if literals.len() > limit.end - at {
+        return Err(limit.error);
+    }
+    let mut i = 0;
+    while i < literals.len() {
+        output[at + i] = literals[i];
+        i += 1;
+    }
+    Ok(at + literals.len())
+}
+
+/// One byte at a time, so that a copy may overlap itself.
+fn copy_back(output: &mut [u8], at: usize, distance: usize, length: usize) {
+    let mut i = 0;
+    while i < length {
+        output[at + i] = output[at + i - distance];
+        i += 1;
+    }
+}
+
+// XXH64: zstd/src/xxh64.rs
+
+const P1: u64 = 0x9E3779B185EBCA87;
+const P2: u64 = 0xC2B2AE3D27D4EB4F;
+const P3: u64 = 0x165667B19E3779F9;
+const P4: u64 = 0x85EBCA77C2B2AE63;
+const P5: u64 = 0x27D4EB2F165667C5;
+
+/// `count` bytes from `at`, which have to exist.
+fn word(data: &[u8], at: usize, count: usize) -> u64 {
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < count {
+        value = value | ((data[at + i] as u64) << (8 * i));
+        i += 1;
+    }
+    value
+}
+
+fn round(lane: u64, word: u64) -> u64 {
+    lane.wrapping_add(word.wrapping_mul(P2)).rotate_left(31).wrapping_mul(P1)
+}
+
+fn merge(hash: u64, lane: u64) -> u64 {
+    (hash ^ round(0, lane)).wrapping_mul(P1).wrapping_add(P4)
+}
+
+/// The part of the hash that takes 32 bytes at a time.
+fn hash_lanes(data: &[u8]) -> u64 {
+    let mut a = P1.wrapping_add(P2);
+    let mut b = P2;
+    let mut c: u64 = 0;
+    let mut d = 0u64.wrapping_sub(P1);
+    let mut at = 0;
+    while data.len() - at >= 32 {
+        a = round(a, word(data, at, 8));
+        b = round(b, word(data, at + 8, 8));
+        c = round(c, word(data, at + 16, 8));
+        d = round(d, word(data, at + 24, 8));
+        at += 32;
+    }
+    let sum = a.rotate_left(1).wrapping_add(b.rotate_left(7));
+    let sum = sum.wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
+    merge(merge(merge(merge(sum, a), b), c), d)
+}
+
+fn hash(data: &[u8]) -> u64 {
+    let len = data.len();
+    let mut at = len / 32 * 32;
+    let start = if at > 0 { hash_lanes(data) } else { P5 };
+    let mut hash = start.wrapping_add(len as u64);
+    while len - at >= 8 {
+        hash = hash ^ round(0, word(data, at, 8));
+        hash = hash.rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+        at += 8;
+    }
+    if len - at >= 4 {
+        hash = hash ^ word(data, at, 4).wrapping_mul(P1);
+        hash = hash.rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        at += 4;
+    }
+    while at < len {
+        hash = hash ^ (data[at] as u64).wrapping_mul(P5);
+        hash = hash.rotate_left(11).wrapping_mul(P1);
+        at += 1;
+    }
+    hash = (hash ^ (hash >> 33)).wrapping_mul(P2);
+    hash = (hash ^ (hash >> 29)).wrapping_mul(P3);
+    hash ^ (hash >> 32)
+}
+
+// The comparison. zstd/tests/streams.rs does the same in `digest_for_rattle`.
+
+/// Each stream, after its length in two bytes. `compare.sh` fills it in.
+static STREAMS: &[u8] = b"";
+/// What the Rust decoder's answers come to. `compare.sh` fills it in.
+const EXPECTED: u64 = 0;
+/// How many times each stream is damaged.
+const DAMAGED: usize = 60;
+const ROOM: usize = 327680;
+
+fn next(seed: u64) -> u64 {
+    let a = seed ^ (seed << 13);
+    let b = a ^ (a >> 7);
+    b ^ (b << 17)
+}
+
+fn digest(sum: u64, value: u64) -> u64 {
+    (sum ^ value).wrapping_mul(1099511628211)
+}
+
+fn code(error: Error) -> u64 {
+    match error {
+        Error::Truncated => 1,
+        Error::NotZstd => 2,
+        Error::Unsupported => 3,
+        Error::DictionaryNeeded => 4,
+        Error::OutputFull => 5,
+        Error::BlockTooBig => 6,
+        Error::BadTable => 7,
+        Error::NoEarlierTable => 8,
+        Error::BadBitstream => 9,
+        Error::NotEnoughLiterals => 10,
+        Error::BadDistance => 11,
+        Error::WrongSize => 12,
+        Error::WrongChecksum => 13,
+    }
+}
+
+/// Decodes one stream and adds the answer to the digest.
+fn try_one(sum: u64, data: &[u8], output: &mut [u8], scratch: &mut [u8; 131072]) -> u64 {
+    match decompress(data, output, scratch) {
+        Ok(len) => {
+            let sum = digest(digest(sum, len as u64), hash(&output[..len]));
+            if len == 0 {
+                return sum;
+            }
+            // The same again, with one byte too little room.
+            match decompress(data, &mut output[..len - 1], scratch) {
+                Ok(_) => 0,
+                Err(error) => digest(sum, code(error)),
+            }
+        }
+        Err(error) => digest(sum, code(error)),
+    }
+}
+
+/// Returns 0 if the two agree, 1 if they don't, and 2 if a stream is too long.
+fn main() -> u8 {
+    let mut scratch = [0u8; 131072];
+    let mut output = [0u8; 327680];
+    let mut data = [0u8; 2048];
+    let mut seed: u64 = 12345;
+    let mut sum: u64 = 14695981039346656037;
+    let mut at = 0;
+    while at < STREAMS.len() {
+        let len = STREAMS[at] as usize + STREAMS[at + 1] as usize * 256;
+        at += 2;
+        if len > data.len() {
+            return 2;
+        }
+        let mut i = 0;
+        while i < len {
+            data[i] = STREAMS[at + i];
+            i += 1;
+        }
+        at += len;
+        sum = try_one(sum, &data[..len], &mut output, &mut scratch);
+        let mut turn = 0;
+        while turn < DAMAGED {
+            seed = next(seed);
+            // Half of the damage is near the start, where the headers and tables are.
+            let near = if seed & 256 == 0 && len > 40 { 40 } else { len };
+            let place = ((seed >> 16) % near as u64) as usize;
+            let change = (seed & 255) as u8;
+            data[place] = data[place] ^ change;
+            sum = try_one(sum, &data[..len], &mut output, &mut scratch);
+            data[place] = data[place] ^ change;
+            turn += 1;
+        }
+    }
+    if sum == EXPECTED { 0 } else { 1 }
+}

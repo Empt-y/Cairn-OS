@@ -126,3 +126,7 @@ version = "0.1.0"
 dependencies = [
  "rt",
 ]
+
+[[package]]
+name = "zstd"
+version = "0.1.0"

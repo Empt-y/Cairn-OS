@@ -23,6 +23,9 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | The disk driver can't write | Reading LCHFS comes first, and a bug can't harm a drive that is never written |
 | 2026-12-22 | Drivers poll instead of taking interrupts | Every device interrupt stays blocked, which is simpler and safer. Costs some processor time |
 | 2026-12-22 | Owner: remove C and C++ entirely, tools included | See NO_C.md. It also rules out crates that wrap C libraries, cryptography included |
+| 2026-12-22 | Our own zstd decoder, without dictionaries or streaming | LCHFS needs neither |
+| 2026-12-22 | The zstd decoder is stricter than the reference | Damaged data should be noticed early. Ours always checks where Huffman streams end, that copies stay within the window, and that a compressed block isn't empty. The reference skips each of these at times |
+| 2026-12-22 | The zstd decoder accepts an FSE table with a single symbol | RFC 8878 rules it out in one place and allows it in another, the reference accepts it, and what it means is clear |
 
 ## Third-party crates
 

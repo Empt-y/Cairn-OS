@@ -8,17 +8,22 @@ UEFI boot, protected kernel memory, containers with slots, fair multitasking,
 memory limits, app loading at random addresses, messages between containers,
 services that start when needed, devices confined by the IOMMU, a read-only driver
 for virtio disks, shell, twelve apps in all, power off.
-`tests/run.py` passes, in QEMU only. `tests/no_c.py` finds no C in Cairn. The memory
-allocator's logic also exists in Rattle and agrees with the Rust one
-(`rattle/compare.sh`), without proofs so far.
+`tests/run.py` passes, in QEMU only. `tests/no_c.py` finds no C in Cairn.
+
+`zstd/` decompresses Zstandard data, which LCHFS uses. Nothing in Cairn calls it yet.
+It gives the same data as the reference on every valid stream tried, and
+`zstd/tests/against_reference.py` compares the two on damaged ones.
+
+The memory allocator's logic and the zstd decoder also exist in Rattle, and agree with
+the Rust ones (`rattle/compare.sh`), without proofs so far.
 
 ## Next
 
 1. Read a file from LCHFS.
 2. An NVMe driver, for real PCs.
-3. Rattle: more twins, such as `elf`, and a zstd decoder, which is needed for LCHFS
-   anyway and must not be the C one. Then build the full compiler on the owner's PC
-   (32 GB) and prove the heap twin.
+3. Rattle: more twins, such as `elf`. Then build the full compiler, which needs 32 GB,
+   and prove the twins, starting with `heap`.
+4. A zstd compressor, before LCHFS can be written to.
 
 ## Known gaps
 

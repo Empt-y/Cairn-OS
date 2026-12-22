@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "heap", "hal", "kernel", "rt", "virtio", "apps/*"]
+members = ["abi", "heap", "hal", "kernel", "rt", "virtio", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,3 +27,7 @@ codegen-units = 1
 
 [profile.dev]
 panic = "abort"
+
+# Its tests try every damaged bit, which takes far longer without this.
+[profile.dev.package.zstd]
+opt-level = 2

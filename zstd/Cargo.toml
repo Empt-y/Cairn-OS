@@ -1,0 +1,7 @@
+[package]
+name = "zstd"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
