@@ -14,6 +14,7 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | Timer polling for keyboard and serial | Simple and enough for typing. Disks will need interrupts |
 | 2026-12-22 | Owner: cryptography may use third-party crates | Home-made cryptography can pass its tests and still leak keys |
 | 2026-12-22 | Owner: hybrid key exchange is allowed, so X-Wing stays | An attacker has to break both halves. LCHFS already uses it |
+| 2026-12-22 | Owner: add a tiny hypervisor that guards the kernel, as stage 4 | A kernel bug could otherwise switch off memory protection. After the disk work, because it goes underneath without changing apps |
 
 ## Third-party crates
 

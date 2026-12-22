@@ -36,6 +36,38 @@ global list of files, and no setting that lets an app out.
 - No memory is ever both writable and executable, and code, heap and stack go
   at random addresses on every run.
 
+## The guard (stage 4, not built yet)
+
+Containers protect apps from each other. They rest on the kernel, so a serious
+kernel bug could switch the protection off. The guard is a very small hypervisor
+that the kernel runs on top of, and that it can't overrule. The idea comes from
+the PlayStation 5, whose hypervisor protects its kernel in this way.
+
+What it enforces, once the system has started:
+
+- The kernel's code can't change, and nothing else can run with the kernel's powers.
+- The processor's protection settings (write protection, no-execute, SMEP, SMAP)
+  can't be switched off.
+- The tables that limit which memory each device can reach (the IOMMU) can't be
+  loosened behind its back.
+
+How to keep it trustworthy:
+
+- **Tiny.** It has no drivers, no file system, no scheduler and no knowledge of
+  containers. Every request the kernel can make to it is a way in, so aim for
+  fewer than ten.
+- **Its own memory, shared with nobody.** Keep even its jump tables and stack out of
+  the kernel's reach. An early PlayStation 5 exploit used tables that the two shared.
+- **Waking from sleep is a fresh start.** Check and set up every processor again, and
+  trust nothing left in memory. A later PlayStation 5 exploit came in that way.
+  Until this is done, Cairn doesn't sleep.
+- **Open.** It doesn't hide the kernel's code. Being checkable is worth more here.
+
+It needs a processor with AMD-V and nested paging, or Intel VT-x and EPT. Without
+one, the system should still run and say plainly that the guard is off. If we later
+run whole systems such as Linux in a container, the guard has to take part, since
+only one hypervisor can be in charge.
+
 ## Memory safety
 
 Four crates may use `unsafe`:
@@ -93,10 +125,13 @@ Each ends in something that boots.
    pool made on Windows can be read here.
 3. **Writable LCHFS** directly on a disk, checked with its existing tests. Apps
    get folders as slots.
-4. **Language:** a fork of Rattle (Apache 2.0, unmaintained) that runs without
-   Linux. Then rewrite and prove small parts, starting with `heap` and `elf`.
+4. **Guard:** a tiny hypervisor beneath the kernel, described below. Done when
+   `breakout` attacks that start inside the kernel fail too.
+5. **Language:** a fork of Rattle (Apache 2.0, unmaintained) that runs without
+   Linux. Then rewrite and prove small parts, starting with `heap`, `elf` and
+   the guard.
    This is research and may fail, so nothing earlier depends on it.
-5. **The rest:** talking between containers, graphics, USB, networking, installing
+6. **The rest:** talking between containers, graphics, USB, networking, installing
    signed apps, and our own compiler running on it.
 
 ## LCHFS

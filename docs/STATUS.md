@@ -25,6 +25,8 @@ memory limits, app loading at random addresses, shell, six apps in all, power of
 - Apps come built into the kernel, unsigned.
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.
+- A serious bug in the kernel could switch off memory protection. The guard
+  (stage 4) is meant to stop that.
 - No defence against processor side channels such as Meltdown or Spectre. On
   processors with Meltdown, an app may be able to read kernel memory.
 - After a kernel panic, the message goes only to the serial port.
