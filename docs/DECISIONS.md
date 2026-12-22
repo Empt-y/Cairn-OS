@@ -27,6 +27,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | The zstd decoder is stricter than the reference | Damaged data should be noticed early. Ours always checks where Huffman streams end, that copies stay within the window, and that a compressed block isn't empty. The reference skips each of these at times |
 | 2026-12-22 | The zstd decoder accepts an FSE table with a single symbol | RFC 8878 rules it out in one place and allows it in another, the reference accepts it, and what it means is clear |
 | 2026-12-22 | The kernel switches off `syscall`, `sysenter` and the local descriptor table at start | Firmware may leave them on, and then any app could enter the kernel at an address that nobody chose. The tests start one computer with `syscall` already on |
+| 2026-12-22 | Owner: Cairn is open source, under Apache 2.0. LCHFS isn't | LCHFS's code and notes on how it works inside stay out of this repository. How the two fit together is still to be decided |
+| 2026-12-22 | Owner: later, a container for Linux apps, and a detachable one for local AI | Existing software can run without weakening the rest, and AI models can run on your own machine |
 
 ## Third-party crates
 

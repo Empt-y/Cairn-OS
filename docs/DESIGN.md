@@ -187,7 +187,8 @@ Each ends in something that boots.
    the guard.
    This is research and may fail, so nothing earlier depends on it.
 6. **The rest:** talking between containers, graphics, USB, networking, installing
-   signed apps, and our own compiler running on it.
+   signed apps, a container for Linux apps in the style of WSL, a detachable container
+   for local AI, and our own compiler running on it.
 
 ## LCHFS
 

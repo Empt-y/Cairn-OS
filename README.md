@@ -1,8 +1,61 @@
-# Cairn
+# Cairn OS
 
-An operating system written from scratch by AI, in which every app runs in its
-own container. Start with [the design](docs/DESIGN.md), then
-[what works and what comes next](docs/STATUS.md).
+An operating system designed from the ground up by AI, and written by it too: the
+kernel, the drivers and the apps. It aims to be safe by construction and easy to use
+without a manual.
+
+It is an early hobby project. Today it boots to a shell in QEMU, on 64-bit PCs with
+UEFI. It has never run on a real PC.
+
+## How it is designed
+
+**Every app runs in a container.** There is no other way to run one, and that includes
+the shell, the services and the drivers. A container has its own memory and a set of
+numbered slots, which hold everything it may use: the screen, the clock, a line to a
+service. It can't even name what it wasn't given, and the shell asks you before it
+gives an app anything beyond the screen and keyboard.
+
+**The kernel is small and memory safe.** Cairn is written in Rust, and `unsafe` is
+forbidden outside the few crates that can't do without it. There is no C or C++ in it, and
+there are no third-party crates. Parts are also being written in
+[Rattle](https://github.com/anthropics/rattle), a language whose code can be proved
+correct, which is to replace Rust wherever it can. Nothing is proved yet.
+
+**Drivers are apps too.** The PC's IOMMU limits each device to the memory that its driver
+shares with it. If a driver or its device reaches for more, it is stopped, and
+everything else carries on.
+
+**Cryptography is post-quantum.** Nothing may rest on RSA or elliptic curves alone.
+
+## The file system
+
+Cairn's main file system will be LCHFS, a separate project that is not open source and
+is not in this repository. It is a log-structured file system that finds data by its
+content:
+
+- Files are split into chunks, and each chunk is known by its BLAKE3 hash. The hash is
+  the chunk's address, and it also proves that the chunk is undamaged. Identical chunks
+  are stored once.
+- Nothing is overwritten in place. New data goes at the end of a log, and then a small
+  record switches to the new version of the whole tree. After a crash, the last complete
+  version is still there.
+- A snapshot is only a note of an earlier version, so making one copies nothing.
+- Chunks are compressed with Zstandard, and a disk can be encrypted.
+
+Cairn can't use it yet: so far it can only read raw blocks from a disk. The first piece is
+here, a Zstandard decoder in safe Rust with a twin in Rattle.
+
+## Planned
+
+- **A hypervisor beneath the kernel.** A very small guard, inspired by the PlayStation 5's,
+  that keeps the protections on even if the kernel itself has a serious bug.
+- **A container for Linux apps,** in the style of WSL, so that existing software can run
+  without weakening the rest of the system.
+- **A container for local AI.** Built in, for running AI models on your own machine, and
+  detachable from the rest of the system.
+
+[The design](docs/DESIGN.md) has the reasons and the stages, and [the status](docs/STATUS.md)
+says what works, what comes next and what is known to be missing.
 
 ## Build and run
 
@@ -32,3 +85,7 @@ To give it a disk to read, add a copy of any raw image:
 | `heap/` | The memory allocator that the kernel and apps share |
 | `rt/` | The library that apps are written with |
 | `apps/` | The apps. `hello` is the shortest example, and `notebook` shows a service |
+
+## Licence
+
+Cairn is under the [Apache 2.0](LICENSE) licence. LCHFS is not part of it.
