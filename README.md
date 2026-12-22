@@ -27,6 +27,7 @@ To give it a disk to read, add a copy of any raw image:
 | `kernel/` | Containers, requests, app loading, screen and keyboard. Safe Rust |
 | `abi/` | Every request that an app can make |
 | `virtio/` | The disk driver's workings. Safe Rust |
+| `rattle/` | Parts of Cairn in Rattle, compared with the Rust ones |
 | `heap/` | The memory allocator that the kernel and apps share |
 | `rt/` | The library that apps are written with |
 | `apps/` | The apps. `hello` is the shortest example, and `notebook` shows a service |

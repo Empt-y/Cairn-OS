@@ -149,4 +149,45 @@ mod tests {
         assert_eq!(heap.free_bytes(), SIZE);
         unsafe { assert!((*heap.first).size == SIZE && (*heap.first).next.is_null()) };
     }
+
+    /// The requests that the Rattle version replays, in rattle/heap/src/main.rt.
+    /// Prints a digest of the addresses, which `rattle/compare.sh` passes on to it.
+    #[test]
+    fn digest_for_rattle() {
+        const START: usize = 1 << 20;
+        const SIZE: usize = 1 << 18;
+        let layout = Layout::from_size_align(SIZE, START).unwrap();
+        let memory = unsafe { std::alloc::alloc(layout) } as usize;
+        let mut heap = Heap::new();
+        unsafe { heap.add(memory, SIZE) };
+        let mut seed = 12345u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut live = [None; 100];
+        let (mut sum, mut refused) = (0xCBF2_9CE4_8422_2325u64, 0);
+        for _ in 0..20_000 {
+            let place = (next() % 100) as usize;
+            if let Some((at, layout)) = live[place].take() {
+                unsafe { heap.free(at, layout) };
+            } else {
+                let size = (next() % 3000) as usize;
+                let layout = Layout::from_size_align(size, 1 << (next() % 10)).unwrap();
+                let at = heap.allocate(layout);
+                let known_as = if at.is_null() { 0 } else { at as usize - memory + START };
+                sum = (sum ^ known_as as u64).wrapping_mul(0x100_0000_01B3);
+                refused += at.is_null() as u32;
+                live[place] = (!at.is_null()).then_some((at, layout));
+            }
+        }
+        for (at, layout) in live.into_iter().flatten() {
+            unsafe { heap.free(at, layout) };
+        }
+        assert_eq!(heap.free_bytes(), SIZE);
+        println!("digest {sum} refused {refused}");
+        unsafe { std::alloc::dealloc(memory as *mut u8, layout) };
+    }
 }

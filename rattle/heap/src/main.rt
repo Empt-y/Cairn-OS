@@ -1,0 +1,152 @@
+//! The logic of Cairn's memory allocator (`heap/src/lib.rs`), in Rattle.
+//!
+//! It keeps the free blocks in a sorted table instead of inside the free memory,
+//! so it needs no raw pointers. It makes the same choices as the Rust one, and
+//! `main` checks that: it replays the requests that `compare.sh` generates from the
+//! same rule and compares a digest of every address that was given out.
+
+const MOST: usize = 128;
+const UNIT: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Block {
+    start: usize,
+    size: usize,
+}
+
+#[derive(Drop)]
+struct Heap {
+    /// The free blocks by address, none of which touch: the first `count` of these.
+    free: [Block; 128],
+    count: usize,
+}
+
+fn round_up(value: usize, unit: usize) -> usize {
+    (value.wrapping_add(unit).wrapping_sub(1)) / unit * unit
+}
+
+/// Put a block at place `at`, moving the later ones along.
+fn insert_at(heap: &mut Heap, at: usize, block: Block) {
+    let mut i = heap.count;
+    while i > at {
+        heap.free[i] = heap.free[i - 1];
+        i -= 1;
+    }
+    heap.free[at] = block;
+    heap.count += 1;
+}
+
+fn remove_at(heap: &mut Heap, at: usize) {
+    let mut i = at;
+    while i + 1 < heap.count {
+        heap.free[i] = heap.free[i + 1];
+        i += 1;
+    }
+    heap.count -= 1;
+}
+
+/// The first place that is big enough, or 0 if there is none.
+fn allocate(heap: &mut Heap, wanted: usize, align: usize) -> usize {
+    let size = round_up(if wanted == 0 { 1 } else { wanted }, UNIT);
+    let align = if align < UNIT { UNIT } else { align };
+    let mut i = 0;
+    while i < heap.count {
+        let block = heap.free[i];
+        let end = block.start + block.size;
+        let at = round_up(block.start, align);
+        if at + size <= end {
+            let after = at + size;
+            remove_at(heap, i);
+            if after < end {
+                insert_at(heap, i, Block { start: after, size: end - after });
+            }
+            if at > block.start {
+                insert_at(heap, i, Block { start: block.start, size: at - block.start });
+            }
+            return at;
+        }
+        i += 1;
+    }
+    0
+}
+
+fn release(heap: &mut Heap, start: usize, wanted: usize) {
+    let size = round_up(if wanted == 0 { 1 } else { wanted }, UNIT);
+    let mut i = 0;
+    while i < heap.count && heap.free[i].start < start {
+        i += 1;
+    }
+    let mut block = Block { start: start, size: size };
+    if i < heap.count && start + size == heap.free[i].start {
+        block.size = size + heap.free[i].size;
+        remove_at(heap, i);
+    }
+    if i > 0 && heap.free[i - 1].start + heap.free[i - 1].size == start {
+        heap.free[i - 1].size = heap.free[i - 1].size + block.size;
+    } else {
+        insert_at(heap, i, block);
+    }
+}
+
+const START: usize = 1048576;
+const SIZE: usize = 262144;
+const STEPS: usize = 20000;
+const LIVE: usize = 100;
+/// What the Rust allocator's addresses come to. `compare.sh` fills it in.
+const EXPECTED: u64 = 11354465971790061877;
+
+fn next(seed: u64) -> u64 {
+    let a = seed ^ (seed << 13);
+    let b = a ^ (a >> 7);
+    b ^ (b << 17)
+}
+
+fn digest(sum: u64, value: usize) -> u64 {
+    (sum ^ (value as u64)).wrapping_mul(1099511628211)
+}
+
+fn main() -> u8 {
+    let empty = Block { start: 0, size: 0 };
+    let mut heap = Heap { free: [empty; 128], count: 0 };
+    insert_at(&mut heap, 0, Block { start: START, size: SIZE });
+    let mut live = [empty; 100];
+    let mut seed: u64 = 12345;
+    let mut sum: u64 = 14695981039346656037;
+    let mut step = 0;
+    while step < STEPS {
+        // Each step picks one of the places: free what is there, or else fill it.
+        seed = next(seed);
+        let place = (seed % 100) as usize;
+        if live[place].start != 0 {
+            release(&mut heap, live[place].start, live[place].size);
+            live[place] = empty;
+        } else {
+            seed = next(seed);
+            let size = (seed % 3000) as usize;
+            seed = next(seed);
+            let align = 1usize << (seed % 10);
+            let at = allocate(&mut heap, size, align);
+            sum = digest(sum, at);
+            if at != 0 {
+                live[place] = Block { start: at, size: size };
+            }
+        }
+        step += 1;
+    }
+    // Free everything: it all has to come back as one block.
+    let mut place = 0;
+    while place < LIVE {
+        if live[place].start != 0 {
+            release(&mut heap, live[place].start, live[place].size);
+        }
+        place += 1;
+    }
+    let whole = heap.count == 1 && heap.free[0].start == START && heap.free[0].size == SIZE;
+    if !whole {
+        2
+    } else if sum != EXPECTED {
+        1
+    } else {
+        0
+    }
+}

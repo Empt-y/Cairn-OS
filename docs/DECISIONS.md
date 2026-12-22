@@ -22,6 +22,7 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | No IOMMU, no disk | A driver that could reach all memory would make containers meaningless. Revisit if real PCs turn out to need it |
 | 2026-12-22 | The disk driver can't write | Reading LCHFS comes first, and a bug can't harm a drive that is never written |
 | 2026-12-22 | Drivers poll instead of taking interrupts | Every device interrupt stays blocked, which is simpler and safer. Costs some processor time |
+| 2026-12-22 | Owner: remove C and C++ entirely, tools included | See NO_C.md. It also rules out crates that wrap C libraries, cryptography included |
 
 ## Third-party crates
 

@@ -19,6 +19,8 @@ These come from the project's owner. Changing one needs their say-so.
    or classical Diffie-Hellman alone. Hybrids that add a classical method to a
    post-quantum one are fine.
 6. **Rattle wherever possible.** Rust is only for what Rattle can't do yet.
+7. **No C or C++,** from the compiler to the maths library. [NO_C.md](NO_C.md)
+   lists what is left.
 
 `tests/run.py` checks what it can of rules 1, 2 and 4 on every run.
 
@@ -31,8 +33,9 @@ So everything here is Rust for now. What rule 6 means until that changes:
 - Keep logic apart from hardware, in plain functions over plain data, so that it
   can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
   the descriptor code in `virtio`, and the services.
-- Once a Rattle compiler can be built, prove a Rattle twin of such a part on Linux
-  and compare the two on the same input, even before it can run inside Cairn.
+- Until it can run inside Cairn, write a Rattle twin of such a part, run it on Linux
+  and compare the two on the same input. `rattle/` has the first, for `heap`. Prove
+  the twins once the full compiler can be built.
 - Making Rattle run without Linux is stage 5.
 
 ## Containers

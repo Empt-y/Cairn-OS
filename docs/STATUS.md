@@ -8,14 +8,17 @@ UEFI boot, protected kernel memory, containers with slots, fair multitasking,
 memory limits, app loading at random addresses, messages between containers,
 services that start when needed, devices confined by the IOMMU, a read-only driver
 for virtio disks, shell, twelve apps in all, power off.
-`tests/run.py` passes, in QEMU only.
+`tests/run.py` passes, in QEMU only. `tests/no_c.py` finds no C in Cairn. The memory
+allocator's logic also exists in Rattle and agrees with the Rust one
+(`rattle/compare.sh`), without proofs so far.
 
 ## Next
 
 1. Read a file from LCHFS.
 2. An NVMe driver, for real PCs.
-3. Rattle: build AnTT and its first-stage compiler, and try it on `heap`. The owner
-   has to approve the build where auto mode blocks it.
+3. Rattle: more twins, such as `elf`, and a zstd decoder, which is needed for LCHFS
+   anyway and must not be the C one. Then build the full compiler on the owner's PC
+   (32 GB) and prove the heap twin.
 
 ## Known gaps
 
