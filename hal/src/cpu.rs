@@ -198,7 +198,24 @@ pub(crate) unsafe fn init() {
         if features.0 & 1 << 20 != 0 { cr4 |= 1 << 21 } // or touch it by accident
         if features.1 & 1 << 2 != 0 { cr4 |= 1 << 11 } // apps can't read where tables are
         asm!("mov cr0, {}", "mov cr4, {}", in(reg) cr0, in(reg) cr4);
+        close_other_ways_in();
         start_timer();
+    }
+}
+
+/// Apps enter the kernel through `CALL` alone. The processor has other ways, which
+/// firmware may have left open, and which would run code we didn't choose with the
+/// kernel's powers.
+fn close_other_ways_in() {
+    // SAFETY: every 64-bit CPU has these two registers, and nothing here uses what they
+    // switch off. An empty local table can't be used at all.
+    unsafe {
+        // `syscall`: the lowest bit of EFER.
+        asm!("rdmsr", "and eax, -2", "wrmsr", in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _);
+        // `sysenter`: a code segment of zero makes it fail.
+        asm!("wrmsr", in("ecx") 0x174u32, in("eax") 0, in("edx") 0);
+        // Gates in a local descriptor table.
+        asm!("lldt {:x}", in(reg) 0);
     }
 }
 

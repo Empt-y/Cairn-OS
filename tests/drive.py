@@ -4,16 +4,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE", "/usr/share/ovmf/OVMF.fd")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48"):
-        """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out."""
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False):
+        """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out.
+        `syscall` starts the computer with that instruction switched on, as some firmware may leave it."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
         self.dir = tempfile.mkdtemp()
+        if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
         self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-cpu", cpu, "-m", str(memory),
             "-bios", FIRMWARE, "-drive", f"format=raw,file=fat:rw:{self.dir}/esp", "-display", "none", "-net", "none",
             "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
+        if syscall: self._switch_on_syscall()
         self.banner = self.until(limit=60)
     def _connect(self, name):
         for _ in range(200):
@@ -21,6 +24,15 @@ class VM:
                 s = socket.socket(socket.AF_UNIX); s.connect(f"{self.dir}/{name}"); s.settimeout(.05); return s
             except OSError: time.sleep(.05)
         raise RuntimeError("QEMU did not start")
+    def _switch_on_syscall(self):
+        "Set the lowest bit of EFER, which is register 32 (hex 20) to QEMU's debugger, and let the computer start."
+        debug = self._connect("debug"); debug.settimeout(5)
+        def ask(text):
+            debug.sendall(f"${text}#{sum(text.encode()) % 256:02x}".encode()); answer = b""
+            while not re.search(rb"\$[^#]*#..", answer): answer += debug.recv(4096)
+            debug.sendall(b"+"); return re.search(rb"\$([^#]*)#", answer)[1].decode()
+        assert ask("P20=0100000000000000") == "OK" and ask("p20").startswith("01"), "QEMU's debugger refused"
+        ask("D"); debug.close()
     def until(self, pattern=r"\r\n> $", limit=15):
         "Everything printed until `pattern` appears at the end."
         out, end = "", time.time() + limit

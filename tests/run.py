@@ -50,7 +50,8 @@ for _ in range(3): vm.run("hello"); vm.run("breakout read"); vm.run("pest", limi
 before = numbers()
 attacks = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
            "stack": "may not change", "null": "isn't its own", "port": "control the computer", "halt": "control the computer",
-           "sse": "instruction that isn't allowed", "memory": "because of a problem"}
+           "sse": "instruction that isn't allowed", "syscall": "instruction that isn't allowed",
+           "sysenter": "instruction that isn't allowed", "memory": "because of a problem"}
 for attack, reason in attacks.items():
     out = vm.run(f"breakout {attack}", limit=40)
     check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
@@ -123,6 +124,9 @@ for name, options in (("39-bit IOMMU", dict(iommu="aw-bits=39")),):
     vm = VM(disk=image.name, **options); out = vm.run("drive", "y"); check(f"works with a {name}", "holds 2 MB" in out, out)
     vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check(f"and confines the drive with it", "reach memory" in out, out); vm.close()
 vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y"); check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
+
+vm = VM(syscall=True); out = vm.run("breakout syscall", "y")
+check("an app can't use `syscall`, even if the firmware left it on", "isn't allowed" in out and "Hello!" in vm.run("hello"), out); vm.close()
 
 for memory, cpu in ((96, "qemu64"), (4096, "max")):
     vm = VM(memory=memory, cpu=cpu)

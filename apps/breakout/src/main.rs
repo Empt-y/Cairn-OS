@@ -17,6 +17,8 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("port", "talk to hardware directly"),
     ("halt", "switch off interrupts"),
     ("sse", "look in registers other apps may have used"),
+    ("syscall", "enter the kernel by a way it doesn't use"),
+    ("sysenter", "enter the kernel by an older way"),
     ("slots", "use permissions it wasn't given"),
     ("pointer", "trick the kernel into writing for it"),
     ("channel", "misuse messages to another app"),
@@ -48,6 +50,8 @@ fn main(app: App) {
             "port" => asm!("out dx, al", in("dx") 0x64u16, in("al") 0xFEu8),
             "halt" => asm!("cli"),
             "sse" => asm!("movaps xmm0, xmm1"),
+            "syscall" => asm!("syscall", out("rcx") _, out("r11") _),
+            "sysenter" => asm!("sysenter"),
             "slots" => {
                 // Every request, on every slot, as if it held whatever is needed.
                 let mut got = 0;
