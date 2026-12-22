@@ -12,7 +12,9 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | Slots, not users and permissions | What an app wasn't given, it can't name |
 | 2026-12-22 | x87 and SSE off for apps | They could carry data between containers. Turn on once they are saved and cleared |
 | 2026-12-22 | Timer polling for keyboard and serial | Simple and enough for typing. Disks will need interrupts |
+| 2026-12-22 | Owner: cryptography may use third-party crates | Home-made cryptography can pass its tests and still leak keys |
+| 2026-12-22 | Owner: hybrid key exchange is allowed, so X-Wing stays | An attacker has to break both halves. LCHFS already uses it |
 
 ## Third-party crates
 
-None.
+None yet. Cryptography is allowed; list each crate here with its version and purpose.

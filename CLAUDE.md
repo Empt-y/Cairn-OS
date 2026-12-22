@@ -3,4 +3,4 @@ docs/STATUS.md before changing anything.
 
 - Run ./build.sh and then python3 tests/run.py before saying that something works.
 - Record decisions in docs/DECISIONS.md, and update docs/STATUS.md at the end.
-- Ask the owner before adding a third-party crate or a new `unsafe` crate.
+- Ask the owner before adding a third-party crate that isn't for cryptography, or a new `unsafe` crate.

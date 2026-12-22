@@ -13,10 +13,11 @@ These come from the project's owner. Changing one needs their say-so.
 2. **Memory safe by design.** `unsafe` is forbidden except in the few crates that
    can't exist without it.
 3. **Intuitive to use.** Someone who has never seen it should manage without a manual.
-4. **No third-party crates unless absolutely essential.** Each exception is
-   recorded in DECISIONS.md, with why.
+4. **No third-party crates unless absolutely essential.** Cryptography is the one
+   standing exception. Each crate is recorded in DECISIONS.md, with why.
 5. **Post-quantum cryptography only.** Nothing may rest on RSA, elliptic curves
-   or classical Diffie-Hellman alone.
+   or classical Diffie-Hellman alone. Hybrids that add a classical method to a
+   post-quantum one are fine.
 
 `tests/run.py` checks what it can of rules 1, 2 and 4 on every run.
 
@@ -67,19 +68,21 @@ The kernel proper and all other apps are safe Rust. Its main ideas:
 
 | Purpose | Choice |
 |---|---|
-| Key exchange | ML-KEM (FIPS 203) |
+| Key exchange | X-Wing: ML-KEM-768 (FIPS 203) with X25519, as in LCHFS |
 | Signatures, including on apps and updates | ML-DSA (FIPS 204); SLH-DSA (FIPS 205) for long-lived root keys |
 | Encryption | 256-bit keys only: XChaCha20-Poly1305 |
 | Hashing | BLAKE3-256, as in LCHFS |
 
 There is one choice for each purpose and nothing to negotiate, so nothing can be
-talked down to a weaker one. Two consequences to know about:
+talked down to a weaker one.
 
-- X-Wing combines ML-KEM-768 with X25519. It is
-  as strong as ML-KEM even if X25519 falls. Whether such a hybrid fits rule 5 is
-  an open question for the owner.
-- Most websites still prove who they are with classical signatures. A browser
-  that follows rule 5 strictly couldn't open them.
+Cryptography comes from well-reviewed crates, never our own code. Use as few as
+possible, keep fixed copies in the project, and check them against the official
+test vectors. They must build without the standard library, and any `unsafe` in
+them stays inside the container or crate that uses them.
+
+One consequence of rule 5: most websites still prove who they are with classical
+signatures alone, so a browser that follows it strictly couldn't open them.
 
 ## Stages
 
