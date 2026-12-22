@@ -1,7 +1,7 @@
 //! The main loop, and every request an app can make.
 use crate::{apps::{App, APPS, SHELL}, console::Console, input::Input, NAME};
-use crate::container::{Container, Id, State, Thing};
-use abi::{call, text, Ending, Error, Kind};
+use crate::container::{Container, End, Id, Message, State, Thing};
+use abi::{call, text, Ending, Error, Kind, Received, MAX_MESSAGE, NOW};
 use alloc::{format, string::String, vec, vec::Vec};
 use hal::{Fault, Power, Trap, TICKS_PER_SECOND};
 
@@ -9,7 +9,7 @@ const MAX_CONTAINERS: usize = 64;
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
 
-pub struct Kernel { console: Console, input: Input, containers: Vec<Container>, turn: usize, next_id: Id }
+pub struct Kernel { console: Console, input: Input, containers: Vec<Container>, turn: usize, next_id: Id, next_channel: u64, next_message: u64 }
 
 type Answer = Result<u64, Error>;
 enum Reply {
@@ -27,7 +27,7 @@ impl From<Answer> for Reply {
 
 impl Kernel {
     pub fn new(console: Console) -> Self {
-        Kernel { console, input: Input::default(), containers: Vec::new(), turn: 0, next_id: 1 }
+        Kernel { console, input: Input::default(), containers: Vec::new(), turn: 0, next_id: 1, next_channel: 1, next_message: 0 }
     }
 
     pub fn run(mut self) -> ! {
@@ -75,7 +75,7 @@ impl Kernel {
                 State::Sleeping { since, ticks } if hal::ticks().wrapping_sub(since) >= ticks => c.answer(Ok(0)),
                 // Ctrl+C goes to whoever is waiting for the app in front, which
                 // decides what to do about it, or else to the prompt.
-                State::Waiting { .. } if interrupted && holds_keyboard => c.answer(Err(Error::Interrupted)),
+                State::Waiting { .. } | State::Sending(_) | State::Receiving { .. } if interrupted && holds_keyboard => c.answer(Err(Error::Interrupted)),
                 State::Reading { .. } if interrupted && c.parent == 0 => c.answer(Err(Error::Interrupted)),
                 _ => {}
             }
@@ -137,6 +137,99 @@ impl Kernel {
                 self.containers.retain(|c| c.id != child);
             }
         }
+        self.settle();
+    }
+
+    // ---- Messages ----------------------------------------------------------
+
+    /// Deliver every message that can be, and answer whoever waits in vain.
+    /// Nothing is ever stored here: a message goes straight from the sender's
+    /// memory to the receiver's once both are waiting.
+    fn settle(&mut self) {
+        while (0..self.containers.len()).any(|i| match self.containers[i].state {
+            State::Receiving { slots, at, room } => self.settle_receiver(i, slots, at, room),
+            State::Sending(m) if !self.is_held(m.through.other(), i) => {
+                self.containers[i].answer(Err(Error::Closed));
+                true
+            }
+            _ => false,
+        }) {}
+        for c in &mut self.containers {
+            if matches!(c.state, State::Sending(m) if m.now) {
+                c.answer(Err(Error::Busy));
+            }
+        }
+    }
+    /// Does anyone but container `i` hold this end?
+    fn is_held(&self, end: End, i: usize) -> bool {
+        self.containers.iter().enumerate().any(|(n, c)| n != i && c.slots.contains(&Some(Thing::Channel(end))))
+    }
+    /// True if anything changed.
+    fn settle_receiver(&mut self, to: usize, slots: u64, at: u64, room: usize) -> bool {
+        let ends: Vec<(usize, End)> = self.containers[to].slots.iter().enumerate()
+            .filter(|(slot, _)| slots >> slot & 1 == 1)
+            .filter_map(|(slot, thing)| if let Some(Thing::Channel(end)) = thing { Some((slot, *end)) } else { None })
+            .collect();
+        // Take the oldest message, so that nobody is kept waiting by a busier app.
+        let next = self.containers.iter().enumerate().filter(|(from, _)| *from != to).filter_map(|(from, c)| {
+            let State::Sending(m) = c.state else { return None };
+            let slot = ends.iter().find(|(_, end)| end.other() == m.through)?.0;
+            Some((m.order, from, slot, m))
+        }).min_by_key(|m| m.0);
+        let Some((_, from, slot, m)) = next else {
+            let gone = ends.iter().find(|(_, end)| !self.is_held(end.other(), to));
+            if let Some(&(slot, _)) = gone {
+                let nothing = Received { from: slot, length: 0, channel: None, closed: true };
+                self.containers[to].answer(Ok(nothing.encode()));
+            }
+            return gone.is_some();
+        };
+
+        let bytes = self.read_bytes(from, m.at, m.length as u64);
+        let has_room = m.length <= room && (m.lend.is_none() || self.containers[to].has_free_slot());
+        match bytes {
+            Err(e) => self.containers[from].answer(Err(e)),
+            Ok(_) if !has_room => self.containers[from].answer(Err(Error::LimitReached)),
+            Ok(bytes) => {
+                if let Err(e) = self.write_bytes(to, at, room as u64, &bytes) {
+                    self.containers[to].answer(Err(e));
+                    return true;
+                }
+                let channel = m.lend.and_then(|end| {
+                    let slot = self.containers[to].free_slot()?;
+                    self.containers[to].slots[slot] = Some(Thing::Channel(end));
+                    Some(slot)
+                });
+                let received = Received { from: slot, length: m.length, channel, closed: false };
+                self.containers[to].answer(Ok(received.encode()));
+                match m.answer {
+                    Some((slot, room)) => self.containers[from].state = State::Receiving { slots: 1 << slot, at: m.at, room },
+                    None => self.containers[from].answer(Ok(0)),
+                }
+            }
+        }
+        true
+    }
+
+    /// SEND and CALL.
+    fn send(&mut self, i: usize, a: [u64; 4], lend: Option<u64>, now: bool, room: Option<u64>) -> Reply {
+        let c = &self.containers[i];
+        let Some(Thing::Channel(through)) = c.thing(a[0]) else { return Err(Error::NotAllowed).into() };
+        let lend = match lend.map(|slot| c.thing(slot)) {
+            None => None,
+            // Only channels can travel. Everything else is given when an app starts,
+            // so that what an app can do stays what its listing says.
+            Some(Some(Thing::Channel(end))) => Some(end),
+            Some(_) => return Err(Error::NotAllowed).into(),
+        };
+        if a[2] > MAX_MESSAGE as u64 || room.is_some_and(|r| r > MAX_MESSAGE as u64) {
+            return Err(Error::BadRequest).into();
+        }
+        self.next_message += 1;
+        Reply::Later(State::Sending(Message {
+            through, at: a[1], length: a[2] as usize, lend, now, order: self.next_message,
+            answer: room.map(|r| (a[0] as usize, r as usize)),
+        }))
     }
 
     /// End a container and all that it started. Its memory is freed here.
@@ -241,7 +334,7 @@ impl Kernel {
                 Some(Thing::Launcher) => match usize::try_from(a[1]).ok().and_then(|n| APPS.get(n)) {
                     Some(app) => {
                         let wants: u64 = app.wants.iter().map(|w| *w as u64).sum();
-                        self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}", app.name, app.about).as_bytes())
+                        self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}\n{}\n{}", app.name, app.about, app.offers, app.uses.join(",")).as_bytes())
                     }
                     None => Err(Error::NotFound),
                 },
@@ -266,12 +359,57 @@ impl Kernel {
                 _ => Err(Error::NotAllowed),
             }
             .into(),
+            call::CHANNEL => {
+                let channel = self.next_channel;
+                let c = &mut self.containers[i];
+                let ends = [false, true].map(|second| {
+                    let slot = c.free_slot()?;
+                    c.slots[slot] = Some(Thing::Channel(End { channel, second }));
+                    Some(slot)
+                });
+                match ends {
+                    [Some(first), Some(second)] => {
+                        self.next_channel += 1;
+                        Ok((first | second << 8) as u64)
+                    }
+                    [first, _] => {
+                        if let Some(slot) = first {
+                            c.slots[slot] = None;
+                        }
+                        Err(Error::LimitReached)
+                    }
+                }
+                .into()
+            }
+            call::SEND => {
+                let lend = (a[3] & 0xFF).checked_sub(1);
+                self.send(i, a, lend, a[3] & NOW != 0, None)
+            }
+            call::CALL => self.send(i, a, None, false, Some(a[3])),
+            call::RECEIVE => {
+                let all_channels = (0..64).filter(|s| a[0] >> s & 1 == 1)
+                    .all(|s| matches!(self.containers[i].thing(s), Some(Thing::Channel(_))));
+                if a[0] == 0 || !all_channels {
+                    Err(Error::NotAllowed).into()
+                } else {
+                    Reply::Later(State::Receiving { slots: a[0], at: a[1], room: a[2].min(MAX_MESSAGE as u64) as usize })
+                }
+            }
+            call::CLOSE => match thing(self) {
+                // A running child has to be stopped and waited for instead.
+                Some(Thing::Container(_)) | None => Err(Error::NotAllowed),
+                Some(_) => {
+                    self.containers[i].slots[a[0] as usize] = None;
+                    Ok(0)
+                }
+            }
+            .into(),
             _ => Err(Error::BadRequest).into(),
         }
     }
 
     fn read_bytes(&self, i: usize, at: u64, length: u64) -> Result<Vec<u8>, Error> {
-        if length > MAX_TEXT {
+        if length > MAX_TEXT.max(MAX_MESSAGE as u64) {
             return Err(Error::BadRequest);
         }
         let mut bytes = vec![0; length as usize];
@@ -294,11 +432,16 @@ impl Kernel {
         // A container can only pass on what it holds itself, and the new one gets
         // no more than its app says it wants.
         let mut things = Vec::new();
+        let mut channels = app.uses.len() + !app.offers.is_empty() as usize;
         for slot in (0..64).filter(|s| a[3] >> s & 1 == 1) {
             match self.containers[i].thing(slot).ok_or(Error::NotAllowed)? {
                 Thing::Container(_) => return Err(Error::NotAllowed),
                 Thing::Console { keyboard } if app.wants.contains(&Kind::Screen) => {
                     things.push(Thing::Console { keyboard: keyboard && app.wants.contains(&Kind::Keyboard) });
+                }
+                thing @ Thing::Channel(_) if channels > 0 => {
+                    channels -= 1;
+                    things.push(thing);
                 }
                 thing if app.wants.contains(&thing.kind()) => things.push(thing),
                 _ => {}
@@ -317,6 +460,8 @@ impl Kernel {
             State::Reading { .. } => "waiting for you",
             State::Sleeping { .. } => "sleeping",
             State::Waiting { .. } => "waiting for an app",
+            State::Sending(_) => "sending a message",
+            State::Receiving { .. } => "waiting for work",
             State::Ended(_) => "ended",
         };
         Ok(format!("{}\n{}\n{doing}\n{}\n{}", c.id, c.name, c.pages() * 4, c.turns * 1000 / TICKS_PER_SECOND))

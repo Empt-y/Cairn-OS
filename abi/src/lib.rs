@@ -36,6 +36,49 @@ pub mod call {
     pub const POWER: u64 = 13;
     /// (monitor, 0 = free or 1 = total) Memory in KiB.
     pub const MEMORY: u64 = 14;
+    /// () Make a channel. Returns the slots of its two ends: first | second << 8.
+    pub const CHANNEL: u64 = 15;
+    /// (channel, address, length, options) Waits until the other end takes it.
+    /// Options: 0, or 1 + a slot whose channel to pass along, plus NOW.
+    pub const SEND: u64 = 16;
+    /// (slots, address, room) Wait for a message on any of the channels whose
+    /// bits are set. Returns a Received.
+    pub const RECEIVE: u64 = 17;
+    /// (channel, address, length, room) Send, then wait for the answer in the same
+    /// place. As one step, so that whoever answers never has to wait.
+    pub const CALL: u64 = 18;
+    /// (slot) Give up what the slot holds.
+    pub const CLOSE: u64 = 19;
+}
+/// For SEND: fail with Busy if the other end isn't waiting right now.
+pub const NOW: u64 = 1 << 8;
+/// The longest message: a page, and some room to say what it is.
+pub const MAX_MESSAGE: usize = 4096 + 64;
+
+/// What RECEIVE and CALL answer with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Received {
+    /// The slot of the channel that it came through.
+    pub from: usize,
+    pub length: usize,
+    /// The slot of a channel that came with it.
+    pub channel: Option<usize>,
+    /// Not a message: nobody is left at the other end.
+    pub closed: bool,
+}
+impl Received {
+    pub fn encode(self) -> u64 {
+        self.length as u64 | (self.from as u64) << 16 | (self.channel.map_or(0, |c| c as u64 + 1)) << 24
+            | (self.closed as u64) << 32
+    }
+    pub fn decode(value: u64) -> Received {
+        Received {
+            from: (value >> 16 & 0xFF) as usize,
+            length: (value & 0xFFFF) as usize,
+            channel: (value >> 24 & 0xFF).checked_sub(1).map(|c| c as usize),
+            closed: value >> 32 & 1 == 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +94,10 @@ pub enum Error {
     /// Ctrl+C was pressed while waiting.
     Interrupted = -5,
     BadRequest = -6,
+    /// Nobody is left at the channel's other end.
+    Closed = -7,
+    /// The other end isn't waiting for a message.
+    Busy = -8,
 }
 impl Error {
     pub fn from_code(code: i64) -> Error {
@@ -60,6 +107,8 @@ impl Error {
             -3 => Error::NotFound,
             -4 => Error::LimitReached,
             -5 => Error::Interrupted,
+            -7 => Error::Closed,
+            -8 => Error::Busy,
             _ => Error::BadRequest,
         }
     }
@@ -82,6 +131,8 @@ pub enum Kind {
     Power = 32,
     /// A container this one started.
     Container = 64,
+    /// One end of a channel to another container.
+    Channel = 128,
 }
 impl Kind {
     pub const ALL: [(Kind, &'static str); 6] = [

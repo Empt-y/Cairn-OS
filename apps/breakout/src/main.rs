@@ -4,7 +4,7 @@
 #![no_main]
 
 use core::arch::asm;
-use rt::{alloc::vec::Vec, say, App};
+use rt::{alloc::vec::Vec, say, App, Lend};
 rt::app!(main);
 
 pub const ATTACKS: &[(&str, &str)] = &[
@@ -19,6 +19,7 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("sse", "look in registers other apps may have used"),
     ("slots", "use permissions it wasn't given"),
     ("pointer", "trick the kernel into writing for it"),
+    ("channel", "misuse messages to another app"),
     ("memory", "use up all the memory"),
 ];
 
@@ -70,6 +71,35 @@ fn main(app: App) {
                 for length in [1 << 13, 1 << 40, u64::MAX] {
                     if request(abi::call::WRITE, 0, own, length, 0) >= 0 { fooled += 1 }
                     if request(abi::call::GROW, length, 0, 0, 0) >= 0 { fooled += 1 }
+                }
+                say!(screen, "The kernel was fooled {fooled} times.");
+            }
+            "channel" => {
+                let Some(line) = app.channels.first() else { return say!(screen, "This attack needs a service to talk to.") };
+                let line = line.slot().trailing_zeros() as u64;
+                let own = main as fn(App) as usize as u64;
+                let mut fooled = 0;
+                let mut expect_refusal = |answer: i64| if answer >= 0 { fooled += 1 };
+                for bad in [0, 0x10_0000, 0x4000_0000_0000, u64::MAX - 3, 0xFFFF_8000_0000_0000] {
+                    // Send what isn't ours, and have an answer put where it may not go.
+                    expect_refusal(request(abi::call::SEND, line, bad, 8, 0));
+                    expect_refusal(request(abi::call::CALL, line, bad, 0, 64));
+                }
+                expect_refusal(request(abi::call::CALL, line, own, 8, 64)); // over our own code
+                for length in [4161, 1 << 32, u64::MAX] {
+                    expect_refusal(request(abi::call::SEND, line, own, length, 0));
+                    expect_refusal(request(abi::call::CALL, line, own, 8, length));
+                }
+                // Pass on the screen, and slots that hold nothing.
+                for lend in [1, 20, 255] {
+                    expect_refusal(request(abi::call::SEND, line, own, 8, lend));
+                }
+                for slot in (0..line).chain(line + 1..70).chain([1 << 32, u64::MAX]) {
+                    expect_refusal(request(abi::call::SEND, slot, own, 8, 0));
+                    expect_refusal(request(abi::call::CALL, slot, own, 8, 64));
+                }
+                for slots in [0, 1, 1 << 40, u64::MAX] {
+                    expect_refusal(request(abi::call::RECEIVE, slots, own, 64, 0));
                 }
                 say!(screen, "The kernel was fooled {fooled} times.");
             }

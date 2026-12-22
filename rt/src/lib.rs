@@ -6,7 +6,7 @@
 pub extern crate alloc;
 pub use abi::{key, text, Ending, Error, Kind};
 
-use abi::{call, SLOTS};
+use abi::{call, Received, MAX_MESSAGE, NOW, SLOTS};
 use alloc::{string::String, vec, vec::Vec};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -78,6 +78,9 @@ pub struct App {
     pub launcher: Option<Launcher>,
     pub monitor: Option<Monitor>,
     pub power: Option<Power>,
+    /// Channels, in the order they were given: a service's line to whoever started
+    /// it, or a line to each service that this app uses.
+    pub channels: Vec<Channel>,
     pub argument: String,
 }
 #[derive(Clone, Copy)]
@@ -107,6 +110,8 @@ impl App {
             launcher: find(Kind::Launcher).map(Launcher),
             monitor: find(Kind::Monitor).map(Monitor),
             power: find(Kind::Power).map(Power),
+            channels: (0..SLOTS as u64)
+                .filter(|&s| request(call::DESCRIBE, s, 0, 0, 0) == Ok(Kind::Channel as u64)).map(Channel).collect(),
             argument: request_text(call::ARGUMENT, [0; 2], 0).unwrap_or_default(),
         }
     }
@@ -115,6 +120,73 @@ impl App {
         let have = [self.screen.is_some(), self.keyboard.is_some(), self.clock.is_some(),
                     self.launcher.is_some(), self.monitor.is_some(), self.power.is_some()];
         Kind::ALL.iter().zip(have).filter(|(_, h)| *h).map(|(k, _)| k.1).collect()
+    }
+}
+
+/// One end of a channel. Dropping it closes this end.
+pub struct Channel(u64);
+impl Channel {
+    /// A new channel's two ends.
+    pub fn pair() -> Result<(Channel, Channel), Error> {
+        request(call::CHANNEL, 0, 0, 0, 0).map(|s| (Channel(s & 0xFF), Channel(s >> 8)))
+    }
+    /// Send, and wait until it has been taken.
+    pub fn send(&self, message: &[u8]) -> Result<(), Error> {
+        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, 0).map(|_| ())
+    }
+    /// Send a message with a channel. We keep our copy of it until it is dropped.
+    pub fn send_with(&self, message: &[u8], channel: &Channel) -> Result<(), Error> {
+        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, channel.0 + 1).map(|_| ())
+    }
+    /// Answer someone who is waiting. If they aren't, don't wait for them.
+    pub fn answer(&self, message: &[u8]) -> Result<(), Error> {
+        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, NOW).map(|_| ())
+    }
+    /// Ask something and wait for the answer.
+    pub fn call(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        if message.len() > MAX_MESSAGE {
+            return Err(Error::BadRequest);
+        }
+        let mut buffer = vec![0u8; MAX_MESSAGE];
+        buffer[..message.len()].copy_from_slice(message);
+        let answer = request(call::CALL, self.0, buffer.as_mut_ptr() as u64, message.len() as u64, MAX_MESSAGE as u64)?;
+        let r = Received::decode(answer);
+        if r.closed {
+            return Err(Error::Closed);
+        }
+        buffer.truncate(r.length);
+        Ok(buffer)
+    }
+}
+impl Drop for Channel {
+    fn drop(&mut self) {
+        let _ = request(call::CLOSE, self.0, 0, 0, 0);
+    }
+}
+
+/// Run a service. New clients arrive as channels on `control`, which is held by
+/// whoever started us. `reply` turns each request into its answer. Ends when
+/// `control` closes.
+pub fn serve(control: Channel, mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
+    let mut clients: Vec<Channel> = Vec::new();
+    let mut buffer = vec![0u8; MAX_MESSAGE];
+    loop {
+        let slots = clients.iter().fold(1 << control.0, |all, c| all | 1 << c.0);
+        let Ok(answer) = request(call::RECEIVE, slots, buffer.as_mut_ptr() as u64, MAX_MESSAGE as u64, 0) else { return };
+        let r = Received::decode(answer);
+        let channel = r.channel.map(|slot| Channel(slot as u64));
+        if r.from as u64 == control.0 {
+            if r.closed {
+                return;
+            }
+            clients.extend(channel);
+        } else if r.closed {
+            clients.retain(|c| c.0 != r.from as u64);
+        } else if let Some(client) = clients.iter().find(|c| c.0 == r.from as u64) {
+            // A client that asked with `call` is waiting. If one isn't, or has gone,
+            // that's its own loss. A channel that it sent is dropped, unused.
+            let _ = client.answer(&reply(&buffer[..r.length]));
+        }
     }
 }
 
@@ -185,7 +257,15 @@ impl Clock {
     }
 }
 /// An app that could be started.
-pub struct Available { pub name: String, pub about: String, wants: u64 }
+pub struct Available {
+    pub name: String,
+    pub about: String,
+    /// The service it runs for other apps, if any.
+    pub offers: Option<String>,
+    /// The services it would like to use.
+    pub uses: Vec<String>,
+    wants: u64,
+}
 impl Available {
     pub fn wants(&self) -> Vec<(Kind, &'static str)> {
         Kind::ALL.into_iter().filter(|(k, _)| self.wants & *k as u64 != 0).collect()
@@ -196,7 +276,9 @@ impl Launcher {
         (0..).map_while(|n| request_text(call::APP, [self.0, n], 1).ok()).filter_map(|text| {
             let mut lines = text.lines().map(String::from);
             let (name, wants, about) = (lines.next()?, lines.next()?.parse().ok()?, lines.next()?);
-            Some(Available { name, wants, about })
+            let offers = lines.next().filter(|o| !o.is_empty());
+            let uses = lines.next().unwrap_or_default();
+            Some(Available { name, wants, about, offers, uses: uses.split(',').filter(|u| !u.is_empty()).map(String::from).collect() })
         }).collect()
     }
     /// Start an app and lend it some of what we hold, as numbers from `Lend`.
@@ -207,7 +289,7 @@ impl Launcher {
 /// Something that can be lent to an app being started.
 pub trait Lend { fn slot(&self) -> u64; }
 macro_rules! lend { ($($t:ty)*) => { $(impl Lend for $t { fn slot(&self) -> u64 { 1 << self.0 } })* } }
-lend!(Screen Keyboard Clock Launcher Monitor Power);
+lend!(Screen Keyboard Clock Launcher Monitor Power Channel);
 
 impl Running {
     /// Wait for it to end. Err(Interrupted) means Ctrl+C was pressed, and it still runs.
@@ -218,7 +300,7 @@ impl Running {
         request(call::STOP, self.0, 0, 0, 0).map(|_| ())
     }
 }
-pub struct Status { pub id: u32, pub name: String, pub doing: String, pub kib: u64, pub ms: u64 }
+pub struct Status { pub id: u64, pub name: String, pub doing: String, pub kib: u64, pub ms: u64 }
 impl Monitor {
     pub fn containers(&self) -> Vec<Status> {
         (0..).map_while(|n| request_text(call::CONTAINER, [self.0, n], 1).ok()).filter_map(|text| {

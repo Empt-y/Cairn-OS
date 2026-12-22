@@ -15,6 +15,9 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | Owner: cryptography may use third-party crates | Home-made cryptography can pass its tests and still leak keys |
 | 2026-12-22 | Owner: hybrid key exchange is allowed, so X-Wing stays | An attacker has to break both halves. LCHFS already uses it |
 | 2026-12-22 | Owner: add a tiny hypervisor that guards the kernel, as stage 4 | A kernel bug could otherwise switch off memory protection. After the disk work, because it goes underneath without changing apps |
+| 2026-12-22 | Messages are copied directly between two waiting containers | No kernel memory to fill or account for. Costs a sender some waiting |
+| 2026-12-22 | Only channels can travel in messages | Otherwise an app could end up with more than you agreed to |
+| 2026-12-22 | `breakout` lists the notes service | It needs a service to attack |
 
 ## Third-party crates
 

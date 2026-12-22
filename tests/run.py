@@ -32,7 +32,18 @@ check("a permission is asked for, and can be refused", "wasn't given the clock" 
 check("a permission can be granted", re.search(r"\d+ \w+ 20\d\d, \d\d:\d\d:\d\d", vm.run("clock", "y")))
 check("a mistyped name gets a suggestion", "Did you mean hello?" in vm.run("hllo"))
 
-for _ in range(3): vm.run("hello"); vm.run("breakout read")
+out = vm.run("note", "n"); check("a service can be refused", "wasn't allowed" in out and "notebook" not in vm.run("status"), out)
+check("an app can use a service", "Noted." in vm.run("note Buy milk", "y") and "Noted." in vm.run("note Call Mum"))
+out = vm.run("note"); check("the service remembers between runs", re.search(r"1 +Buy milk\n +2 +Call Mum", out), out)
+out = vm.run("status"); check("the service has a container of its own", re.search(r"notebook +waiting for work", out), out)
+out = vm.run("note remove 1"); check("a note can be removed", "Removed: Buy milk" in out and re.search(r"1 +Call Mum", vm.run("note")), out)
+out = vm.run("note remove 9"); check("a mistake is explained", "no such note" in out, out)
+out = vm.run("note " + "x" * 190); check("a long note works", "Noted" in out and "x" * 50 in vm.run("note"), out)
+out = vm.run("pest", "y", limit=60); check("a badly behaved client does no harm", "coped with everything" in out, out)
+check("notes survive it", re.search(r"1 +Call Mum\n +2 +x+$", vm.run("note").replace("\nxxx", "xxx")), vm.run("note"))
+vm.run("breakout read", "y")
+
+for _ in range(3): vm.run("hello"); vm.run("breakout read"); vm.run("pest", limit=60)
 before = numbers()
 attacks = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
            "stack": "may not change", "null": "isn't its own", "port": "control the computer", "halt": "control the computer",
@@ -43,12 +54,16 @@ for attack, reason in attacks.items():
 out = vm.run("breakout slots"); check("attack 'slots' gets nothing", "\n0 of them worked" in "\n" + out, out)
 out = vm.run("breakout pointer"); check("attack 'pointer' fools nothing", "fooled 0 times" in out, out)
 
+out = vm.run("breakout channel"); check("attack 'channel' fools nothing", "fooled 0 times" in out, out)
+check("the service still answers", re.search(r"1 +Call Mum", vm.run("note")))
+
 out = vm.run("start busy"); vm.run("start busy")
 start = time.time(); out = vm.run("hello"); took = time.time() - start
 check("other apps run while two hog the processor", "Hello!" in out and took < 5, (took, out))
-time.sleep(2); out = vm.run("status")
-used = [float(x) for x in re.findall(r"busy .*?(\d+\.\d) s", out)]
-check("processor time is shared fairly", len(used) == 2 and min(used) > .5 and abs(used[0] - used[1]) < .5, out)
+def busy_time(): return [float(x) for x in re.findall(r"busy .*?(\d+\.\d) s", vm.run("status"))]
+first = busy_time(); time.sleep(5); second = busy_time()
+gained = [b - a for a, b in zip(first, second)]
+check("processor time is shared fairly", len(gained) == 2 and min(gained) > 1 and abs(gained[0] - gained[1]) < .4, gained)
 vm.run("stop busy"); check("a background app can be stopped", "was stopped" in vm.run("stop busy") and "busy" not in vm.run("status"))
 vm.send("busy\r"); time.sleep(1); vm.send("\x03"); check("Ctrl+C stops an app that never listens", "busy was stopped" in vm.until())
 vm.send("guess\r"); vm.until(r"guess: $"); vm.send("50\r"); out = vm.until(r"guess: $|guesses?\."); vm.send("\x03"); vm.until()
@@ -65,17 +80,21 @@ def fill():
 i, out, answers = fill()
 check("there is a limit on containers", 20 < i < 32 and "There isn't room" in out, (i, out))
 check("the prompt still answers at the limit", answers)
+vm.run("pest", limit=60)
 # The first round leaves the kernel's lists with spare room. A second must add nothing.
-middle = numbers(); fill(); after = numbers()
+middle = numbers(); fill(); vm.run("pest", limit=60); vm.run("note"); after = numbers()
 check("every page comes back", before and after and before[0] == middle[0] == after[0], (before, middle, after))
 check("the kernel's own memory doesn't grow", middle[1] == after[1], (middle, after))
 
+out = vm.run("stop notebook", "y"); check("a service can be stopped", "notebook was stopped" in out, out)
+check("and starts again, empty", "You have no notes" in vm.run("note"))
+
 vm.run("clear"); vm.keys("h", "e", "l", "l", "o", "ret"); check("a real keyboard works", "Hello!" in vm.until())
-if len(sys.argv) > 1: vm.run("clear"); vm.run("hello"); vm.run("clock"); vm.run("breakout read"); vm.run("status"); vm.picture(sys.argv[1])
+if len(sys.argv) > 1: vm.run("clear"); vm.run("hello"); vm.run("clock"); vm.run("note Buy milk"); vm.run("note Ask Claude about disks"); vm.run("note"); vm.run("breakout channel"); vm.run("status"); vm.picture(sys.argv[1])
 vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
 
 for memory, cpu in ((96, "qemu64"), (4096, "max")):
     vm = VM(memory=memory, cpu=cpu)
-    check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read")); vm.close()
+    check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read", "y")); vm.close()
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(failed > 0)

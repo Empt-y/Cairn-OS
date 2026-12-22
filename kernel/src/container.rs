@@ -8,12 +8,21 @@ use hal::{Access, Context, Frame, MapError, Space, PAGE, USER_START};
 pub const MEMORY_LIMIT: usize = 1024;
 const STACK_PAGES: u64 = 16;
 
-pub type Id = u32;
+pub type Id = u64;
 
 /// Something a container may use. An app has no other way to name anything
 /// outside itself, so what isn't in its slots doesn't exist for it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id) }
+pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id), Channel(End) }
+/// One end of a channel. A channel is nothing but its number: it holds no
+/// messages, and is gone when no slot names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct End { pub channel: u64, pub second: bool }
+impl End {
+    pub fn other(self) -> End {
+        End { second: !self.second, ..self }
+    }
+}
 impl Thing {
     pub fn kind(self) -> Kind {
         match self {
@@ -24,6 +33,7 @@ impl Thing {
             Thing::Monitor => Kind::Monitor,
             Thing::Power => Kind::Power,
             Thing::Container(_) => Kind::Container,
+            Thing::Channel(_) => Kind::Channel,
         }
     }
 }
@@ -34,8 +44,26 @@ pub enum State {
     Reading { at: u64, length: usize },
     Sleeping { since: u64, ticks: u64 },
     Waiting { slot: usize, id: Id },
+    Sending(Message),
+    /// Waiting for a message on any of these slots (a bit for each).
+    Receiving { slots: u64, at: u64, room: usize },
     /// Over. It keeps no memory; only the ending is left for its parent.
     Ended(Ending),
+}
+
+/// A message that waits in its sender's memory until someone takes it.
+#[derive(Clone, Copy)]
+pub struct Message {
+    pub through: End,
+    pub at: u64,
+    pub length: usize,
+    pub lend: Option<End>,
+    /// Give up if nobody takes it at once.
+    pub now: bool,
+    /// For a CALL: where to receive the answer.
+    pub answer: Option<(usize, usize)>,
+    /// Lower was sent earlier.
+    pub order: u64,
 }
 
 pub struct Container {
@@ -86,6 +114,9 @@ impl Container {
             self.slots.push(None);
             self.slots.len() - 1
         })
+    }
+    pub fn has_free_slot(&self) -> bool {
+        self.slots.len() < SLOTS || self.slots.contains(&None)
     }
     pub fn pages(&self) -> usize {
         self.body.as_ref().map_or(0, |b| b.space.size())

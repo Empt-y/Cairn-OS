@@ -62,6 +62,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "note"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "notebook"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "pest"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "rt"
 version = "0.1.0"
 dependencies = [

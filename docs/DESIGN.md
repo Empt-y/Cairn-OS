@@ -36,6 +36,28 @@ global list of files, and no setting that lets an app out.
 - No memory is ever both writable and executable, and code, heap and stack go
   at random addresses on every run.
 
+## Messages and services
+
+A **channel** has two ends, each held in a slot. It is the only way for containers
+to reach each other.
+
+- **The kernel stores no messages.** A sender waits until the other end is ready,
+  and then the kernel copies straight from one container to the other. So nobody
+  can fill the kernel's memory with unread mail.
+- **`CALL` sends and then waits for the answer, as one step.** A service can
+  therefore answer without ever waiting, and a client that doesn't listen only
+  harms itself.
+- **The oldest message goes first,** so a busy client can't shut out the others.
+- **A channel can be sent through a channel;** nothing else can. An app's other
+  abilities stay what they were when it started.
+- **If everyone at the other end has gone,** whoever waits is told so.
+
+A **service** is an app that works for other apps, and has no more power than
+they do. `notebook` is an example: it was given one channel and nothing else. When
+you run an app that uses a service, the shell asks you, starts the service if
+need be, and gives each a line to the other. If a service crashes, the shell
+starts it again the next time that it's needed, and says so.
+
 ## The guard (stage 4, not built yet)
 
 Containers protect apps from each other. They rest on the kernel, so a serious

@@ -3,16 +3,19 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec::Vec};
-use rt::{ask, say, text, App, Available, Ending, Error, Keyboard, Kind, Launcher, Lend, Monitor, Power, Running, Screen};
+use rt::{ask, say, text, App, Available, Channel, Ending, Error, Keyboard, Kind, Launcher, Lend, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
 
-struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<(String, Running)>, allowed: Vec<String> }
+struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<(String, Running)>, services: Vec<Service>, allowed: Vec<String> }
+
+/// A service that was started because an app wanted it.
+struct Service { name: String, offers: String, running: Running, control: Channel }
 
 fn main(mut app: App) {
     let (Some(screen), Some(keyboard), Some(launcher), Some(monitor), Some(power)) =
         (app.screen.take(), app.keyboard.take(), app.launcher.take(), app.monitor.take(), app.power.take()) else { return };
-    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), allowed: Vec::new() };
+    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), services: Vec::new(), allowed: Vec::new() };
     let mut earlier: Vec<String> = Vec::new();
     loop {
         ask!(screen, "\n{ACCENT}>{PLAIN} ");
@@ -51,7 +54,11 @@ impl Shell {
             }
             "apps" => {
                 for app in self.launcher.apps() {
-                    let wants: Vec<_> = app.wants().iter().map(|w| w.1).collect();
+                    let mut wants: Vec<String> = app.wants().iter().map(|w| w.1.into()).collect();
+                    wants.extend(app.uses.iter().map(|u| format!("use your {u}")));
+                    if app.offers.is_some() {
+                        wants.push("work in the background".into());
+                    }
                     say!(screen, "  {ACCENT}{:<10}{PLAIN}{}\n            {DIM}May: {}{PLAIN}", app.name, app.about, wants.join(", "));
                 }
             }
@@ -77,6 +84,9 @@ impl Shell {
             }
             return;
         };
+        if app.offers.is_some() {
+            return say!(screen, "{name} works for other apps. It starts by itself when one needs it.");
+        }
         if background && app.wants().iter().any(|w| w.0 == Kind::Keyboard) {
             say!(screen, "{name} needs the keyboard, so it can't run in the background.");
             return;
@@ -84,8 +94,10 @@ impl Shell {
         // Text and typing are what running an app means. Ask about anything more.
         let extra: Vec<_> = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard)).collect();
         let mut lend = self.screen.slot() | self.keyboard.slot();
-        if !extra.is_empty() {
-            let wants: Vec<_> = extra.iter().map(|w| w.1).collect();
+        let mut lines = Vec::new();
+        if !extra.is_empty() || !app.uses.is_empty() {
+            let mut wants: Vec<String> = extra.iter().map(|w| w.1.into()).collect();
+            wants.extend(app.uses.iter().map(|u| format!("use your {u}")));
             if self.allowed.contains(&name) || self.confirm(&format!("{name} wants to {}. Allow it?", wants.join(", and "))) {
                 if !self.allowed.contains(&name) {
                     self.allowed.push(name.clone());
@@ -93,6 +105,13 @@ impl Shell {
                 if let (Some(clock), true) = (self.app.clock, extra.iter().any(|w| w.0 == Kind::Clock)) {
                     lend |= clock.slot();
                 }
+                for service in &app.uses {
+                    match self.connect(service, &apps) {
+                        Some(line) => lines.push(line),
+                        None => return say!(screen, "{BAD}Your {service} can't be reached, so {name} wasn't started.{PLAIN}"),
+                    }
+                }
+                lend |= lines.iter().fold(0, |all, line| all | line.slot());
             }
         }
         let running = match self.launcher.start(&format!("{name} {argument}"), lend) {
@@ -100,6 +119,7 @@ impl Shell {
             Err(Error::LimitReached) => return say!(screen, "{BAD}There isn't room to start {name}.{PLAIN} Stop something first; {ACCENT}status{PLAIN} shows what is running."),
             Err(_) => return say!(screen, "{BAD}{name} couldn't be started.{PLAIN}"),
         };
+        drop(lines); // the app has them now
         if background {
             say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
             self.background.push((name, running));
@@ -115,6 +135,30 @@ impl Shell {
                 Err(_) => return,
             }
         }
+    }
+
+    /// A line to a service for one app. Starts the service if need be.
+    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Option<Channel> {
+        let (ours, theirs) = Channel::pair().ok()?;
+        for _ in 0..2 {
+            if let Some(i) = self.services.iter().position(|s| s.offers == wanted) {
+                match self.services[i].control.send_with(b"", &theirs) {
+                    Ok(()) => return Some(ours),
+                    Err(Error::Closed) => {
+                        let ended = self.services.remove(i);
+                        let _ = ended.running.wait();
+                        say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN} What it held in memory is gone.", ended.name);
+                    }
+                    Err(_) => return None,
+                }
+            }
+            let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted))?;
+            let (control, end) = Channel::pair().ok()?;
+            // A service gets its line to us, and nothing else.
+            let running = self.launcher.start(&app.name, end.slot()).ok()?;
+            self.services.push(Service { name: app.name.clone(), offers: wanted.into(), running, control });
+        }
+        None
     }
 
     fn explain(&self, name: &str, ending: Ending) {
@@ -146,6 +190,15 @@ impl Shell {
     }
 
     fn stop(&mut self, name: &str) {
+        if let Some(i) = self.services.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
+            if self.confirm(&format!("{} keeps your {} in memory. Stopping it loses them. Go ahead?", self.services[i].name, self.services[i].offers)) {
+                let service = self.services.remove(i);
+                let _ = service.running.stop();
+                let _ = service.running.wait();
+                say!(self.screen, "{} was stopped.", service.name);
+            }
+            return;
+        }
         match self.background.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name)) {
             Some(i) => {
                 let (name, running) = self.background.remove(i);
