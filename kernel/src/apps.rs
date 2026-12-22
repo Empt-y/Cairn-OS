@@ -26,7 +26,10 @@ pub const APPS: &[App] = &[
     app!("guess", "A number guessing game", [Screen, Keyboard]),
     app!("note", "Keeps notes: note buy milk, note, note remove 1", [Screen], "", ["notes"]),
     app!("notebook", "Remembers notes for other apps", [], "notes", []),
+    app!("drive", "Shows what is on the disk drive", [Screen], "", ["disk"]),
+    app!("disk", "Reads the disk drive for other apps", [Disk], "disk", []),
     app!("busy", "Uses all the processor time it can get", [Screen]),
     app!("breakout", "Tries to escape its container", [Screen], "", ["notes"]),
+    app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
 ];

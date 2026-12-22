@@ -6,26 +6,29 @@ Update this at the end of every session. Last: 2026-12-22.
 
 UEFI boot, protected kernel memory, containers with slots, fair multitasking,
 memory limits, app loading at random addresses, messages between containers,
-services that start when needed, shell, nine apps in all, power off.
+services that start when needed, devices confined by the IOMMU, a read-only driver
+for virtio disks, shell, twelve apps in all, power off.
 `tests/run.py` passes, in QEMU only.
 
 ## Next
 
-1. Decide how to keep a device from writing anywhere in memory. On a PC with an
-   IOMMU, set it up first. Without one, a driver has to be trusted with the devices
-   that it controls: say so in the interface, and keep such drivers few.
-2. Find devices on PCI. Start with the virtio disk, which is simple and which QEMU
-   offers, and then NVMe, which real PCs have.
-3. A disk driver as a service. It needs new kinds of slot: a device's registers,
-   memory that the device may use, and its interrupts.
-4. Read a file from LCHFS.
+1. Read a file from LCHFS.
+2. An NVMe driver, for real PCs.
+3. Rattle: build AnTT and its first-stage compiler, and try it on `heap`. The owner
+   has to approve the build where auto mode blocks it.
 
 ## Known gaps
 
 - Never run on a real PC. It needs Secure Boot off, and a keyboard that the
   firmware presents as PS/2; there is no USB driver.
 - One processor.
-- Nothing is saved: no disk access at all.
+- Nothing is saved: the disk can only be read.
+- **A rogue driver can reset the machine under QEMU 8.2**, by having its device send an
+  old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
+  this QEMU ignores the setting. Not yet confirmed on real hardware. Try a newer QEMU.
+- Only Intel's IOMMU is supported, not AMD's, and only one unit of it.
+- On a real PC, cutting off devices at start may stop what the firmware does behind
+  the scenes, such as making a USB keyboard look like PS/2.
 - Apps come built into the kernel, unsigned.
 - A client waits for as long as a service takes. Ctrl+C is the only way out.
 - A service's restart after a crash was tested by hand, not in `tests/run.py`.

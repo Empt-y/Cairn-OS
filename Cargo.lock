@@ -29,6 +29,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "virtio",
+]
+
+[[package]]
+name = "drive"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "guess"
 version = "0.1.0"
 dependencies = [
@@ -83,6 +98,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rogue"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "virtio",
+]
+
+[[package]]
 name = "rt"
 version = "0.1.0"
 dependencies = [
@@ -92,6 +115,13 @@ dependencies = [
 
 [[package]]
 name = "shell"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "virtio"
 version = "0.1.0"
 dependencies = [
  "rt",

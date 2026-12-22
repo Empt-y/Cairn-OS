@@ -4,7 +4,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE", "/usr/share/ovmf/OVMF.fd")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=()):
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48"):
+        """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out."""
+        if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
+        if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
         self.dir = tempfile.mkdtemp()
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
         self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-cpu", cpu, "-m", str(memory),

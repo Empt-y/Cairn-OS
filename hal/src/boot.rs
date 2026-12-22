@@ -1,6 +1,6 @@
 //! From the firmware to the kernel. The kernel is itself a UEFI program: it
 //! asks for what it needs, dismisses the firmware, and carries on alone.
-use crate::{cpu, devices, memory, space::{KernelAccess, KernelMap}, Framebuffer, Global};
+use crate::{cpu, devices, iommu, memory, space::{KernelAccess, KernelMap}, Framebuffer, Global};
 use core::ffi::c_void;
 
 /// What the kernel starts with.
@@ -70,6 +70,15 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
                 SCREEN.with(|s| *s = Some(screen));
             }
         }
+        // 8868e871-e4f1-11d3-bc22-0080c73c8881: the ACPI tables
+        const ACPI: [u8; 16] =
+            [0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81];
+        let list: *const c_void = field(system, 112);
+        for i in 0..field::<usize>(system, 104) {
+            if field::<[u8; 16]>(list, i * 24) == ACPI {
+                TABLES.with(|t| *t = field(list, i * 24 + 16));
+            }
+        }
         let stall: Stall = field(boot, 248);
         let apic = cpu::measure_timer(|| {
             stall(10_000);
@@ -94,6 +103,9 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
 
 #[derive(Clone, Copy)]
 struct Region { kind: u32, start: u64, end: u64, runtime: bool }
+/// The firmware's ACPI root pointer, and then the IOMMU that it led to.
+static TABLES: Global<u64> = Global::new(0);
+static IOMMU: Global<Option<iommu::Found>> = Global::new(None);
 /// Size and stride of the memory map in MAP.
 static LAYOUT: Global<(usize, usize)> = Global::new((0, 0));
 
@@ -128,6 +140,12 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
         tables.add(s.base, s.base + s.bytes);
     }
     tables.protect(apic, apic + 4096, KernelAccess::Device);
+    // SAFETY: the firmware's own pointer; its tables are still mapped.
+    let iommu = unsafe { iommu::find(TABLES.with(|t| *t) as *const c_void) };
+    if let Some(found) = &iommu {
+        tables.protect(found.base, found.base + 4096, KernelAccess::Device);
+    }
+    IOMMU.with(|i| *i = iommu);
     tables.protect(0, 4096, KernelAccess::None); // null pointers fault
     protect_image(&mut tables);
     let stack = STACK.with(|s| s as *mut _ as u64);
@@ -153,6 +171,10 @@ extern "sysv64" fn enter_kernel() -> ! {
         // SAFETY: UEFI 2.10, table 7.6: boot services memory is free after ExitBootServices.
         unsafe { memory::reclaim(old.map(|r| (r.start, r.end))) }
     });
+    if let Some(found) = IOMMU.with(|i| i.take()) {
+        // SAFETY: mapped as device memory above, and `take` makes it happen once.
+        unsafe { iommu::init(found) };
+    }
     let screen = SCREEN.with(|s| s.take()).map(|s| {
         // SAFETY: the firmware's framebuffer, mapped above. `take` gives it out once.
         unsafe { Framebuffer::new(s.base, s.width as usize, s.height as usize, s.stride as usize, s.format == 1) }

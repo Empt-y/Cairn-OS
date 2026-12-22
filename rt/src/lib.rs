@@ -6,10 +6,11 @@
 pub extern crate alloc;
 pub use abi::{key, text, Ending, Error, Kind};
 
-use abi::{call, Received, MAX_MESSAGE, NOW, SLOTS};
+use abi::{call, device, Received, MAX_MESSAGE, NOW, SLOTS};
 use alloc::{string::String, vec, vec::Vec};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
+use core::sync::atomic::{fence, Ordering::SeqCst};
 
 fn request(number: u64, a: u64, b: u64, c: u64, d: u64) -> Result<u64, Error> {
     let answer: i64;
@@ -78,6 +79,7 @@ pub struct App {
     pub launcher: Option<Launcher>,
     pub monitor: Option<Monitor>,
     pub power: Option<Power>,
+    pub disk: Option<Disk>,
     /// Channels, in the order they were given: a service's line to whoever started
     /// it, or a line to each service that this app uses.
     pub channels: Vec<Channel>,
@@ -110,6 +112,7 @@ impl App {
             launcher: find(Kind::Launcher).map(Launcher),
             monitor: find(Kind::Monitor).map(Monitor),
             power: find(Kind::Power).map(Power),
+            disk: find(Kind::Disk).map(Disk),
             channels: (0..SLOTS as u64)
                 .filter(|&s| request(call::DESCRIBE, s, 0, 0, 0) == Ok(Kind::Channel as u64)).map(Channel).collect(),
             argument: request_text(call::ARGUMENT, [0; 2], 0).unwrap_or_default(),
@@ -118,8 +121,85 @@ impl App {
     /// The kinds of thing it holds.
     pub fn holds(&self) -> Vec<&'static str> {
         let have = [self.screen.is_some(), self.keyboard.is_some(), self.clock.is_some(),
-                    self.launcher.is_some(), self.monitor.is_some(), self.power.is_some()];
+                    self.launcher.is_some(), self.monitor.is_some(), self.power.is_some(), self.disk.is_some()];
         Kind::ALL.iter().zip(have).filter(|(_, h)| *h).map(|(k, _)| k.1).collect()
+    }
+}
+
+/// A disk drive, for its driver to control. It can only reach memory in `Shared`.
+#[derive(Clone, Copy)]
+pub struct Disk(u64);
+impl Disk {
+    /// Take hold of it. This comes before everything else.
+    pub fn open(&self) -> Result<(), Error> {
+        request(call::DEVICE, self.0, device::OPEN, 0, 0).map(|_| ())
+    }
+    /// One of the numbers that describe it.
+    pub fn config(&self, offset: u8) -> Result<u32, Error> {
+        request(call::DEVICE, self.0, device::CONFIG, offset as u64, 0).map(|v| v as u32)
+    }
+    pub fn registers(&self, group: u8) -> Result<Registers, Error> {
+        let answer = request(call::DEVICE, self.0, device::REGISTERS, group as u64, 0)?;
+        Ok(Registers { base: abi::USER_START + (answer & 0xFFFF_FFFF_FFFF), length: (answer >> 48) as usize * 4096 })
+    }
+    /// Zeroed memory that the device can use too.
+    pub fn share(&self, pages: usize) -> Result<Shared, Error> {
+        let base = request(call::GROW, pages as u64, 0, 0, 0)?;
+        let mut first = None;
+        for i in 0..pages as u64 {
+            let at = request(call::DEVICE, self.0, device::SHARE, base + i * 4096, 0)?;
+            if at != *first.get_or_insert(at) + i * 4096 {
+                return Err(Error::BadRequest);
+            }
+        }
+        Ok(Shared { base, length: pages * 4096, device: first.ok_or(Error::BadRequest)? })
+    }
+}
+/// A group of a device's registers. Every use is checked against its size.
+pub struct Registers { base: u64, length: usize }
+macro_rules! registers {
+    ($($read:ident $write:ident $t:ty)*) => { $(
+        pub fn $read(&self, offset: usize) -> $t {
+            // SAFETY: the kernel mapped `length` bytes here, and `at` checks the place.
+            unsafe { (self.at(offset, size_of::<$t>()) as *const $t).read_volatile() }
+        }
+        pub fn $write(&self, offset: usize, value: $t) {
+            // SAFETY: as above.
+            unsafe { (self.at(offset, size_of::<$t>()) as *mut $t).write_volatile(value) }
+        }
+    )* };
+}
+impl Registers {
+    fn at(&self, offset: usize, size: usize) -> u64 {
+        assert!(offset % size == 0 && offset.checked_add(size).is_some_and(|end| end <= self.length), "no such register");
+        self.base + offset as u64
+    }
+    registers!(read8 write8 u8 read16 write16 u16 read32 write32 u32);
+}
+/// Memory that a device may change at any moment, so it is only ever copied.
+pub struct Shared { base: u64, length: usize, device: u64 }
+impl Shared {
+    /// The device's address for a place in it.
+    pub fn address(&self, offset: usize) -> u64 {
+        assert!(offset < self.length);
+        self.device + offset as u64
+    }
+    pub fn read(&self, offset: usize, out: &mut [u8]) {
+        assert!(offset.checked_add(out.len()).is_some_and(|end| end <= self.length));
+        for (i, b) in out.iter_mut().enumerate() {
+            // SAFETY: inside our own pages, checked above.
+            *b = unsafe { ((self.base + (offset + i) as u64) as *const u8).read_volatile() };
+        }
+        fence(SeqCst);
+    }
+    pub fn write(&self, offset: usize, data: &[u8]) {
+        assert!(offset.checked_add(data.len()).is_some_and(|end| end <= self.length));
+        fence(SeqCst);
+        for (i, b) in data.iter().enumerate() {
+            // SAFETY: as above.
+            unsafe { ((self.base + (offset + i) as u64) as *mut u8).write_volatile(*b) };
+        }
+        fence(SeqCst);
     }
 }
 
@@ -289,7 +369,7 @@ impl Launcher {
 /// Something that can be lent to an app being started.
 pub trait Lend { fn slot(&self) -> u64; }
 macro_rules! lend { ($($t:ty)*) => { $(impl Lend for $t { fn slot(&self) -> u64 { 1 << self.0 } })* } }
-lend!(Screen Keyboard Clock Launcher Monitor Power Channel);
+lend!(Screen Keyboard Clock Launcher Monitor Power Channel Disk);
 
 impl Running {
     /// Wait for it to end. Err(Interrupted) means Ctrl+C was pressed, and it still runs.

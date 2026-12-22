@@ -1,0 +1,158 @@
+//! Reads virtio disks, the kind that emulators offer. From the virtio 1.2
+//! specification: 2.7 (queues), 4.1 (PCI) and 5.2 (disks).
+//!
+//! There is deliberately no way to write: no request here can change a drive.
+#![no_std]
+
+use rt::{alloc::string::String, sleep, Disk, Error, Registers, Shared};
+
+pub const SECTOR: usize = 512;
+/// Data goes and comes in pieces of this size.
+pub const BLOCK: usize = 4096;
+
+const QUEUE: u16 = 8;
+// Where things are in the first shared page. The data has the second one.
+const DESCRIPTORS: usize = 0;
+const AVAILABLE: usize = 256;
+const USED: usize = 512;
+const HEADER: usize = 1024;
+const STATUS: usize = 1040;
+
+pub struct Drive { queue: Notify, memory: Shared, sectors: u64, sent: u16 }
+struct Notify { registers: Registers, offset: usize }
+
+/// One of the places that the device's description points to.
+#[derive(Clone, Copy)]
+struct Place { group: u8, offset: usize, extra: u32 }
+
+fn find(disk: &Disk) -> Result<[Option<Place>; 5], Error> {
+    let mut places = [None; 5];
+    let mut at = disk.config(0x34)? as u8 & !3;
+    // The list is linked, and can't be trusted to end.
+    for _ in 0..48 {
+        if at == 0 {
+            break;
+        }
+        let first = disk.config(at)?;
+        if first as u8 == 9 && at <= 0xEC {
+            let kind = (first >> 24) as usize;
+            if kind < 5 && places[kind].is_none() {
+                let extra = if kind == 2 { disk.config(at + 16)? } else { 0 };
+                places[kind] = Some(Place { group: disk.config(at + 4)? as u8, offset: disk.config(at + 8)? as usize, extra });
+            }
+        }
+        at = (first >> 8) as u8 & !3;
+    }
+    Ok(places)
+}
+
+impl Drive {
+    pub fn open(disk: Disk) -> Result<Drive, String> {
+        disk.open().map_err(|e| match e {
+            Error::Busy => "another app is controlling the drive",
+            Error::Unprotected => "this computer can't stop a drive from reaching all of its memory, so I won't use it",
+            _ => "the drive couldn't be opened",
+        })?;
+        Self::start(disk).map_err(|_| "the drive didn't start properly".into())
+    }
+
+    fn start(disk: Disk) -> Result<Drive, Error> {
+        let [_, Some(common), Some(notify), _, Some(about)] = find(&disk)? else { return Err(Error::NotFound) };
+        // All of them are usually in one group, which can only be mapped once.
+        if common.group != notify.group || common.group != about.group {
+            return Err(Error::NotFound);
+        }
+        let r = disk.registers(common.group)?;
+        let c = common.offset;
+        let status = c + 20;
+        r.write8(status, 0);
+        for _ in 0..100 {
+            if r.read8(status) == 0 { break }
+            sleep(10);
+        }
+        r.write8(status, 1);
+        r.write8(status, 1 | 2);
+        // The modern interface, and going through the IOMMU. Insist on both.
+        r.write32(c, 1);
+        if r.read32(c + 4) & 3 != 3 {
+            return Err(Error::Unprotected);
+        }
+        r.write32(c + 8, 0);
+        r.write32(c + 12, 0);
+        r.write32(c + 8, 1);
+        r.write32(c + 12, 3);
+        r.write8(status, 1 | 2 | 8);
+        if r.read8(status) & 8 == 0 {
+            return Err(Error::BadRequest);
+        }
+
+        let memory = disk.share(2)?;
+        r.write16(c + 22, 0);
+        if r.read16(c + 24) < QUEUE {
+            return Err(Error::BadRequest);
+        }
+        r.write16(c + 24, QUEUE);
+        for (register, place) in [(32, DESCRIPTORS), (40, AVAILABLE), (48, USED)] {
+            let at = memory.address(place);
+            r.write32(c + register, at as u32);
+            r.write32(c + register + 4, (at >> 32) as u32);
+        }
+        let offset = notify.offset + r.read16(c + 30) as usize * notify.extra as usize;
+        memory.write(AVAILABLE, &1u16.to_le_bytes()); // no interrupts, please
+        r.write16(c + 28, 1);
+        r.write8(status, 1 | 2 | 8 | 4);
+        let sectors = r.read32(about.offset) as u64 | (r.read32(about.offset + 4) as u64) << 32;
+        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, sent: 0 })
+    }
+
+    /// How many blocks it holds.
+    pub fn blocks(&self) -> u64 {
+        self.sectors / (BLOCK / SECTOR) as u64
+    }
+    pub fn read(&mut self, block: u64, out: &mut [u8; BLOCK]) -> Result<(), &'static str> {
+        if block >= self.blocks() {
+            return Err("the drive has no such block");
+        }
+        self.read_to(block, self.memory.address(BLOCK))?;
+        self.memory.read(BLOCK, out);
+        Ok(())
+    }
+    /// Have the drive put a block at an address, as the drive knows it.
+    pub fn read_to(&mut self, block: u64, address: u64) -> Result<(), &'static str> {
+        let mut header = [0; 16]; // kind 0: read
+        header[8..].copy_from_slice(&(block * (BLOCK / SECTOR) as u64).to_le_bytes());
+        self.memory.write(HEADER, &header);
+        self.memory.write(STATUS, &[0xFF]);
+        // Three parts: our request, room for the data, and room for the outcome.
+        // Flags: 1 = there is a next one, 2 = the device writes it.
+        for (i, (at, length, flags, next)) in [
+            (self.memory.address(HEADER), 16, 1, 1),
+            (address, BLOCK as u32, 1 | 2, 2),
+            (self.memory.address(STATUS), 1, 2, 0u16),
+        ].into_iter().enumerate() {
+            let mut d = [0; 16];
+            d[..8].copy_from_slice(&at.to_le_bytes());
+            d[8..12].copy_from_slice(&u32::to_le_bytes(length));
+            d[12..14].copy_from_slice(&u16::to_le_bytes(flags));
+            d[14..].copy_from_slice(&next.to_le_bytes());
+            self.memory.write(DESCRIPTORS + i * 16, &d);
+        }
+        self.memory.write(AVAILABLE + 4 + (self.sent % QUEUE) as usize * 2, &[0, 0]);
+        self.sent = self.sent.wrapping_add(1);
+        self.memory.write(AVAILABLE + 2, &self.sent.to_le_bytes());
+        self.queue.registers.write16(self.queue.offset, 0);
+
+        // Give others a turn while it works, and give up after some seconds.
+        for tries in 0..2500 {
+            let mut done = [0; 2];
+            self.memory.read(USED + 2, &mut done);
+            if u16::from_le_bytes(done) == self.sent {
+                let mut status = [0];
+                self.memory.read(STATUS, &mut status);
+                return if status[0] == 0 { Ok(()) } else { Err("the drive reported an error") };
+            }
+            sleep(if tries < 2000 { 0 } else { 10 });
+        }
+        Err("the drive didn't answer")
+    }
+}

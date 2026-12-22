@@ -49,7 +49,23 @@ pub mod call {
     pub const CALL: u64 = 18;
     /// (slot) Give up what the slot holds.
     pub const CLOSE: u64 = 19;
+    /// (disk, what, value) For drivers. Taking hold of the device comes first.
+    pub const DEVICE: u64 = 20;
 }
+/// What DEVICE can do.
+pub mod device {
+    /// Take hold of the device. Fails if another driver has it.
+    pub const OPEN: u64 = 0;
+    /// (offset) Read one of the numbers that describe it.
+    pub const CONFIG: u64 = 1;
+    /// (group) Map a group of its registers; returns size << 48 | address - USER_START,
+    /// with the size in pages.
+    pub const REGISTERS: u64 = 2;
+    /// (address) Let it use this page of ours; returns the device's address for it.
+    pub const SHARE: u64 = 3;
+}
+/// Where containers' memory begins.
+pub const USER_START: u64 = 0x4000_0000_0000;
 /// For SEND: fail with Busy if the other end isn't waiting right now.
 pub const NOW: u64 = 1 << 8;
 /// The longest message: a page, and some room to say what it is.
@@ -98,6 +114,8 @@ pub enum Error {
     Closed = -7,
     /// The other end isn't waiting for a message.
     Busy = -8,
+    /// This computer can't keep a device within bounds.
+    Unprotected = -9,
 }
 impl Error {
     pub fn from_code(code: i64) -> Error {
@@ -109,6 +127,7 @@ impl Error {
             -5 => Error::Interrupted,
             -7 => Error::Closed,
             -8 => Error::Busy,
+            -9 => Error::Unprotected,
             _ => Error::BadRequest,
         }
     }
@@ -133,15 +152,18 @@ pub enum Kind {
     Container = 64,
     /// One end of a channel to another container.
     Channel = 128,
+    /// A disk drive, for its driver.
+    Disk = 256,
 }
 impl Kind {
-    pub const ALL: [(Kind, &'static str); 6] = [
+    pub const ALL: [(Kind, &'static str); 7] = [
         (Kind::Screen, "show text"),
         (Kind::Keyboard, "read what you type"),
         (Kind::Clock, "know the date and time"),
         (Kind::Launcher, "start other apps"),
         (Kind::Monitor, "see what is running"),
         (Kind::Power, "turn the computer off"),
+        (Kind::Disk, "control the disk drive"),
     ];
 }
 pub const SLOTS: usize = 32;
@@ -157,6 +179,8 @@ pub enum Ending {
     Privileged,
     BadInstruction,
     OtherFault,
+    /// It aimed its device at memory that isn't its own.
+    DeviceOutside,
 }
 impl Ending {
     pub fn encode(self) -> u64 {
@@ -169,6 +193,7 @@ impl Ending {
             Ending::Privileged => 5 << 32,
             Ending::BadInstruction => 6 << 32,
             Ending::OtherFault => 7 << 32,
+            Ending::DeviceOutside => 8 << 32,
         }
     }
     pub fn decode(value: u64) -> Ending {
@@ -180,6 +205,7 @@ impl Ending {
             4 => Ending::RanData,
             5 => Ending::Privileged,
             6 => Ending::BadInstruction,
+            8 => Ending::DeviceOutside,
             _ => Ending::OtherFault,
         }
     }

@@ -18,8 +18,22 @@ These come from the project's owner. Changing one needs their say-so.
 5. **Post-quantum cryptography only.** Nothing may rest on RSA, elliptic curves
    or classical Diffie-Hellman alone. Hybrids that add a classical method to a
    post-quantum one are fine.
+6. **Rattle wherever possible.** Rust is only for what Rattle can't do yet.
 
 `tests/run.py` checks what it can of rules 1, 2 and 4 on every run.
+
+## Rattle
+
+As of its first release (3237c14, December 2026) Rattle can't be used inside Cairn:
+it makes programs for Linux only, and has no `asm!` and no volatile memory access.
+So everything here is Rust for now. What rule 6 means until that changes:
+
+- Keep logic apart from hardware, in plain functions over plain data, so that it
+  can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
+  the descriptor code in `virtio`, and the services.
+- Once a Rattle compiler can be built, prove a Rattle twin of such a part on Linux
+  and compare the two on the same input, even before it can run inside Cairn.
+- Making Rattle run without Linux is stage 5.
 
 ## Containers
 
@@ -57,6 +71,22 @@ they do. `notebook` is an example: it was given one channel and nothing else. Wh
 you run an app that uses a service, the shell asks you, starts the service if
 need be, and gives each a line to the other. If a service crashes, the shell
 starts it again the next time that it's needed, and says so.
+
+## Devices
+
+A device can read and write memory by itself, so whoever controls one could control
+everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of their own.
+
+- From the start, no device it covers may touch any memory or raise any interrupt.
+- A driver is a container that holds the device in a slot. It can use its registers,
+  and can share its own pages with it. The device sees those pages and nothing else.
+- If a device reaches further, its driver is stopped, like an app that did the same.
+- When a driver ends, its device is cut off first. Only then is its memory freed.
+- **Without a working IOMMU, Cairn doesn't use the device**, and says why.
+- Drivers check whether a device has finished, giving others a turn in between. There
+  are no device interrupts yet.
+
+The disk service can only read. No request to it, and no code in it, can write.
 
 ## The guard (stage 4, not built yet)
 

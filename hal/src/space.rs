@@ -1,7 +1,7 @@
 //! Address spaces: what each container can see of memory.
 extern crate alloc;
-use crate::{memory::{Frame, PAGE}, Global};
-use alloc::{collections::BTreeMap, vec::Vec};
+use crate::{iommu::{AttachError, Attached}, memory::{Frame, PAGE}, pci::Device, Global};
+use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
 
 const PRESENT: u64 = 1;
 const WRITE: u64 = 1 << 1;
@@ -40,6 +40,11 @@ fn index(address: u64, level: u32) -> usize {
 
 /// One container's memory. Dropping it frees every page.
 pub struct Space {
+    /// First, so that it is dropped first: a device must be cut off before the
+    /// pages that it uses are freed.
+    device: Option<Attached>,
+    /// Pages that are a device's registers, not memory.
+    registers: BTreeSet<u64>,
     root: Frame,
     tables: Vec<Frame>,
     pages: BTreeMap<u64, (Frame, Access)>,
@@ -50,7 +55,7 @@ impl Space {
         // The kernel's own memory stays mapped, but without USER, so an app
         // that touches it faults.
         KERNEL_ROOT.with(|k| root.bytes_mut().copy_from_slice(k.as_ref().expect("booted").bytes()));
-        Some(Space { root, tables: Vec::new(), pages: BTreeMap::new() })
+        Some(Space { device: None, registers: BTreeSet::new(), root, tables: Vec::new(), pages: BTreeMap::new() })
     }
     pub(crate) fn root(&self) -> u64 {
         self.root.address()
@@ -61,7 +66,16 @@ impl Space {
     }
 
     pub fn map(&mut self, at: u64, frame: Frame, access: Access) -> Result<(), MapError> {
-        if at % PAGE as u64 != 0 || !(USER_START..USER_END).contains(&at) || self.pages.contains_key(&at) {
+        let entry = self.entry(at)?;
+        // SAFETY: an entry of our own table that is still empty.
+        unsafe { entry.write(frame.address() | PRESENT | USER | access.bits()) };
+        self.pages.insert(at, (frame, access));
+        Ok(())
+    }
+    /// The empty table entry for a page.
+    fn entry(&mut self, at: u64) -> Result<*mut u64, MapError> {
+        let taken = self.pages.contains_key(&at) || self.registers.contains(&at);
+        if at % PAGE as u64 != 0 || !(USER_START..USER_END).contains(&at) || taken {
             return Err(MapError::BadAddress);
         }
         let mut table = self.root.address();
@@ -75,10 +89,47 @@ impl Space {
             }
             table = *entry & ADDRESS;
         }
-        // SAFETY: as above.
-        unsafe { (table as *mut u64).add(index(at, 0)).write(frame.address() | PRESENT | USER | access.bits()) };
-        self.pages.insert(at, (frame, access));
-        Ok(())
+        Ok((table as *mut u64).wrapping_add(index(at, 0)))
+    }
+
+    /// Put a device in this container's hands. Only one, and only one at a time.
+    pub fn attach(&mut self, device: Device) -> Result<(), AttachError> {
+        match &self.device {
+            Some(d) if d.device == device => Ok(()),
+            Some(_) => Err(AttachError::InUse),
+            None => {
+                self.device = Some(Attached::new(device)?);
+                Ok(())
+            }
+        }
+    }
+    pub fn device(&self) -> Option<Device> {
+        self.device.as_ref().map(|d| d.device)
+    }
+    /// Map a group of the attached device's registers. Returns how many bytes there are.
+    pub fn map_registers(&mut self, at: u64, number: u8) -> Result<u64, MapError> {
+        const MOST: u64 = 1 << 20;
+        let (start, length) = self.device.as_ref().and_then(|d| d.device.registers(number)).ok_or(MapError::BadAddress)?;
+        // Smaller groups may share their page with another device's.
+        if length < PAGE as u64 || length > MOST || start >> 52 != 0 {
+            return Err(MapError::BadAddress);
+        }
+        for offset in (0..length).step_by(PAGE) {
+            let entry = self.entry(at + offset)?;
+            // SAFETY: an empty entry of our own. The address is the device's, so no
+            // memory of anyone's is there.
+            unsafe { entry.write((start + offset) | PRESENT | USER | WRITE | NO_EXECUTE | UNCACHED) };
+            self.registers.insert(at + offset);
+        }
+        Ok(length)
+    }
+    /// Let the attached device use a page of this container's memory. Returns the
+    /// address by which the device knows it.
+    pub fn share(&mut self, at: u64) -> Result<u64, AttachError> {
+        let (Some(device), Some((frame, Access::Write))) = (&mut self.device, self.pages.get(&at)) else {
+            return Err(AttachError::NoMemory);
+        };
+        device.share(frame)
     }
 
     /// Copy out of the container. The kernel never follows an app's pointer

@@ -105,6 +105,9 @@ impl Shell {
                 if let (Some(clock), true) = (self.app.clock, extra.iter().any(|w| w.0 == Kind::Clock)) {
                     lend |= clock.slot();
                 }
+                if let (Some(disk), true) = (self.app.disk, extra.iter().any(|w| w.0 == Kind::Disk)) {
+                    lend |= disk.slot();
+                }
                 for service in &app.uses {
                     match self.connect(service, &apps) {
                         Some(line) => lines.push(line),
@@ -154,8 +157,9 @@ impl Shell {
             }
             let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted))?;
             let (control, end) = Channel::pair().ok()?;
-            // A service gets its line to us, and nothing else.
-            let running = self.launcher.start(&app.name, end.slot()).ok()?;
+            // A service gets its line to us, and a driver its device.
+            let disk = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map_or(0, |d| d.slot());
+            let running = self.launcher.start(&app.name, end.slot() | disk).ok()?;
             self.services.push(Service { name: app.name.clone(), offers: wanted.into(), running, control });
         }
         None
@@ -171,6 +175,7 @@ impl Shell {
             Ending::RanData => "tried to run something that isn't a program",
             Ending::Privileged => "tried to control the computer directly",
             Ending::BadInstruction => "used an instruction that isn't allowed",
+            Ending::DeviceOutside => "tried to use the disk drive to reach memory that isn't its own",
             Ending::OtherFault => "made an error it couldn't recover from",
         };
         say!(self.screen, "{BAD}{name} was stopped because it {reason}.{PLAIN}\nNothing else was affected.");
@@ -191,7 +196,11 @@ impl Shell {
 
     fn stop(&mut self, name: &str) {
         if let Some(i) = self.services.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
-            if self.confirm(&format!("{} keeps your {} in memory. Stopping it loses them. Go ahead?", self.services[i].name, self.services[i].offers)) {
+            let question = match self.services[i].offers.as_str() {
+                "notes" => "notebook keeps your notes in memory, and stopping it loses them. Go ahead?".into(),
+                offers => format!("Apps can't use your {offers} until {} starts again. Stop it?", self.services[i].name),
+            };
+            if self.confirm(&question) {
                 let service = self.services.remove(i);
                 let _ = service.running.stop();
                 let _ = service.running.wait();

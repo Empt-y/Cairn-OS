@@ -3,13 +3,13 @@ use crate::{apps::{App, APPS, SHELL}, console::Console, input::Input, NAME};
 use crate::container::{Container, End, Id, Message, State, Thing};
 use abi::{call, text, Ending, Error, Kind, Received, MAX_MESSAGE, NOW};
 use alloc::{format, string::String, vec, vec::Vec};
-use hal::{Fault, Power, Trap, TICKS_PER_SECOND};
+use hal::{Device, Fault, Power, Trap, TICKS_PER_SECOND};
 
 const MAX_CONTAINERS: usize = 64;
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
 
-pub struct Kernel { console: Console, input: Input, containers: Vec<Container>, turn: usize, next_id: Id, next_channel: u64, next_message: u64 }
+pub struct Kernel { console: Console, input: Input, containers: Vec<Container>, turn: usize, next_id: Id, next_channel: u64, next_message: u64, disks: Vec<Device> }
 
 type Answer = Result<u64, Error>;
 enum Reply {
@@ -27,7 +27,7 @@ impl From<Answer> for Reply {
 
 impl Kernel {
     pub fn new(console: Console) -> Self {
-        Kernel { console, input: Input::default(), containers: Vec::new(), turn: 0, next_id: 1, next_channel: 1, next_message: 0 }
+        Kernel { console, input: Input::default(), containers: Vec::new(), turn: 0, next_id: 1, next_channel: 1, next_message: 0, disks: hal::find_disks() }
     }
 
     pub fn run(mut self) -> ! {
@@ -53,7 +53,8 @@ impl Kernel {
     }
 
     fn start_shell(&mut self) {
-        let things = vec![Thing::Console { keyboard: true }, Thing::Clock, Thing::Launcher, Thing::Monitor, Thing::Power];
+        let mut things = vec![Thing::Console { keyboard: true }, Thing::Clock, Thing::Launcher, Thing::Monitor, Thing::Power];
+        things.extend(self.disks.first().map(|d| Thing::Disk(*d)));
         self.launch(0, &SHELL, String::new(), things).expect("the shell starts");
     }
 
@@ -68,6 +69,14 @@ impl Kernel {
     }
 
     fn on_tick(&mut self) {
+        // A driver whose device strayed is stopped, just like an app that did.
+        for device in (0..16).map_while(|_| hal::device_fault()) {
+            let driver = self.containers.iter().find(|c| c.body.as_ref().is_some_and(|b| b.space.device() == Some(device)));
+            if let Some(id) = driver.map(|c| c.id) {
+                self.end(id, Ending::DeviceOutside);
+                self.settle();
+            }
+        }
         let interrupted = self.input.poll();
         for c in &mut self.containers {
             let holds_keyboard = c.slots.contains(&Some(Thing::Console { keyboard: true }));
@@ -284,10 +293,17 @@ impl Kernel {
                 Some(Thing::Console { keyboard: true }) => Err(Error::BadRequest).into(),
                 _ => Err(Error::NotAllowed).into(),
             },
+            // Nothing to wait for, but it is someone else's turn.
+            call::SLEEP if a[0] == 0 => Ok(0).into(),
             call::SLEEP => {
                 let ticks = a[0].saturating_mul(TICKS_PER_SECOND).div_ceil(1000);
                 Reply::Later(State::Sleeping { since: hal::ticks(), ticks })
             }
+            call::DEVICE => match (thing(self), &mut self.containers[i].body) {
+                (Some(Thing::Disk(d)), Some(body)) => body.device(d, a[1], a[2]),
+                _ => Err(Error::NotAllowed),
+            }
+            .into(),
             call::GROW => self.containers[i].body.as_mut().map_or(Err(Error::BadRequest), |b| b.grow(a[0])).into(),
             call::TIME => match thing(self) {
                 Some(Thing::Clock) => {

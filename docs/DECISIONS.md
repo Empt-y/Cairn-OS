@@ -18,6 +18,10 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | Messages are copied directly between two waiting containers | No kernel memory to fill or account for. Costs a sender some waiting |
 | 2026-12-22 | Only channels can travel in messages | Otherwise an app could end up with more than you agreed to |
 | 2026-12-22 | `breakout` lists the notes service | It needs a service to attack |
+| 2026-12-22 | Owner: use Rattle wherever possible | See "Rattle" in DESIGN.md for what that means before it can run here |
+| 2026-12-22 | No IOMMU, no disk | A driver that could reach all memory would make containers meaningless. Revisit if real PCs turn out to need it |
+| 2026-12-22 | The disk driver can't write | Reading LCHFS comes first, and a bug can't harm a drive that is never written |
+| 2026-12-22 | Drivers poll instead of taking interrupts | Every device interrupt stays blocked, which is simpler and safer. Costs some processor time |
 
 ## Third-party crates
 

@@ -12,13 +12,17 @@
 mod boot;
 mod cpu;
 mod devices;
+mod iommu;
 mod memory;
+mod pci;
 mod space;
 
 pub use boot::Machine;
 pub use cpu::{idle, random, run, ticks, Context, Fault, Trap, TICKS_PER_SECOND};
 pub use devices::{clock, keyboard_scancode, serial_receive, serial_send, DateTime, Framebuffer, Power};
+pub use iommu::{device_fault, AttachError};
 pub use memory::{free_frames, heap_free, total_frames, Frame, PAGE};
+pub use pci::{find_disks, Device};
 pub use space::{Access, MapError, OutsideContainer, Space, USER_END, USER_START};
 
 use core::cell::{Cell, UnsafeCell};

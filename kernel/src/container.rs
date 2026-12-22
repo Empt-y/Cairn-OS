@@ -2,7 +2,7 @@
 use crate::elf::{self, LoadError};
 use abi::{Ending, Error, Kind, SLOTS};
 use alloc::{boxed::Box, string::String, vec::Vec};
-use hal::{Access, Context, Frame, MapError, Space, PAGE, USER_START};
+use hal::{Access, AttachError, Device, Context, Frame, MapError, Space, PAGE, USER_START};
 
 /// 4 MiB each, for now.
 pub const MEMORY_LIMIT: usize = 1024;
@@ -13,7 +13,7 @@ pub type Id = u64;
 /// Something a container may use. An app has no other way to name anything
 /// outside itself, so what isn't in its slots doesn't exist for it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id), Channel(End) }
+pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id), Channel(End), Disk(Device) }
 /// One end of a channel. A channel is nothing but its number: it holds no
 /// messages, and is gone when no slot names it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ impl Thing {
             Thing::Power => Kind::Power,
             Thing::Container(_) => Kind::Container,
             Thing::Channel(_) => Kind::Channel,
+            Thing::Disk(_) => Kind::Disk,
         }
     }
 }
@@ -134,6 +135,32 @@ impl Container {
 }
 
 impl Body {
+    /// The DEVICE requests.
+    pub fn device(&mut self, device: Device, what: u64, value: u64) -> Result<u64, Error> {
+        let refuse = |e| match e {
+            AttachError::NoMemory => Error::LimitReached,
+            AttachError::InUse => Error::Busy,
+            AttachError::NoProtection => Error::Unprotected,
+        };
+        if what == abi::device::OPEN {
+            return self.space.attach(device).map(|_| 0).map_err(refuse);
+        }
+        if self.space.device() != Some(device) {
+            return Err(Error::NotAllowed);
+        }
+        match what {
+            abi::device::CONFIG => u8::try_from(value).map(|v| device.config(v) as u64).map_err(|_| Error::BadRequest),
+            abi::device::REGISTERS => {
+                let number = u8::try_from(value).map_err(|_| Error::BadRequest)?;
+                let at = self.next_page;
+                let pages = self.space.map_registers(at, number).map_err(|_| Error::BadRequest)? / PAGE as u64;
+                self.next_page += pages * PAGE as u64;
+                Ok(pages << 48 | at - USER_START)
+            }
+            abi::device::SHARE => self.space.share(value).map_err(refuse),
+            _ => Err(Error::BadRequest),
+        }
+    }
     pub fn grow(&mut self, pages: u64) -> Result<u64, Error> {
         let room = MEMORY_LIMIT.saturating_sub(self.space.size()) as u64;
         if pages == 0 || pages > room {

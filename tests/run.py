@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks the rules and the running system. Prints a line per check; fails if any does."""
-import os, re, subprocess, sys, time
+import os, random, re, subprocess, sys, tempfile, time
 from drive import VM, HERE
 ROOT, failed = os.path.dirname(HERE), 0
 
@@ -11,7 +11,7 @@ def check(name, ok, detail=""):
 
 # The rules in docs/DESIGN.md that can be checked by reading the source.
 ALLOWED = {"hal", "heap", "rt", "breakout"}
-for folder in ["abi", "heap", "hal", "kernel", "rt"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
     toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
     name = folder.split("/")[-1]
     if name not in ALLOWED:
@@ -22,6 +22,7 @@ lock = open(f"{ROOT}/Cargo.lock").read()
 check("no third-party crates", "source =" not in lock, lock)
 
 vm = VM()
+out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")
 def numbers():
     "Free memory: (KB of pages, bytes in the kernel's heap)."
     m = re.search(r"Exactly: (\d+) KB, and (\d+) bytes", vm.run("status")); return m and (int(m[1]), int(m[2]))
@@ -92,6 +93,34 @@ check("and starts again, empty", "You have no notes" in vm.run("note"))
 vm.run("clear"); vm.keys("h", "e", "l", "l", "o", "ret"); check("a real keyboard works", "Hello!" in vm.until())
 if len(sys.argv) > 1: vm.run("clear"); vm.run("hello"); vm.run("clock"); vm.run("note Buy milk"); vm.run("note Ask Claude about disks"); vm.run("note"); vm.run("breakout channel"); vm.run("status"); vm.picture(sys.argv[1])
 vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
+
+# A disk full of random bytes, except for its first words.
+random.seed(1)
+data = b"This is block zero of the test disk.".ljust(4096, b"\0") + random.randbytes((2 << 20) - 4096)
+image = tempfile.NamedTemporaryFile(suffix=".img"); image.write(data); image.flush()
+total = 0xCBF29CE484222325
+for b in data: total = (total ^ b) * 0x100000001B3 % 2**64
+
+vm = VM(disk=image.name)
+out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
+out = vm.run("drive 0"); check("reads a block", "This is block ze" in out, out)
+out = vm.run("drive 512"); check("a block past the end is refused", "no such block" in out, out)
+out = vm.run("drive check", limit=60); check("every byte of the drive is right", f"{total:016x}" in out, out)
+out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
+vm.run("stop disk", "y"); vm.run("rogue"); before = numbers()
+for attack in ("kernel", "nearby"):
+    out = vm.run(f"rogue {attack}"); check(f"a rogue driver can't reach '{attack}' memory", "reach memory that isn't its own" in out and "Still" not in out, out)
+after = numbers(); check("a rogue driver's memory comes back", before and after and before[0] == after[0], (before, after))
+out = vm.run("drive check", limit=60); check("the drive works again after it", f"{total:016x}" in out, out)
+vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
+vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("hello\r")
+print(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt", flush=True)
+vm.close()
+image.seek(0); check("nothing was written to the drive", image.read() == data)
+for name, options in (("39-bit IOMMU", dict(iommu="aw-bits=39")),):
+    vm = VM(disk=image.name, **options); out = vm.run("drive", "y"); check(f"works with a {name}", "holds 2 MB" in out, out)
+    vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check(f"and confines the drive with it", "reach memory" in out, out); vm.close()
+vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y"); check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
 
 for memory, cpu in ((96, "qemu64"), (4096, "max")):
     vm = VM(memory=memory, cpu=cpu)

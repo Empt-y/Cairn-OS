@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "heap", "hal", "kernel", "rt", "apps/*"]
+members = ["abi", "heap", "hal", "kernel", "rt", "virtio", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ abi = { path = "abi" }
 heap = { path = "heap" }
 hal = { path = "hal" }
 rt = { path = "rt" }
+virtio = { path = "virtio" }
 
 # The memory-safety rule. Only `hal`, `heap`, `rt` and the `breakout` test app
 # opt out, and tests/run.py fails if anything else does.

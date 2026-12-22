@@ -10,7 +10,12 @@ On Linux or WSL, with [Rust](https://rustup.rs), QEMU and OVMF (its UEFI firmwar
 
     ./build.sh
     qemu-system-x86_64 -machine q35 -cpu max -m 256 -bios /usr/share/ovmf/OVMF.fd \
-        -drive format=raw,file=fat:rw:esp
+        -device intel-iommu,intremap=on -drive format=raw,file=fat:rw:esp
+
+To give it a disk to read, add a copy of any raw image:
+
+        -drive if=none,id=disk,format=raw,readonly=on,file=copy.img \
+        -device virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on
 
 `python3 tests/run.py` tests it, in about six minutes.
 
@@ -21,6 +26,7 @@ On Linux or WSL, with [Rust](https://rustup.rs), QEMU and OVMF (its UEFI firmwar
 | `hal/` | The hardware layer, where `unsafe` lives |
 | `kernel/` | Containers, requests, app loading, screen and keyboard. Safe Rust |
 | `abi/` | Every request that an app can make |
+| `virtio/` | The disk driver's workings. Safe Rust |
 | `heap/` | The memory allocator that the kernel and apps share |
 | `rt/` | The library that apps are written with |
 | `apps/` | The apps. `hello` is the shortest example, and `notebook` shows a service |

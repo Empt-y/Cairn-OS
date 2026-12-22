@@ -13,6 +13,17 @@ fn inb(port: u16) -> u8 {
     value
 }
 
+pub(crate) fn outl(port: u16, value: u32) {
+    // SAFETY: only for the two PCI configuration ports, in pci.rs.
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags)) }
+}
+pub(crate) fn inl(port: u16) -> u32 {
+    let value;
+    // SAFETY: as above.
+    unsafe { asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+
 /// The screen, as rows of 32-bit pixels.
 pub struct Framebuffer { base: *mut u32, pub width: usize, pub height: usize, stride: usize, bgr: bool }
 impl Framebuffer {
