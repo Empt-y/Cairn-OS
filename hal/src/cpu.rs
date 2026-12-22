@@ -1,0 +1,329 @@
+//! Running containers, and everything that brings the CPU back to the kernel.
+use crate::{space, Space};
+use core::arch::{asm, naked_asm};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+
+pub const TICKS_PER_SECOND: u64 = 100;
+static TICKS: AtomicU64 = AtomicU64::new(0);
+pub fn ticks() -> u64 {
+    TICKS.load(Relaxed)
+}
+
+/// An app's registers while it isn't running. The CPU and the entry code push
+/// them straight into this struct, so the order is fixed.
+#[repr(C, align(16))]
+#[derive(Default)]
+pub struct Context {
+    r15: u64, r14: u64, r13: u64, r12: u64, r11: u64, r10: u64, r9: u64, r8: u64,
+    rbp: u64, rdi: u64, rsi: u64, rdx: u64, rcx: u64, rbx: u64, rax: u64,
+    vector: u64, error: u64,
+    rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64,
+}
+impl Context {
+    pub fn new(start: u64, stack: u64) -> Self {
+        // Interrupts on, everything else off, lowest privilege.
+        Context { rip: start, rsp: stack, cs: USER_CODE | 3, ss: USER_DATA | 3, rflags: 0x202, ..Default::default() }
+    }
+    /// The answer to a request.
+    pub fn set_result(&mut self, value: u64) {
+        self.rax = value;
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Fault { Read(u64), Write(u64), Execute(u64), Privileged, BadInstruction, Other(u64) }
+pub enum Trap {
+    /// The app's turn is over.
+    Timer,
+    Call { number: u64, args: [u64; 4] },
+    Fault(Fault),
+}
+
+/// Let a container run until it asks for something, breaks a rule, or its
+/// turn ends.
+pub fn run(context: &mut Context, space: &Space) -> Trap {
+    // SAFETY: the registers were built by `Context::new` or saved by the CPU, so
+    // they are user mode's. `space` maps the kernel as every space does. The CPU
+    // will push into `context`, which we hold by `&mut`.
+    unsafe {
+        (*TSS.0.get()).rsp0 = (context as *mut Context).add(1) as u64;
+        write_cr3(space.root());
+        enter(context, SAVED_STACK.0.get());
+        write_cr3(space::kernel_root());
+    }
+    match context.vector {
+        TIMER => {
+            on_timer();
+            Trap::Timer
+        }
+        CALL => Trap::Call { number: context.rax, args: [context.rdi, context.rsi, context.rdx, context.r10] },
+        SPURIOUS => Trap::Timer,
+        14 => {
+            let at: u64;
+            // SAFETY: reads which address faulted.
+            unsafe { asm!("mov {}, cr2", out(reg) at, options(nomem, nostack, preserves_flags)) };
+            Trap::Fault(match context.error {
+                e if e & 16 != 0 => Fault::Execute(at),
+                e if e & 2 != 0 => Fault::Write(at),
+                _ => Fault::Read(at),
+            })
+        }
+        13 => Trap::Fault(Fault::Privileged),
+        6 | 7 => Trap::Fault(Fault::BadInstruction),
+        other => Trap::Fault(Fault::Other(other)),
+    }
+}
+
+/// Sleep until the next tick.
+pub fn idle() {
+    // SAFETY: the timer is the only interrupt, and its handler touches no kernel state.
+    unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
+}
+
+fn on_timer() {
+    TICKS.fetch_add(1, Relaxed);
+    apic_write(0xB0, 0);
+}
+
+/// Unpredictable enough to hide where things are in memory. Not for keys.
+pub fn random() -> u64 {
+    static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    let mut hardware = 0u64;
+    // SAFETY: RDRAND is only used if the CPU has it. RDTSC always exists.
+    let time = unsafe {
+        if core::arch::x86_64::__cpuid(1).ecx & 1 << 30 != 0 {
+            asm!("rdrand {}", out(reg) hardware, options(nomem, nostack));
+        }
+        core::arch::x86_64::_rdtsc()
+    };
+    let mut x = STATE.load(Relaxed) ^ time.rotate_left(32) ^ hardware;
+    x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    STATE.store(x, Relaxed);
+    x
+}
+
+// ---- Tables the CPU reads --------------------------------------------------
+
+const KERNEL_CODE: u64 = 0x08;
+const USER_DATA: u64 = 0x18;
+const USER_CODE: u64 = 0x20;
+const TIMER: u64 = 32;
+const CALL: u64 = 0x80;
+const SPURIOUS: u64 = 255;
+
+struct Shared<T>(UnsafeCell<T>);
+// SAFETY: one CPU; set up once, then only `run` changes them, with interrupts off.
+unsafe impl<T> Sync for Shared<T> {}
+
+#[repr(C, packed(4))]
+struct Tss { _a: u32, rsp0: u64, _b: [u64; 3], ist: [u64; 7], _c: [u32; 2], _d: u16, io_map: u16 }
+#[repr(C, align(16))]
+struct Stack([u8; 16384]);
+
+static TSS: Shared<Tss> = Shared(UnsafeCell::new(Tss {
+    _a: 0, rsp0: 0, _b: [0; 3], ist: [0; 7], _c: [0; 2], _d: 0,
+    io_map: 104, // past the end: apps may touch no I/O port
+}));
+/// For faults that must work even when the kernel's stack doesn't.
+static EMERGENCY: Shared<Stack> = Shared(UnsafeCell::new(Stack([0; 16384])));
+static GDT: Shared<[u64; 7]> = Shared(UnsafeCell::new([
+    0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0x00CF_F200_0000_FFFF, 0x00AF_FA00_0000_FFFF, 0, 0,
+]));
+static IDT: Shared<[[u64; 2]; 256]> = Shared(UnsafeCell::new([[0; 2]; 256]));
+static SAVED_STACK: Shared<u64> = Shared(UnsafeCell::new(0));
+static APIC: AtomicU64 = AtomicU64::new(0);
+static APIC_COUNT: AtomicU32 = AtomicU32::new(0);
+
+#[repr(C, packed)]
+struct Pointer { limit: u16, base: u64 }
+
+/// # Safety
+/// Call once, on the final page tables, with interrupts off.
+pub(crate) unsafe fn init() {
+    // SAFETY: only this function touches the tables, once. The values follow
+    // Intel's manual, volume 3, chapters 2, 3, 6 and 7.
+    unsafe {
+        let tss = TSS.0.get();
+        (*tss).ist[0] = EMERGENCY.0.get().add(1) as u64;
+        let gdt = &mut *GDT.0.get();
+        let base = tss as u64;
+        gdt[5] = 103 | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56;
+        gdt[6] = base >> 32;
+        asm!("lgdt [{}]", in(reg) &Pointer { limit: 55, base: gdt.as_ptr() as u64 });
+        asm!(
+            "push {code}", "lea {t}, [rip + 2f]", "push {t}", "retfq", "2:",
+            "mov ds, {data:x}", "mov es, {data:x}", "mov ss, {data:x}", "mov fs, {data:x}", "mov gs, {data:x}",
+            "ltr {tss:x}",
+            code = const KERNEL_CODE, t = out(reg) _, data = in(reg) 0x10u64, tss = in(reg) 0x28u64,
+        );
+
+        let idt = &mut *IDT.0.get();
+        let mut set = |vector: u64, handler: unsafe extern "C" fn(), user: bool, stack: u64| {
+            let at = handler as usize as u64;
+            let kind = if user { 0xEE } else { 0x8E };
+            idt[vector as usize] = [
+                at & 0xFFFF | KERNEL_CODE << 16 | stack << 32 | kind << 40 | (at >> 16 & 0xFFFF) << 48,
+                at >> 32,
+            ];
+        };
+        macro_rules! faults { ($($n:literal)*) => { $( set($n, vector::<$n>, false, 0); )* } }
+        faults!(0 1 3 4 5 6 7 9 15 16 19 20 22 23 24 25 26 27 28 31);
+        macro_rules! faults_with_error { ($($n:literal)*) => { $( set($n, vector_with_error::<$n>, false, 0); )* } }
+        faults_with_error!(10 11 12 13 14 17 21 29 30);
+        // These can strike the kernel anywhere, so they get their own stack.
+        set(2, fatal::<2>, false, 1);
+        set(8, fatal::<8>, false, 1);
+        set(18, fatal::<18>, false, 1);
+        set(TIMER, vector::<TIMER>, false, 0);
+        set(SPURIOUS, vector::<SPURIOUS>, false, 0);
+        set(CALL, vector::<CALL>, true, 0);
+        asm!("lidt [{}]", in(reg) &Pointer { limit: 4095, base: idt.as_ptr() as u64 });
+
+        // Protection switches. Write-protect applies to the kernel too. x87 and
+        // SSE stay off, so no container can see what another left in those registers.
+        let (mut cr0, mut cr4): (u64, u64);
+        asm!("mov {}, cr0", "mov {}, cr4", out(reg) cr0, out(reg) cr4);
+        cr0 = cr0 & !(1 << 1) | 1 << 16 | 1 << 2 | 1 << 3; // WP, EM, TS
+        cr4 &= !(1 << 9 | 1 << 10 | 1 << 18 | 1 << 8); // no SSE, XSAVE or RDPMC for apps
+        let features = if core::arch::x86_64::__cpuid(0).eax >= 7 {
+            let f = core::arch::x86_64::__cpuid_count(7, 0);
+            (f.ebx, f.ecx)
+        } else {
+            (0, 0)
+        };
+        if features.0 & 1 << 7 != 0 { cr4 |= 1 << 20 } // the kernel can't run app memory
+        if features.0 & 1 << 20 != 0 { cr4 |= 1 << 21 } // or touch it by accident
+        if features.1 & 1 << 2 != 0 { cr4 |= 1 << 11 } // apps can't read where tables are
+        asm!("mov cr0, {}", "mov cr4, {}", in(reg) cr0, in(reg) cr4);
+        start_timer();
+    }
+}
+
+pub(crate) fn enable_no_execute() {
+    assert!(core::arch::x86_64::__cpuid(0x8000_0001).edx & 1 << 20 != 0, "this CPU can't protect memory from execution");
+    // SAFETY: the CPU has the feature, so the bit exists.
+    unsafe {
+        asm!("rdmsr", "or eax, 0x800", "wrmsr", in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _)
+    };
+}
+/// # Safety
+/// `root` must map all that the kernel uses.
+pub(crate) unsafe fn write_cr3(root: u64) {
+    // SAFETY: by our contract.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) }
+}
+
+// ---- Timer -----------------------------------------------------------------
+
+fn apic_write(register: u64, value: u32) {
+    // SAFETY: the timer's registers, mapped as device memory.
+    unsafe { ((APIC.load(Relaxed) + register) as *mut u32).write_volatile(value) }
+}
+/// Count how fast the CPU's timer runs, using a delay that the firmware times.
+pub(crate) fn measure_timer(wait_10_ms: impl FnOnce()) -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: reads where the interrupt controller is.
+    unsafe { asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") low, out("edx") high) };
+    assert!(low & 1 << 10 == 0, "x2APIC mode isn't supported yet");
+    APIC.store((high as u64) << 32 | low as u64 & 0xFFFF_F000, Relaxed);
+    apic_write(0xF0, 0x100 | SPURIOUS as u32);
+    apic_write(0x3E0, 3); // divide by 16
+    apic_write(0x320, 1 << 16); // no interrupt yet
+    apic_write(0x380, u32::MAX);
+    wait_10_ms();
+    // SAFETY: the current count.
+    let left = unsafe { ((APIC.load(Relaxed) + 0x390) as *const u32).read_volatile() };
+    APIC_COUNT.store((u32::MAX - left).max(1), Relaxed);
+    APIC.load(Relaxed)
+}
+fn start_timer() {
+    apic_write(0x350, 1 << 16); // the old interrupt lines stay quiet
+    apic_write(0x360, 1 << 16);
+    apic_write(0x80, 0);
+    apic_write(0x320, 1 << 17 | TIMER as u32); // repeat
+    apic_write(0x380, APIC_COUNT.load(Relaxed));
+}
+
+// ---- Entry and exit --------------------------------------------------------
+
+/// Save the kernel's registers and continue the app's. It "returns" when
+/// `trap` below switches back.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn enter(context: *mut Context, saved_stack: *mut u64) {
+    naked_asm!(
+        "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+        "mov [rsi], rsp",
+        "mov rsp, rdi",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+        "add rsp, 16",
+        "iretq",
+    )
+}
+#[unsafe(naked)]
+unsafe extern "C" fn vector<const N: u64>() {
+    naked_asm!("push 0", "push {n}", "jmp {trap}", n = const N as i32, trap = sym trap)
+}
+#[unsafe(naked)]
+unsafe extern "C" fn vector_with_error<const N: u64>() {
+    naked_asm!("push {n}", "jmp {trap}", n = const N as i32, trap = sym trap)
+}
+#[unsafe(naked)]
+unsafe extern "C" fn fatal<const N: u64>() {
+    naked_asm!("push 0", "push {n}", "jmp {k}", n = const N as i32, k = sym from_kernel)
+}
+/// From an app: finish filling its Context, then return from `enter`.
+#[unsafe(naked)]
+unsafe extern "C" fn trap() {
+    naked_asm!(
+        "test byte ptr [rsp + 24], 3",
+        "jz {from_kernel}",
+        "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+        "cld",
+        "mov rsp, [rip + {saved}]",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+        "ret",
+        from_kernel = sym from_kernel, saved = sym SAVED_STACK,
+    )
+}
+/// From the kernel itself: the timer while idle, or a bug.
+#[unsafe(naked)]
+unsafe extern "C" fn from_kernel() {
+    naked_asm!(
+        "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+        "cld",
+        "mov rdi, rsp",
+        "mov rbp, rsp",
+        "and rsp, -16",
+        "call {handler}",
+        "mov rsp, rbp",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+        "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+        "add rsp, 16",
+        "iretq",
+        handler = sym kernel_trap,
+    )
+}
+extern "sysv64" fn kernel_trap(context: &Context) {
+    match context.vector {
+        TIMER => on_timer(),
+        SPURIOUS => {}
+        n => {
+            let at: u64;
+            // SAFETY: reads which address faulted.
+            unsafe { asm!("mov {}, cr2", out(reg) at) };
+            panic!("CPU fault {n} in the kernel at {:#x} (error {:#x}, address {at:#x})", context.rip, context.error)
+        }
+    }
+}
+
+/// Continue on another stack, for good.
+#[unsafe(naked)]
+pub(crate) unsafe extern "sysv64" fn switch_stack(top: u64, next: extern "sysv64" fn() -> !) -> ! {
+    naked_asm!("mov rsp, rdi", "xor ebp, ebp", "call rsi", "ud2")
+}

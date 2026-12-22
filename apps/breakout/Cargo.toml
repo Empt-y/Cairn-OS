@@ -1,0 +1,9 @@
+[package]
+name = "breakout"
+version.workspace = true
+edition.workspace = true
+
+# The one app that needs `unsafe`: its job is to misbehave.
+[dependencies]
+rt.workspace = true
+abi.workspace = true

@@ -1,0 +1,121 @@
+//! A container: one running app, and everything it can reach.
+use crate::elf::{self, LoadError};
+use abi::{Ending, Error, Kind, SLOTS};
+use alloc::{boxed::Box, string::String, vec::Vec};
+use hal::{Access, Context, Frame, MapError, Space, PAGE, USER_START};
+
+/// 4 MiB each, for now.
+pub const MEMORY_LIMIT: usize = 1024;
+const STACK_PAGES: u64 = 16;
+
+pub type Id = u32;
+
+/// Something a container may use. An app has no other way to name anything
+/// outside itself, so what isn't in its slots doesn't exist for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id) }
+impl Thing {
+    pub fn kind(self) -> Kind {
+        match self {
+            Thing::Console { keyboard: false } => Kind::Screen,
+            Thing::Console { keyboard: true } => Kind::Keyboard,
+            Thing::Clock => Kind::Clock,
+            Thing::Launcher => Kind::Launcher,
+            Thing::Monitor => Kind::Monitor,
+            Thing::Power => Kind::Power,
+            Thing::Container(_) => Kind::Container,
+        }
+    }
+}
+
+pub enum State {
+    Ready,
+    /// Waiting for keys, to put at this address.
+    Reading { at: u64, length: usize },
+    Sleeping { since: u64, ticks: u64 },
+    Waiting { slot: usize, id: Id },
+    /// Over. It keeps no memory; only the ending is left for its parent.
+    Ended(Ending),
+}
+
+pub struct Container {
+    pub id: Id,
+    pub parent: Id,
+    pub name: &'static str,
+    pub argument: String,
+    pub state: State,
+    pub slots: Vec<Option<Thing>>,
+    pub turns: u64,
+    /// None once it has ended.
+    pub body: Option<Body>,
+}
+pub struct Body { pub context: Box<Context>, pub space: Space, next_page: u64 }
+
+impl Container {
+    pub fn new(id: Id, parent: Id, name: &'static str, file: &[u8], argument: String,
+               things: Vec<Thing>) -> Result<Container, Error> {
+        let mut space = Space::new().ok_or(Error::LimitReached)?;
+        // Three areas far apart, each at a random place. Whatever lies between
+        // them is unmapped, so running off either end of the stack faults.
+        let place = |area: u64| USER_START + (area << 40) + (hal::random() & 0xFF_FFFF) * PAGE as u64;
+        let start = elf::load(file, place(0), MEMORY_LIMIT / 2, &mut space).map_err(|e| match e {
+            LoadError::NotAnApp => Error::BadRequest,
+            LoadError::NoMemory => Error::LimitReached,
+        })?;
+        let stack = place(2);
+        for i in 0..STACK_PAGES {
+            let frame = Frame::new().ok_or(Error::LimitReached)?;
+            space.map(stack + i * PAGE as u64, frame, Access::Write).map_err(|_| Error::LimitReached)?;
+        }
+        let context = Box::new(Context::new(start, stack + STACK_PAGES * PAGE as u64));
+        Ok(Container {
+            id, parent, name, argument, state: State::Ready, turns: 0,
+            slots: things.into_iter().map(Some).collect(),
+            body: Some(Body { context, space, next_page: place(1) }),
+        })
+    }
+    pub fn thing(&self, slot: u64) -> Option<Thing> {
+        self.slots.get(usize::try_from(slot).ok()?).copied().flatten()
+    }
+    /// A slot for a new thing, if there is room for one more.
+    pub fn free_slot(&mut self) -> Option<usize> {
+        if let Some(i) = self.slots.iter().position(Option::is_none) {
+            return Some(i);
+        }
+        (self.slots.len() < SLOTS).then(|| {
+            self.slots.push(None);
+            self.slots.len() - 1
+        })
+    }
+    pub fn pages(&self) -> usize {
+        self.body.as_ref().map_or(0, |b| b.space.size())
+    }
+    /// Finish the request it is waiting for.
+    pub fn answer(&mut self, result: Result<u64, Error>) {
+        self.state = State::Ready;
+        if let Some(body) = &mut self.body {
+            body.context.set_result(match result {
+                Ok(value) => value,
+                Err(error) => error as i64 as u64,
+            });
+        }
+    }
+}
+
+impl Body {
+    pub fn grow(&mut self, pages: u64) -> Result<u64, Error> {
+        let room = MEMORY_LIMIT.saturating_sub(self.space.size()) as u64;
+        if pages == 0 || pages > room {
+            return Err(Error::LimitReached);
+        }
+        let start = self.next_page;
+        for i in 0..pages {
+            let frame = Frame::new().ok_or(Error::LimitReached)?;
+            self.space.map(start + i * PAGE as u64, frame, Access::Write).map_err(|e| match e {
+                MapError::NoMemory | MapError::BadAddress => Error::LimitReached,
+            })?;
+            self.next_page += PAGE as u64;
+        }
+        Ok(start)
+    }
+}

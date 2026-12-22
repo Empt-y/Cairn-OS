@@ -1,0 +1,194 @@
+//! The prompt. It is an app in a container like any other; it just holds more.
+#![no_std]
+#![no_main]
+
+use rt::alloc::{format, string::String, vec::Vec};
+use rt::{ask, say, text, App, Available, Ending, Error, Keyboard, Kind, Launcher, Lend, Monitor, Power, Running, Screen};
+use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
+rt::app!(main);
+
+struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<(String, Running)>, allowed: Vec<String> }
+
+fn main(mut app: App) {
+    let (Some(screen), Some(keyboard), Some(launcher), Some(monitor), Some(power)) =
+        (app.screen.take(), app.keyboard.take(), app.launcher.take(), app.monitor.take(), app.power.take()) else { return };
+    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), allowed: Vec::new() };
+    let mut earlier: Vec<String> = Vec::new();
+    loop {
+        ask!(screen, "\n{ACCENT}>{PLAIN} ");
+        match keyboard.line(&screen, &earlier) {
+            Ok(line) => {
+                let line = line.trim();
+                if !line.is_empty() && earlier.last().is_none_or(|l| l != line) {
+                    earlier.push(line.into());
+                }
+                shell.run(line);
+            }
+            Err(_) => say!(screen),
+        }
+    }
+}
+
+impl Shell {
+    fn run(&mut self, line: &str) {
+        let screen = self.screen;
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let (word, rest) = (word.to_ascii_lowercase(), rest.trim());
+        match word.as_str() {
+            "" => {}
+            "help" => {
+                for (command, about) in [
+                    ("apps", "List the apps you can run"),
+                    ("status", "Show what is running and how much memory is free"),
+                    ("start busy", "Run an app in the background"),
+                    ("stop busy", "Stop an app in the background"),
+                    ("clear", "Clear the screen"),
+                    ("restart, off", "Restart the computer or turn it off"),
+                ] {
+                    say!(screen, "  {ACCENT}{command:<14}{PLAIN}{about}");
+                }
+                say!(screen, "\nTo run an app, type its name. Ctrl+C stops it. Up recalls earlier commands.");
+            }
+            "apps" => {
+                for app in self.launcher.apps() {
+                    let wants: Vec<_> = app.wants().iter().map(|w| w.1).collect();
+                    say!(screen, "  {ACCENT}{:<10}{PLAIN}{}\n            {DIM}May: {}{PLAIN}", app.name, app.about, wants.join(", "));
+                }
+            }
+            "status" => self.status(),
+            "clear" => ask!(screen, "{}", text::CLEAR),
+            "off" => self.power.off(),
+            "restart" => self.power.restart(),
+            "stop" => self.stop(rest),
+            "start" => self.launch(rest, true),
+            _ => self.launch(line, false),
+        }
+    }
+
+    fn launch(&mut self, line: &str, background: bool) {
+        let screen = self.screen;
+        let name = line.split(' ').next().unwrap_or("").to_ascii_lowercase();
+        let argument = line.get(name.len()..).unwrap_or("").trim();
+        let apps = self.launcher.apps();
+        let Some(app) = apps.iter().find(|a| a.name == name) else {
+            match closest(&name, &apps) {
+                Some(guess) => say!(screen, "There is no app or command called {name}. Did you mean {ACCENT}{guess}{PLAIN}?"),
+                None => say!(screen, "There is no app or command called {name}. Type {ACCENT}help{PLAIN} or {ACCENT}apps{PLAIN}."),
+            }
+            return;
+        };
+        if background && app.wants().iter().any(|w| w.0 == Kind::Keyboard) {
+            say!(screen, "{name} needs the keyboard, so it can't run in the background.");
+            return;
+        }
+        // Text and typing are what running an app means. Ask about anything more.
+        let extra: Vec<_> = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard)).collect();
+        let mut lend = self.screen.slot() | self.keyboard.slot();
+        if !extra.is_empty() {
+            let wants: Vec<_> = extra.iter().map(|w| w.1).collect();
+            if self.allowed.contains(&name) || self.confirm(&format!("{name} wants to {}. Allow it?", wants.join(", and "))) {
+                if !self.allowed.contains(&name) {
+                    self.allowed.push(name.clone());
+                }
+                if let (Some(clock), true) = (self.app.clock, extra.iter().any(|w| w.0 == Kind::Clock)) {
+                    lend |= clock.slot();
+                }
+            }
+        }
+        let running = match self.launcher.start(&format!("{name} {argument}"), lend) {
+            Ok(running) => running,
+            Err(Error::LimitReached) => return say!(screen, "{BAD}There isn't room to start {name}.{PLAIN} Stop something first; {ACCENT}status{PLAIN} shows what is running."),
+            Err(_) => return say!(screen, "{BAD}{name} couldn't be started.{PLAIN}"),
+        };
+        if background {
+            say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
+            self.background.push((name, running));
+            return;
+        }
+        loop {
+            match running.wait() {
+                Ok(ending) => return self.explain(&name, ending),
+                Err(Error::Interrupted) => {
+                    let _ = running.stop();
+                    say!(screen);
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn explain(&self, name: &str, ending: Ending) {
+        let reason = match ending {
+            Ending::Exited(0) => return,
+            Ending::Exited(_) => return say!(self.screen, "{BAD}{name} ended because of a problem.{PLAIN}"),
+            Ending::Stopped => return say!(self.screen, "{name} was stopped."),
+            Ending::ReadOutside => "tried to read memory that isn't its own",
+            Ending::WroteOutside => "tried to change memory that it may not change",
+            Ending::RanData => "tried to run something that isn't a program",
+            Ending::Privileged => "tried to control the computer directly",
+            Ending::BadInstruction => "used an instruction that isn't allowed",
+            Ending::OtherFault => "made an error it couldn't recover from",
+        };
+        say!(self.screen, "{BAD}{name} was stopped because it {reason}.{PLAIN}\nNothing else was affected.");
+    }
+
+    fn confirm(&self, question: &str) -> bool {
+        ask!(self.screen, "{question} (y/n) ");
+        loop {
+            let (yes, word) = match self.keyboard.key() {
+                Ok(b'y' | b'Y') => (true, "yes"),
+                Ok(b'n' | b'N') | Err(_) => (false, "no"),
+                _ => continue,
+            };
+            say!(self.screen, "{word}");
+            return yes;
+        }
+    }
+
+    fn stop(&mut self, name: &str) {
+        match self.background.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            Some(i) => {
+                let (name, running) = self.background.remove(i);
+                let _ = running.stop();
+                let _ = running.wait();
+                say!(self.screen, "{name} was stopped.");
+            }
+            None if self.background.is_empty() => say!(self.screen, "Nothing is running in the background."),
+            None => {
+                let names: Vec<_> = self.background.iter().map(|b| b.0.as_str()).collect();
+                say!(self.screen, "Say which to stop: {}.", names.join(", "));
+            }
+        }
+    }
+
+    fn status(&self) {
+        say!(self.screen, "  {DIM}{:<12}{:<20}{:>9}{:>14}{PLAIN}", "Container", "Doing", "Memory", "Time used");
+        for c in self.monitor.containers() {
+            say!(self.screen, "  {:<12}{:<20}{:>6} KB{:>12}.{} s", c.name, c.doing, c.kib, c.ms / 1000, c.ms / 100 % 10);
+        }
+        let [free, total, heap] = self.monitor.memory();
+        say!(self.screen, "\n  {} of {} MB of memory is free.", free / 1024, total / 1024);
+        say!(self.screen, "  {DIM}Exactly: {free} KB, and {heap} bytes in the kernel.{PLAIN}");
+    }
+}
+
+/// The app or command one typing mistake away.
+fn closest(name: &str, apps: &[Available]) -> Option<String> {
+    let commands = ["help", "apps", "status", "start", "stop", "clear", "restart", "off"];
+    commands.into_iter().chain(apps.iter().map(|a| a.name.as_str())).find(|c| near(name.as_bytes(), c.as_bytes())).map(String::from)
+}
+/// Same but for one letter added, missing or changed, or two swapped.
+fn near(a: &[u8], b: &[u8]) -> bool {
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    if start == 0 && a.len().min(b.len()) < 3 {
+        return false;
+    }
+    match (a, b) {
+        ([_, a @ ..], [_, b @ ..]) if a == b => true,
+        ([_, a @ ..], _) if a == b => true,
+        (_, [_, b @ ..]) if a == b => true,
+        ([a0, a1, a @ ..], [b0, b1, b @ ..]) => a0 == b1 && a1 == b0 && a == b,
+        _ => false,
+    }
+}

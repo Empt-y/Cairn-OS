@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["abi", "heap", "hal", "kernel", "rt", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+abi = { path = "abi" }
+heap = { path = "heap" }
+hal = { path = "hal" }
+rt = { path = "rt" }
+
+# The memory-safety rule. Only `hal`, `heap`, `rt` and the `breakout` test app
+# opt out, and tests/run.py fails if anything else does.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+overflow-checks = true
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

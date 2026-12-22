@@ -1,0 +1,48 @@
+"""Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere."""
+import os, re, shutil, socket, subprocess, tempfile, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIRMWARE = os.environ.get("FIRMWARE", "/usr/share/ovmf/OVMF.fd")
+
+class VM:
+    def __init__(self, memory=128, cpu="max", extra=()):
+        self.dir = tempfile.mkdtemp()
+        shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
+        self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-cpu", cpu, "-m", str(memory),
+            "-bios", FIRMWARE, "-drive", f"format=raw,file=fat:rw:{self.dir}/esp", "-display", "none", "-net", "none",
+            "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
+        self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
+        self.banner = self.until(limit=60)
+    def _connect(self, name):
+        for _ in range(200):
+            try:
+                s = socket.socket(socket.AF_UNIX); s.connect(f"{self.dir}/{name}"); s.settimeout(.05); return s
+            except OSError: time.sleep(.05)
+        raise RuntimeError("QEMU did not start")
+    def until(self, pattern=r"\r\n> $", limit=15):
+        "Everything printed until `pattern` appears at the end."
+        out, end = "", time.time() + limit
+        while time.time() < end:
+            try:
+                data = self.serial.recv(65536)
+                if not data: return out + "<ENDED>"
+                out += data.decode("latin-1")
+            except socket.timeout: pass
+            if re.search(pattern, out): return out
+        return out + "<TIMEOUT>"
+    def send(self, text): self.serial.sendall(text.encode())
+    def run(self, line, answer="", **k):
+        "Type a command, and return what it printed."
+        self.send(line + "\r" + answer); return self.until(**k).split("\n", 1)[-1].removesuffix("\r\n\r\n> ").removesuffix("\r\n> ").replace("\r", "")
+    def command(self, text):
+        self.monitor.sendall(text.encode() + b"\n"); time.sleep(.15)
+        try: self.monitor.recv(65536)
+        except socket.timeout: pass
+    def keys(self, *names):
+        "Press real keys, by QEMU's names."
+        for n in names: self.command(f"sendkey {n} 30")
+    def picture(self, path):
+        from PIL import Image
+        self.command(f"screendump {self.dir}/screen.ppm"); time.sleep(.6)
+        Image.open(f"{self.dir}/screen.ppm").save(path)
+    def close(self):
+        self.process.kill(); self.process.wait(); shutil.rmtree(self.dir, ignore_errors=True)
