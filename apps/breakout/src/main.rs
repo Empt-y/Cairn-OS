@@ -17,6 +17,7 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("port", "talk to hardware directly"),
     ("halt", "switch off interrupts"),
     ("sse", "look in registers other apps may have used"),
+    ("leftovers", "find what another app left in the processor"),
     ("syscall", "enter the kernel by a way it doesn't use"),
     ("sysenter", "enter the kernel by an older way"),
     ("slots", "use permissions it wasn't given"),
@@ -50,6 +51,14 @@ fn main(app: App) {
             "port" => asm!("out dx, al", in("dx") 0x64u16, in("al") 0xFEu8),
             "halt" => asm!("cli"),
             "sse" => asm!("movaps xmm0, xmm1"),
+            "leftovers" => {
+                let mut found = [0u16; 4];
+                asm!("mov {0:x}, ds", "mov {1:x}, es", "mov {2:x}, fs", "mov {3:x}, gs",
+                     out(reg) found[0], out(reg) found[1], out(reg) found[2], out(reg) found[3]);
+                say!(screen, "I found {found:?}.");
+                // For the next app: a segment that we may load, though it does nothing.
+                asm!("mov ds, {0:x}", "mov es, {0:x}", "mov fs, {0:x}", "mov gs, {0:x}", in(reg) 27);
+            }
             "syscall" => asm!("syscall", out("rcx") _, out("r11") _),
             "sysenter" => asm!("sysenter"),
             "slots" => {

@@ -60,9 +60,9 @@ impl Space {
     pub(crate) fn root(&self) -> u64 {
         self.root.address()
     }
-    /// Pages in use, including the tables that describe them.
+    /// Pages in use, including the tables that describe them, and a device's registers.
     pub fn size(&self) -> usize {
-        1 + self.tables.len() + self.pages.len()
+        1 + self.tables.len() + self.pages.len() + self.registers.len()
     }
 
     pub fn map(&mut self, at: u64, frame: Frame, access: Access) -> Result<(), MapError> {
@@ -106,13 +106,17 @@ impl Space {
     pub fn device(&self) -> Option<Device> {
         self.device.as_ref().map(|d| d.device)
     }
-    /// Map a group of the attached device's registers. Returns how many bytes there are.
-    pub fn map_registers(&mut self, at: u64, number: u8) -> Result<u64, MapError> {
+    /// Map a group of the attached device's registers, unless they take more than `room`
+    /// pages. Returns how many bytes there are.
+    pub fn map_registers(&mut self, at: u64, number: u8, room: usize) -> Result<u64, MapError> {
         const MOST: u64 = 1 << 20;
         let (start, length) = self.device.as_ref().and_then(|d| d.device.registers(number)).ok_or(MapError::BadAddress)?;
         // Smaller groups may share their page with another device's.
         if length < PAGE as u64 || length > MOST || start >> 52 != 0 {
             return Err(MapError::BadAddress);
+        }
+        if length > (room * PAGE) as u64 {
+            return Err(MapError::NoMemory);
         }
         for offset in (0..length).step_by(PAGE) {
             let entry = self.entry(at + offset)?;

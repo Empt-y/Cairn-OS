@@ -9,6 +9,12 @@ rt::app!(main);
 fn main(app: App) {
     let Some(screen) = app.screen else { return };
     let Some(disk) = app.disk else { return say!(screen, "I wasn't given a drive to misuse.") };
+    if app.argument == "registers" {
+        if disk.open().is_err() { return }
+        let Some(group) = (0..6).find(|g| disk.registers(*g).is_ok()) else { return say!(screen, "It has no registers.") };
+        let mapped = (0..1_000_000).take_while(|_| disk.registers(group).is_ok()).count();
+        return say!(screen, "{}", if mapped < 5000 { "I was refused more registers." } else { "I got registers without end." });
+    }
     let mut drive = match virtio::Drive::open(disk) {
         Ok(drive) => drive,
         Err(reason) => return say!(screen, "I can't start: {reason}."),

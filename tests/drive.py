@@ -1,7 +1,9 @@
-"""Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere."""
+"""Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere, and
+ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
 import os, re, shutil, socket, subprocess, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
-FIRMWARE = os.environ.get("FIRMWARE", "/usr/share/ovmf/OVMF.fd")
+FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
+ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
     def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False):
@@ -12,7 +14,7 @@ class VM:
         self.dir = tempfile.mkdtemp()
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
-        self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-cpu", cpu, "-m", str(memory),
+        self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=" + (ACCEL + ",kernel-irqchip=split" if ACCEL == "kvm" else ACCEL), "-cpu", cpu, "-m", str(memory),
             "-bios", FIRMWARE, "-drive", f"format=raw,file=fat:rw:{self.dir}/esp", "-display", "none", "-net", "none",
             "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")

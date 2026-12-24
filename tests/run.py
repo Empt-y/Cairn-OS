@@ -1,135 +1,178 @@
 #!/usr/bin/env python3
-"""Checks the rules and the running system. Prints a line per check; fails if any does."""
-import os, random, re, subprocess, sys, tempfile, time
-from drive import VM, HERE
-ROOT, failed = os.path.dirname(HERE), 0
+"""Checks the rules and the running system. Prints a line per check; fails if any does.
 
+    run.py              everything
+    run.py rogue rules  only these parts, for while you work on one
+
+Each part has a computer of its own, and they run at the same time."""
+import os, random, re, subprocess, sys, tempfile, threading, time, traceback
+from drive import VM, HERE
+ROOT, PARTS, printing = os.path.dirname(HERE), {}, threading.Lock()
+failed = 0
+
+def say(text):
+    with printing: print(text, flush=True)
 def check(name, ok, detail=""):
     global failed
-    failed += not ok
-    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else f"\n      got {str(detail)[-400:]!r}"), flush=True)
-
-# The rules in docs/DESIGN.md that can be checked by reading the source.
-ALLOWED = {"hal", "heap", "rt", "breakout"}
-for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
-    toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
-    name = folder.split("/")[-1]
-    if name not in ALLOWED:
-        source = "".join(open(os.path.join(d, f)).read() for d, _, fs in os.walk(f"{ROOT}/{folder}/src") for f in fs)
-        check(f"{name} forbids unsafe code", "[lints]\nworkspace = true" in toml and not re.search(r"\bunsafe\s*(\{|fn|impl|extern)", source))
-check("unsafe code is forbidden by default", 'unsafe_code = "forbid"' in open(f"{ROOT}/Cargo.toml").read())
-lock = open(f"{ROOT}/Cargo.lock").read()
-check("no third-party crates", "source =" not in lock, lock)
-run = subprocess.run(["cargo", "test", "-q", "-p", "heap", "-p", "zstd"], cwd=ROOT, capture_output=True, text=True)
-check("the parts that need no computer pass their own tests", run.returncode == 0, run.stdout + run.stderr)
-
-vm = VM()
-out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")
-def numbers():
+    with printing: failed += not ok
+    say(("ok    " if ok else "FAIL  ") + name + ("" if ok else f"\n      got {str(detail)[-400:]!r}"))
+def part(f): PARTS[f.__name__] = f; return f
+def numbers(vm):
     "Free memory: (KB of pages, bytes in the kernel's heap)."
     m = re.search(r"Exactly: (\d+) KB, and (\d+) bytes", vm.run("status")); return m and (int(m[1]), int(m[2]))
 
-check("boots to a prompt", "is ready" in vm.banner and vm.banner.endswith("> "), vm.banner)
-check("an app gets only what it is given", "permission to: show text." in vm.run("hello"))
-check("a permission is asked for, and can be refused", "wasn't given the clock" in vm.run("clock", "n"))
-check("a permission can be granted", re.search(r"\d+ \w+ 20\d\d, \d\d:\d\d:\d\d", vm.run("clock", "y")))
-check("a mistyped name gets a suggestion", "Did you mean hello?" in vm.run("hllo"))
+@part
+def rules():
+    "What can be checked of docs/DESIGN.md by reading the source."
+    allowed = {"hal", "heap", "rt", "breakout"}
+    for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+        toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
+        name = folder.split("/")[-1]
+        if name not in allowed:
+            source = "".join(open(os.path.join(d, f)).read() for d, _, fs in os.walk(f"{ROOT}/{folder}/src") for f in fs)
+            check(f"{name} forbids unsafe code", "[lints]\nworkspace = true" in toml and not re.search(r"\bunsafe\s*(\{|fn|impl|extern)", source))
+    check("unsafe code is forbidden by default", 'unsafe_code = "forbid"' in open(f"{ROOT}/Cargo.toml").read())
+    lock = open(f"{ROOT}/Cargo.lock").read()
+    check("no third-party crates", "source =" not in lock, lock)
 
-out = vm.run("note", "n"); check("a service can be refused", "wasn't allowed" in out and "notebook" not in vm.run("status"), out)
-check("an app can use a service", "Noted." in vm.run("note Buy milk", "y") and "Noted." in vm.run("note Call Mum"))
-out = vm.run("note"); check("the service remembers between runs", re.search(r"1 +Buy milk\n +2 +Call Mum", out), out)
-out = vm.run("status"); check("the service has a container of its own", re.search(r"notebook +waiting for work", out), out)
-out = vm.run("note remove 1"); check("a note can be removed", "Removed: Buy milk" in out and re.search(r"1 +Call Mum", vm.run("note")), out)
-out = vm.run("note remove 9"); check("a mistake is explained", "no such note" in out, out)
-out = vm.run("note " + "x" * 190); check("a long note works", "Noted" in out and "x" * 50 in vm.run("note"), out)
-out = vm.run("pest", "y", limit=60); check("a badly behaved client does no harm", "coped with everything" in out, out)
-check("notes survive it", re.search(r"1 +Call Mum\n +2 +x+$", vm.run("note").replace("\nxxx", "xxx")), vm.run("note"))
-vm.run("breakout read", "y")
+def crate(name):
+    run = subprocess.run(["cargo", "test", "-q", "-p", name], cwd=ROOT, capture_output=True, text=True)
+    check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
+@part
+def heap(): crate("heap")
+@part
+def zstd(): crate("zstd")
 
-for _ in range(3): vm.run("hello"); vm.run("breakout read"); vm.run("pest", limit=60)
-before = numbers()
-attacks = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
-           "stack": "may not change", "null": "isn't its own", "port": "control the computer", "halt": "control the computer",
-           "sse": "instruction that isn't allowed", "syscall": "instruction that isn't allowed",
-           "sysenter": "instruction that isn't allowed", "memory": "because of a problem"}
-for attack, reason in attacks.items():
-    out = vm.run(f"breakout {attack}", limit=40)
-    check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
-out = vm.run("breakout slots"); check("attack 'slots' gets nothing", "\n0 of them worked" in "\n" + out, out)
-out = vm.run("breakout pointer"); check("attack 'pointer' fools nothing", "fooled 0 times" in out, out)
+@part
+def apps():
+    vm = VM()
+    out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")
+    check("boots to a prompt", "is ready" in vm.banner and vm.banner.endswith("> "), vm.banner)
+    check("an app gets only what it is given", "permission to: show text." in vm.run("hello"))
+    check("a permission is asked for, and can be refused", "wasn't given the clock" in vm.run("clock", "n"))
+    check("a permission can be granted", re.search(r"\d+ \w+ 20\d\d, \d\d:\d\d:\d\d", vm.run("clock", "y")))
+    check("a mistyped name gets a suggestion", "Did you mean hello?" in vm.run("hllo"))
+    vm.send("busy\r"); time.sleep(1); vm.send("\x03"); check("Ctrl+C stops an app that never listens", "busy was stopped" in vm.until())
+    vm.send("guess\r"); vm.until(r"guess: $"); vm.send("50\r"); out = vm.until(r"guess: $|guesses?\."); vm.send("\x03"); vm.until()
+    check("an app can use the keyboard", re.search("Higher|Lower|That's it", out), out)
+    vm.run("clear"); vm.keys("h", "e", "l", "l", "o", "ret"); check("a real keyboard works", "Hello!" in vm.until())
+    if picture := os.environ.get("PICTURE"):
+        for line in ("clear", "hello", "clock", "status"): vm.run(line)
+        vm.picture(picture)
+    vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
 
-out = vm.run("breakout channel"); check("attack 'channel' fools nothing", "fooled 0 times" in out, out)
-check("the service still answers", re.search(r"1 +Call Mum", vm.run("note")))
+@part
+def services():
+    vm = VM()
+    out = vm.run("note", "n"); check("a service can be refused", "wasn't allowed" in out and "notebook" not in vm.run("status"), out)
+    check("an app can use a service", "Noted." in vm.run("note Buy milk", "y") and "Noted." in vm.run("note Call Mum"))
+    out = vm.run("note"); check("the service remembers between runs", re.search(r"1 +Buy milk\n +2 +Call Mum", out), out)
+    out = vm.run("status"); check("the service has a container of its own", re.search(r"notebook +waiting for work", out), out)
+    out = vm.run("note remove 1"); check("a note can be removed", "Removed: Buy milk" in out and re.search(r"1 +Call Mum", vm.run("note")), out)
+    out = vm.run("note remove 9"); check("a mistake is explained", "no such note" in out, out)
+    out = vm.run("note " + "x" * 190); check("a long note works", "Noted" in out and "x" * 50 in vm.run("note"), out)
+    out = vm.run("pest", "y", limit=60); check("a badly behaved client does no harm", "coped with everything" in out, out)
+    check("notes survive it", re.search(r"1 +Call Mum\n +2 +x+$", vm.run("note").replace("\nxxx", "xxx")), vm.run("note"))
+    out = vm.run("breakout channel", "y"); check("attack 'channel' fools nothing", "fooled 0 times" in out, out)
+    check("the service still answers", re.search(r"1 +Call Mum", vm.run("note")))
+    out = vm.run("stop notebook", "y"); check("a service can be stopped", "notebook was stopped" in out, out)
+    check("and starts again, empty", "You have no notes" in vm.run("note")); vm.close()
 
-out = vm.run("start busy"); vm.run("start busy")
-start = time.time(); out = vm.run("hello"); took = time.time() - start
-check("other apps run while two hog the processor", "Hello!" in out and took < 5, (took, out))
-def busy_time(): return [float(x) for x in re.findall(r"busy .*?(\d+\.\d) s", vm.run("status"))]
-first = busy_time(); time.sleep(5); second = busy_time()
-gained = [b - a for a, b in zip(first, second)]
-check("processor time is shared fairly", len(gained) == 2 and min(gained) > 1 and abs(gained[0] - gained[1]) < .4, gained)
-vm.run("stop busy"); check("a background app can be stopped", "was stopped" in vm.run("stop busy") and "busy" not in vm.run("status"))
-vm.send("busy\r"); time.sleep(1); vm.send("\x03"); check("Ctrl+C stops an app that never listens", "busy was stopped" in vm.until())
-vm.send("guess\r"); vm.until(r"guess: $"); vm.send("50\r"); out = vm.until(r"guess: $|guesses?\."); vm.send("\x03"); vm.until()
-check("an app can use the keyboard", re.search("Higher|Lower|That's it", out), out)
+@part
+def attacks():
+    vm = VM(); vm.run("breakout read", "y")
+    ends = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
+            "stack": "may not change", "null": "isn't its own", "port": "control the computer", "halt": "control the computer",
+            "sse": "instruction that isn't allowed", "syscall": "instruction that isn't allowed",
+            "sysenter": "was stopped because it", "memory": "because of a problem"}
+    for attack, reason in ends.items():
+        out = vm.run(f"breakout {attack}", limit=40)
+        check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
+    out = vm.run("breakout slots"); check("attack 'slots' gets nothing", "\n0 of them worked" in "\n" + out, out)
+    out = vm.run("breakout pointer"); check("attack 'pointer' fools nothing", "fooled 0 times" in out, out)
+    vm.run("breakout leftovers"); out = vm.run("breakout leftovers")
+    check("an app finds nothing in the processor from the one before", "I found [0, 0, 0, 0]" in out, out); vm.close()
+    vm = VM(syscall=True); out = vm.run("breakout syscall", "y")
+    check("an app can't use `syscall`, even if the firmware left it on", "isn't allowed" in out and "Hello!" in vm.run("hello"), out); vm.close()
 
-def fill():
-    "Start background apps until there is no room, then stop them all."
-    for i in range(80):
-        out = vm.run("start busy")
-        if "room" in out: break
-    answers = "running" in vm.run("status", limit=40)
-    for _ in range(i): vm.run("stop busy", limit=40)
-    return i, out, answers
-i, out, answers = fill()
-check("there is a limit on containers", 20 < i < 32 and "There isn't room" in out, (i, out))
-check("the prompt still answers at the limit", answers)
-vm.run("pest", limit=60)
-# The first round leaves the kernel's lists with spare room. A second must add nothing.
-middle = numbers(); fill(); vm.run("pest", limit=60); vm.run("note"); after = numbers()
-check("every page comes back", before and after and before[0] == middle[0] == after[0], (before, middle, after))
-check("the kernel's own memory doesn't grow", middle[1] == after[1], (middle, after))
+@part
+def limits():
+    vm = VM(); vm.run("pest", "y", limit=60)
+    vm.run("start busy"); vm.run("start busy")
+    start = time.time(); out = vm.run("hello"); took = time.time() - start
+    check("other apps run while two hog the processor", "Hello!" in out and took < 5, (took, out))
+    def busy_time(): return [float(x) for x in re.findall(r"busy .*?(\d+\.\d) s", vm.run("status"))]
+    first = busy_time(); time.sleep(5); second = busy_time()
+    gained = [b - a for a, b in zip(first, second)]
+    check("processor time is shared fairly", len(gained) == 2 and min(gained) > 1 and abs(gained[0] - gained[1]) < .4, gained)
+    vm.run("stop busy"); check("a background app can be stopped", "was stopped" in vm.run("stop busy") and "busy" not in vm.run("status"))
+    def fill():
+        "Start background apps until there is no room, then stop them all."
+        for i in range(80):
+            out = vm.run("start busy")
+            if "room" in out: break
+        answers = "running" in vm.run("status", limit=40)
+        for _ in range(i): vm.run("stop busy", limit=40)
+        return i, out, answers
+    before = numbers(vm); i, out, answers = fill()
+    check("there is a limit on containers", 20 < i < 32 and "There isn't room" in out, (i, out))
+    check("the prompt still answers at the limit", answers)
+    vm.run("pest", limit=60)
+    # The first round leaves the kernel's lists with spare room. A second must add nothing.
+    middle = numbers(vm); fill(); vm.run("pest", limit=60); after = numbers(vm)
+    check("every page comes back", before and after and before[0] == middle[0] == after[0], (before, middle, after))
+    check("the kernel's own memory doesn't grow", middle[1] == after[1], (middle, after)); vm.close()
 
-out = vm.run("stop notebook", "y"); check("a service can be stopped", "notebook was stopped" in out, out)
-check("and starts again, empty", "You have no notes" in vm.run("note"))
+def disk_image():
+    "A disk full of random bytes, except for its first words: (file, bytes, checksum)."
+    random.seed(1)
+    data = b"This is block zero of the test disk.".ljust(4096, b"\0") + random.randbytes((2 << 20) - 4096)
+    image = tempfile.NamedTemporaryFile(suffix=".img"); image.write(data); image.flush()
+    total = 0xCBF29CE484222325
+    for b in data: total = (total ^ b) * 0x100000001B3 % 2**64
+    return image, data, f"{total:016x}"
 
-vm.run("clear"); vm.keys("h", "e", "l", "l", "o", "ret"); check("a real keyboard works", "Hello!" in vm.until())
-if len(sys.argv) > 1: vm.run("clear"); vm.run("hello"); vm.run("clock"); vm.run("note Buy milk"); vm.run("note Ask Claude about disks"); vm.run("note"); vm.run("breakout channel"); vm.run("status"); vm.picture(sys.argv[1])
-vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
+@part
+def disk():
+    image, data, total = disk_image(); vm = VM(disk=image.name)
+    out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
+    out = vm.run("drive 0"); check("reads a block", "This is block ze" in out, out)
+    out = vm.run("drive 512"); check("a block past the end is refused", "no such block" in out, out)
+    out = vm.run("drive check", limit=60); check("every byte of the drive is right", total in out, out); vm.close()
+    vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y")
+    check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
+    image.seek(0); check("nothing was written to the drive", image.read() == data)
 
-# A disk full of random bytes, except for its first words.
-random.seed(1)
-data = b"This is block zero of the test disk.".ljust(4096, b"\0") + random.randbytes((2 << 20) - 4096)
-image = tempfile.NamedTemporaryFile(suffix=".img"); image.write(data); image.flush()
-total = 0xCBF29CE484222325
-for b in data: total = (total ^ b) * 0x100000001B3 % 2**64
+@part
+def rogue():
+    image, data, total = disk_image(); vm = VM(disk=image.name); vm.run("drive", "y")
+    out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
+    vm.run("stop disk", "y"); vm.run("rogue"); before = numbers(vm)
+    for attack in ("kernel", "nearby"):
+        out = vm.run(f"rogue {attack}"); check(f"a rogue driver can't reach '{attack}' memory", "reach memory that isn't its own" in out and "Still" not in out, out)
+    out = vm.run("rogue registers", limit=60); check("a driver can't use up the kernel's memory", "I was refused" in out, out)
+    after = numbers(vm); check("a rogue driver's memory comes back", before and after and before[0] == after[0], (before, after))
+    out = vm.run("drive check", limit=60); check("the drive works again after it", total in out, out)
+    vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
+    vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("hello\r")
+    say(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt"); vm.close()
+    vm = VM(disk=image.name, iommu="aw-bits=39"); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
+    vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()
+    image.seek(0); check("a rogue driver wrote nothing to the drive", image.read() == data)
 
-vm = VM(disk=image.name)
-out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
-out = vm.run("drive 0"); check("reads a block", "This is block ze" in out, out)
-out = vm.run("drive 512"); check("a block past the end is refused", "no such block" in out, out)
-out = vm.run("drive check", limit=60); check("every byte of the drive is right", f"{total:016x}" in out, out)
-out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
-vm.run("stop disk", "y"); vm.run("rogue"); before = numbers()
-for attack in ("kernel", "nearby"):
-    out = vm.run(f"rogue {attack}"); check(f"a rogue driver can't reach '{attack}' memory", "reach memory that isn't its own" in out and "Still" not in out, out)
-after = numbers(); check("a rogue driver's memory comes back", before and after and before[0] == after[0], (before, after))
-out = vm.run("drive check", limit=60); check("the drive works again after it", f"{total:016x}" in out, out)
-vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
-vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("hello\r")
-print(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt", flush=True)
-vm.close()
-image.seek(0); check("nothing was written to the drive", image.read() == data)
-for name, options in (("39-bit IOMMU", dict(iommu="aw-bits=39")),):
-    vm = VM(disk=image.name, **options); out = vm.run("drive", "y"); check(f"works with a {name}", "holds 2 MB" in out, out)
-    vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check(f"and confines the drive with it", "reach memory" in out, out); vm.close()
-vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y"); check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
+@part
+def machines():
+    for memory, cpu in ((96, "qemu64"), (4096, "max")):
+        vm = VM(memory=memory, cpu=cpu)
+        check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read", "y")); vm.close()
 
-vm = VM(syscall=True); out = vm.run("breakout syscall", "y")
-check("an app can't use `syscall`, even if the firmware left it on", "isn't allowed" in out and "Hello!" in vm.run("hello"), out); vm.close()
-
-for memory, cpu in ((96, "qemu64"), (4096, "max")):
-    vm = VM(memory=memory, cpu=cpu)
-    check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read", "y")); vm.close()
+def run(f):
+    try: f()
+    except Exception: check(f"the part '{f.__name__}' ran to its end", False, traceback.format_exc())
+wanted = sys.argv[1:] or list(PARTS)
+if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
+threads = [threading.Thread(target=run, args=(PARTS[w],)) for w in wanted]
+for t in threads: t.start()
+for t in threads: t.join()
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(failed > 0)

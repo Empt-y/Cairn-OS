@@ -155,9 +155,9 @@ pub(crate) unsafe fn init() {
         asm!("lgdt [{}]", in(reg) &Pointer { limit: 55, base: gdt.as_ptr() as u64 });
         asm!(
             "push {code}", "lea {t}, [rip + 2f]", "push {t}", "retfq", "2:",
-            "mov ds, {data:x}", "mov es, {data:x}", "mov ss, {data:x}", "mov fs, {data:x}", "mov gs, {data:x}",
+            "mov ss, {data:x}", "mov ds, {none:x}", "mov es, {none:x}", "mov fs, {none:x}", "mov gs, {none:x}",
             "ltr {tss:x}",
-            code = const KERNEL_CODE, t = out(reg) _, data = in(reg) 0x10u64, tss = in(reg) 0x28u64,
+            code = const KERNEL_CODE, t = out(reg) _, data = in(reg) 0x10u64, none = in(reg) 0u64, tss = in(reg) 0x28u64,
         );
 
         let idt = &mut *IDT.0.get();
@@ -182,12 +182,15 @@ pub(crate) unsafe fn init() {
         set(CALL, vector::<CALL>, true, 0);
         asm!("lidt [{}]", in(reg) &Pointer { limit: 4095, base: idt.as_ptr() as u64 });
 
-        // Protection switches. Write-protect applies to the kernel too. x87 and
-        // SSE stay off, so no container can see what another left in those registers.
-        let (mut cr0, mut cr4): (u64, u64);
-        asm!("mov {}, cr0", "mov {}, cr4", out(reg) cr0, out(reg) cr4);
-        cr0 = cr0 & !(1 << 1) | 1 << 16 | 1 << 2 | 1 << 3; // WP, EM, TS
-        cr4 &= !(1 << 9 | 1 << 10 | 1 << 18 | 1 << 8); // no SSE, XSAVE or RDPMC for apps
+        // Every switch is set here, whatever the firmware left. Write-protect applies
+        // to the kernel too. x87 and SSE stay off, so no container can see what another
+        // left in those registers. What isn't named is off, such as FSGSBASE, with which
+        // apps could hide 64 bits for the next one.
+        let old: u64;
+        asm!("mov {}, cr4", out(reg) old);
+        assert!(old & 1 << 12 == 0, "five-level page tables aren't supported yet");
+        let cr0 = 1u64 << 31 | 1 << 16 | 1 << 5 | 1 << 4 | 1 << 3 | 1 << 2 | 1; // PG, WP, NE, ET, TS, EM, PE
+        let mut cr4 = 1u64 << 5 | 1 << 6; // PAE, and machine checks are reported
         let features = if core::arch::x86_64::__cpuid(0).eax >= 7 {
             let f = core::arch::x86_64::__cpuid_count(7, 0);
             (f.ebx, f.ecx)
@@ -198,6 +201,11 @@ pub(crate) unsafe fn init() {
         if features.0 & 1 << 20 != 0 { cr4 |= 1 << 21 } // or touch it by accident
         if features.1 & 1 << 2 != 0 { cr4 |= 1 << 11 } // apps can't read where tables are
         asm!("mov cr0, {}", "mov cr4, {}", in(reg) cr0, in(reg) cr4);
+        // No breakpoints, and segments start at zero.
+        asm!("mov dr7, {}", in(reg) 0u64);
+        for register in 0xC000_0100u32..=0xC000_0102 {
+            asm!("wrmsr", in("ecx") register, in("eax") 0, in("edx") 0);
+        }
         close_other_ways_in();
         start_timer();
     }
@@ -300,8 +308,11 @@ unsafe extern "C" fn trap() {
         "jz {from_kernel}",
         "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
         "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
-        "cld",
         "mov rsp, [rip + {saved}]",
+        // The app's flags don't reach the kernel: one of them would switch SMAP off.
+        "push 2", "popfq",
+        // Nor do these registers reach the next app.
+        "xor eax, eax", "mov ds, eax", "mov es, eax", "mov fs, eax", "mov gs, eax",
         "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
         "ret",
         from_kernel = sym from_kernel, saved = sym SAVED_STACK,

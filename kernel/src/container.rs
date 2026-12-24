@@ -153,7 +153,10 @@ impl Body {
             abi::device::REGISTERS => {
                 let number = u8::try_from(value).map_err(|_| Error::BadRequest)?;
                 let at = self.next_page;
-                let pages = self.space.map_registers(at, number).map_err(|_| Error::BadRequest)? / PAGE as u64;
+                let pages = self.space.map_registers(at, number, self.room()).map_err(|e| match e {
+                    MapError::NoMemory => Error::LimitReached,
+                    MapError::BadAddress => Error::BadRequest,
+                })? / PAGE as u64;
                 self.next_page += pages * PAGE as u64;
                 Ok(pages << 48 | at - USER_START)
             }
@@ -161,9 +164,12 @@ impl Body {
             _ => Err(Error::BadRequest),
         }
     }
+    /// How many more pages it may have.
+    fn room(&self) -> usize {
+        MEMORY_LIMIT.saturating_sub(self.space.size())
+    }
     pub fn grow(&mut self, pages: u64) -> Result<u64, Error> {
-        let room = MEMORY_LIMIT.saturating_sub(self.space.size()) as u64;
-        if pages == 0 || pages > room {
+        if pages == 0 || pages > self.room() as u64 {
             return Err(Error::LimitReached);
         }
         let start = self.next_page;
