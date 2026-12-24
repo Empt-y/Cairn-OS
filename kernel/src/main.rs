@@ -25,9 +25,16 @@ fn start(machine: hal::Machine) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    // The screen belongs to the kernel, which just failed, so use the serial port.
-    let _ = core::fmt::Write::write_fmt(&mut console::Serial, format_args!("\nKERNEL STOPPED: {info}\n"));
-    loop {
-        hal::idle()
+    use core::{fmt::Write, sync::atomic::{AtomicBool, Ordering::Relaxed}};
+    // If even this fails, don't try again.
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    if !TRIED.swap(true, Relaxed) {
+        let _ = write!(console::Serial, "\nKERNEL STOPPED: {info}\n");
+        if let Some(mut screen) = console::LastWords::new() {
+            let _ = write!(screen, "{NAME} had to stop.\n\nSomething went wrong in the system itself or in the computer's hardware, or this \
+                computer lacks something that Cairn needs. Stopping is the safe thing to do then. To start again, hold the power button until the computer is off, \
+                and then turn it on.\n\nWhat went wrong:\n{info}\n");
+        }
     }
+    hal::halt()
 }

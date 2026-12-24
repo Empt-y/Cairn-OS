@@ -43,6 +43,10 @@ pub(crate) unsafe fn find(rsdp: *const c_void) -> Option<Found> {
         let list = get64(rsdp as u64 + 24);
         let mut tables = (36..(get32(list + 4) as u64).saturating_sub(7)).step_by(8).map(|at| get64(list + at));
         let dmar = tables.find(|t| get32(*t) == u32::from_le_bytes(*b"DMAR"))?;
+        // Bits 0 and 1 together: the firmware asks for the older interrupt mode to stay.
+        if get8(dmar + 37) & 3 == 3 {
+            crate::cpu::keep_apic_mode();
+        }
         let (mut at, end) = (dmar + 48, dmar + get32(dmar + 4) as u64);
         let mut units: Vec<Found> = Vec::new();
         while at + 4 <= end {
@@ -105,10 +109,15 @@ fn write64(base: u64, at: u64, value: u64) {
     unsafe { ((base + at) as *mut u64).write_volatile(value) }
 }
 fn wait(mut done: impl FnMut() -> bool) -> bool {
-    (0..10_000_000).any(|_| {
+    // Three seconds are plenty, even for a virtual machine that has to wait for its turn.
+    let start = crate::cycles();
+    while crate::cycles().saturating_sub(start) < 3000 * crate::cycles_per_ms() {
+        if done() {
+            return true;
+        }
         core::hint::spin_loop();
-        done()
-    })
+    }
+    done()
 }
 /// Give the unit a command, and wait until it says that it has done it.
 fn command(base: u64, bit: u32, on: bool) -> bool {
@@ -141,6 +150,13 @@ fn clean(table: Frame) -> Frame {
     table
 }
 
+/// Firmware that uses the unit itself may have left its queue of commands on. While it is, the
+/// unit doesn't take commands in the way that we give them.
+fn stop_queue(base: u64) -> bool {
+    let on = read32(base, 0x1C) >> 26 & 1 == 1;
+    !on || wait(|| read64(base, 0x80) & 0x7_FFF0 == read64(base, 0x88) & 0x7_FFF0) && command(base, 26, false)
+}
+
 /// Block every device that the unit covers from memory, and from raising interrupts.
 /// # Safety
 /// `found.base` must be the unit's registers, mapped as device memory. Call once.
@@ -159,7 +175,7 @@ pub(crate) unsafe fn init(found: Found) {
         return;
     }
     let (Some(root), Some(interrupts)) = (Frame::new().map(clean), Frame::new().map(clean)) else { return };
-    let started = command(base, 31, false) && command(base, 25, false) && {
+    let started = command(base, 31, false) && command(base, 25, false) && stop_queue(base) && {
         write64(base, 0x20, root.address());
         command(base, 30, true) && forget(base)
     } && command(base, 31, true) && {

@@ -1,6 +1,6 @@
 //! Screen, serial port, keyboard, clock and power.
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}};
 
 fn outb(port: u16, value: u8) {
     // SAFETY: only the ports named in this file, none of which reach memory.
@@ -24,27 +24,49 @@ pub(crate) fn inl(port: u16) -> u32 {
     value
 }
 
-/// The screen, as rows of 32-bit pixels.
-pub struct Framebuffer { base: *mut u32, pub width: usize, pub height: usize, stride: usize, bgr: bool }
-impl Framebuffer {
-    /// # Safety
-    /// The range must be the mapped framebuffer, given to nobody else.
-    pub(crate) unsafe fn new(base: u64, width: usize, height: usize, stride: usize, bgr: bool) -> Self {
-        Self { base: base as *mut u32, width, height, stride, bgr }
-    }
-    /// The pixel value for a colour given as 0xRRGGBB.
-    pub fn color(&self, rgb: u32) -> u32 {
-        if self.bgr { rgb } else { rgb.swap_bytes() >> 8 }
-    }
-    /// Draw a run of pixels. Whatever falls off the screen is left out.
-    pub fn draw(&mut self, x: usize, y: usize, pixels: &[u32]) {
-        if x >= self.width || y >= self.height {
+struct Output { base: *mut u32, width: usize, height: usize, stride: usize, bgr: bool }
+impl Output {
+    fn draw(&mut self, x: usize, y: usize, colors: impl Iterator<Item = u32>) {
+        if y >= self.height {
             return;
         }
-        for (i, &p) in pixels.iter().take(self.width - x).enumerate() {
-            // SAFETY: x + i < width <= stride and y < height, checked above.
-            unsafe { self.base.add(y * self.stride + x + i).write_volatile(p) }
+        for (x, rgb) in (x..self.width).zip(colors) {
+            let dot = if self.bgr { rgb } else { rgb.swap_bytes() >> 8 };
+            // SAFETY: x < width <= stride and y < height, checked above.
+            unsafe { self.base.add(y * self.stride + x).write_volatile(dot) }
         }
+    }
+}
+/// The screen, as rows of dots with colours as 0xRRGGBB. If there are several, they all show
+/// the same, and it is as large as fits on each.
+pub struct Framebuffer { outputs: [Option<Output>; 4], pub width: usize, pub height: usize }
+impl Framebuffer {
+    /// None if there are no screens.
+    /// # Safety
+    /// Each must be a mapped framebuffer that nobody reads: base, width, height, stride in
+    /// dots, and whether blue comes first.
+    pub(crate) unsafe fn new(screens: impl Iterator<Item = (u64, usize, usize, usize, bool)>) -> Option<Self> {
+        let mut outputs = [const { None }; 4];
+        for (to, (base, width, height, stride, bgr)) in outputs.iter_mut().zip(screens) {
+            *to = Some(Output { base: base as *mut u32, width, height, stride, bgr });
+        }
+        let all = || outputs.iter().flatten();
+        let (width, height) = (all().map(|o| o.width).min()?, all().map(|o| o.height).min()?);
+        Some(Framebuffer { outputs, width, height })
+    }
+    /// Draw a run of dots. Whatever falls off the screen is left out.
+    pub fn draw(&mut self, x: usize, y: usize, colors: &[u32]) {
+        self.outputs.iter_mut().flatten().for_each(|o| o.draw(x, y, colors.iter().copied()));
+    }
+    /// One colour everywhere, to the edges of each screen.
+    pub fn fill(&mut self, color: u32) {
+        for o in self.outputs.iter_mut().flatten() {
+            (0..o.height).for_each(|y| o.draw(0, y, core::iter::repeat(color)));
+        }
+    }
+    /// What was drawn may wait in the processor. Let it out.
+    pub fn flush(&mut self) {
+        fence(SeqCst);
     }
 }
 
@@ -66,8 +88,24 @@ pub(crate) fn init() {
         while keyboard_scancode().is_some() {}
     }
 }
+/// Is there a keyboard, or what looks like one? Where there is no chip, all bits read as one.
+pub fn has_keyboard() -> bool {
+    inb(0x64) != 0xFF
+}
+/// A port that is there remembers what is put in its spare register.
+pub fn has_serial() -> bool {
+    [0x55, 0xAA].into_iter().all(|n| {
+        outb(COM1 + 7, n);
+        inb(COM1 + 7) == n
+    })
+}
 pub fn serial_send(byte: u8) {
-    if (0..100_000).any(|_| inb(COM1 + 5) & 0x20 != 0) {
+    // A port that once didn't get ready isn't waited for again until it is.
+    static STUCK: AtomicBool = AtomicBool::new(false);
+    let tries = if STUCK.load(Relaxed) { 1 } else { 100_000 };
+    let ready = (0..tries).any(|_| inb(COM1 + 5) & 0x20 != 0);
+    STUCK.store(!ready, Relaxed);
+    if ready {
         outb(COM1, byte);
     }
 }

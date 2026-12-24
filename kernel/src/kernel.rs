@@ -86,7 +86,12 @@ impl Kernel {
     }
 
     pub fn run(mut self) -> ! {
-        let hello = format!("{}{NAME}{} is ready. Type help to see what you can do.\n", text::ACCENT, text::PLAIN);
+        let hello = format!("{}{NAME}{} is ready. Type help to see what you can do.\n{}", text::ACCENT, text::PLAIN, match (hal::has_keyboard(), hal::has_serial()) {
+            // The chip for a keyboard can be there while the keyboard itself is on USB.
+            (true, _) => "If typing does nothing, your keyboard is probably on USB, which doesn't work yet.\n",
+            (false, true) => "I found no keyboard that I can use, so you can only type through the serial port.\n",
+            (false, false) => "I found no keyboard that I can use. Keyboards on USB don't work yet.\n",
+        });
         let mut rest = hello.as_bytes();
         while !rest.is_empty() {
             rest = &rest[self.console.write(rest)..];

@@ -3,7 +3,7 @@ use crate::{space, Space};
 use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
 use core::mem::offset_of;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 pub const TICKS_PER_SECOND: u64 = 100;
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -95,6 +95,10 @@ pub fn run(context: &mut Context, space: &Space) -> Trap {
         }
         CALL => Trap::Call { number: context.rax, args: [context.rdi, context.rsi, context.rdx, context.r10, context.r8, context.r9] },
         SPURIOUS => Trap::Timer,
+        STRAY => {
+            apic_write(0xB0, 0);
+            Trap::Timer
+        }
         14 => {
             let at: u64;
             // SAFETY: reads which address faulted.
@@ -120,6 +124,15 @@ pub fn idle() {
 fn on_timer() {
     TICKS.fetch_add(1, Relaxed);
     apic_write(0xB0, 0);
+}
+
+/// Do nothing, for good.
+pub fn halt() -> ! {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst); // the last dots reach the screen
+    loop {
+        // SAFETY: with interrupts off, only events that stop the computer anyway can wake it.
+        unsafe { asm!("cli", "hlt", options(nostack)) }
+    }
 }
 
 /// Unpredictable enough to hide where things are in memory. Not for keys.
@@ -149,6 +162,7 @@ const USER_CODE: u64 = 0x20;
 const TIMER: u64 = 32;
 const CALL: u64 = 0x80;
 const SPURIOUS: u64 = 255;
+const STRAY: u64 = 33;
 
 struct Shared<T>(UnsafeCell<T>);
 // SAFETY: one CPU; set up once, then only `run` changes them, with interrupts off.
@@ -178,6 +192,8 @@ static GATE: Shared<Gate> = Shared(UnsafeCell::new(Gate {
 /// For telling what happened when even the kernel's stack may be broken.
 static EMERGENCY: Shared<Stack<16384>> = Shared(UnsafeCell::new(Stack([0; 16384])));
 static APIC: AtomicU64 = AtomicU64::new(0);
+/// Whether its registers are reached as the processor's own, and not through memory.
+static X2APIC: AtomicBool = AtomicBool::new(false);
 static APIC_COUNT: AtomicU32 = AtomicU32::new(0);
 
 #[repr(C, packed)]
@@ -223,6 +239,9 @@ pub(crate) unsafe fn init() {
         set(2, fatal::<2>, false, 1);
         set(8, fatal_with_error::<8>, false, 1);
         set(18, fatal::<18>, false, 1);
+        // An interrupt that nobody asked for, such as one that the firmware left. It has to be
+        // acknowledged, or it would keep the timer's from ever arriving again.
+        (32..256).for_each(|v| set(v, vector::<STRAY>, false, 0));
         set(TIMER, vector::<TIMER>, false, 0);
         set(SPURIOUS, vector::<SPURIOUS>, false, 0);
         set(CALL, vector::<CALL>, true, 0);
@@ -232,9 +251,6 @@ pub(crate) unsafe fn init() {
         // to the kernel too. x87 and SSE stay off, so no container can see what another
         // left in those registers. What isn't named is off, such as FSGSBASE, with which
         // apps could hide 64 bits for the next one.
-        let old: u64;
-        asm!("mov {}, cr4", out(reg) old);
-        assert!(old & 1 << 12 == 0, "five-level page tables aren't supported yet");
         let cr0 = 1u64 << 31 | 1 << 16 | 1 << 5 | 1 << 4 | 1 << 3 | 1 << 2 | 1; // PG, WP, NE, ET, TS, EM, PE
         let mut cr4 = 1u64 << 5 | 1 << 6; // PAE, and machine checks are reported
         let features = if core::arch::x86_64::__cpuid(0).eax >= 7 {
@@ -273,6 +289,20 @@ fn close_other_ways_in() {
     }
 }
 
+/// Stop now if this computer can't run Cairn, while the firmware's own map still holds.
+/// With other tables than the processor expects, it would restart without a word.
+pub(crate) fn check() {
+    let cr4: u64;
+    // SAFETY: only reads.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4) };
+    assert!(cr4 & 1 << 12 == 0, "five-level page tables aren't supported yet");
+}
+/// Make entry 4 of the page attributes "write-combining", which nobody uses otherwise. The
+/// screen's memory gets it: without, each dot can be a slow trip to the graphics chip.
+pub(crate) fn allow_write_combining() {
+    // SAFETY: every 64-bit processor has this register, and no page in use has entry 4.
+    unsafe { asm!("rdmsr", "and edx, -256", "or edx, 1", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack)) };
+}
 pub(crate) fn enable_no_execute() {
     assert!(core::arch::x86_64::__cpuid(0x8000_0001).edx & 1 << 20 != 0, "this CPU can't protect memory from execution");
     // SAFETY: the CPU has the feature, so the bit exists.
@@ -289,30 +319,74 @@ pub(crate) unsafe fn write_cr3(root: u64) {
 
 // ---- Timer -----------------------------------------------------------------
 
+// The interrupt controller, which has the timer, has two modes. The newer one, x2APIC, is the
+// only one on some PCs, and its registers can't be reached through memory by mistake.
+const APIC_BASE: u32 = 0x1B;
+const X2APIC_ON: u32 = 1 << 10;
+
 fn apic_write(register: u64, value: u32) {
-    // SAFETY: the timer's registers, mapped as device memory.
-    unsafe { ((APIC.load(Relaxed) + register) as *mut u32).write_volatile(value) }
+    // SAFETY: the timer's registers, mapped as device memory, or numbered from 0x800 up.
+    unsafe {
+        if X2APIC.load(Relaxed) {
+            asm!("wrmsr", in("ecx") 0x800 + (register >> 4) as u32, in("eax") value, in("edx") 0, options(nostack));
+        } else {
+            ((APIC.load(Relaxed) + register) as *mut u32).write_volatile(value)
+        }
+    }
+}
+fn apic_read(register: u64) -> u32 {
+    // SAFETY: as above.
+    unsafe {
+        if X2APIC.load(Relaxed) {
+            let value: u32;
+            asm!("rdmsr", in("ecx") 0x800 + (register >> 4) as u32, out("eax") value, out("edx") _, options(nostack));
+            value
+        } else {
+            ((APIC.load(Relaxed) + register) as *const u32).read_volatile()
+        }
+    }
+}
+/// Some firmware goes on using the older mode behind the scenes, and asks us not to change it.
+static KEEP_APIC_MODE: AtomicBool = AtomicBool::new(false);
+pub(crate) fn keep_apic_mode() {
+    KEEP_APIC_MODE.store(true, Relaxed);
+}
+/// Use the newer mode if there is one. Only once the firmware is gone, which may not expect it.
+fn choose_apic_mode() {
+    if X2APIC.load(Relaxed) || KEEP_APIC_MODE.load(Relaxed) || core::arch::x86_64::__cpuid(1).ecx & 1 << 21 == 0 {
+        return;
+    }
+    // SAFETY: the processor has this mode, and can go to it from the older one.
+    unsafe { asm!("rdmsr", "or eax, {on:e}", "wrmsr", on = in(reg) X2APIC_ON, in("ecx") APIC_BASE, out("eax") _, out("edx") _) };
+    X2APIC.store(true, Relaxed);
 }
 /// Count how fast the CPU's timer runs, using a delay that the firmware times.
-pub(crate) fn measure_timer(wait_10_ms: impl FnOnce()) -> u64 {
+pub(crate) fn measure_timer(wait_10_ms: impl Fn()) -> u64 {
     let (low, high): (u32, u32);
     // SAFETY: reads where the interrupt controller is.
-    unsafe { asm!("rdmsr", in("ecx") 0x1Bu32, out("eax") low, out("edx") high) };
-    assert!(low & 1 << 10 == 0, "x2APIC mode isn't supported yet");
+    unsafe { asm!("rdmsr", in("ecx") APIC_BASE, out("eax") low, out("edx") high) };
+    X2APIC.store(low & X2APIC_ON != 0, Relaxed); // as the firmware left it
     APIC.store((high as u64) << 32 | low as u64 & 0xFFFF_F000, Relaxed);
     apic_write(0xF0, 0x100 | SPURIOUS as u32);
     apic_write(0x3E0, 3); // divide by 16
     apic_write(0x320, 1 << 16); // no interrupt yet
-    apic_write(0x380, u32::MAX);
-    let start = cycles();
-    wait_10_ms();
-    CYCLES_PER_MS.store((cycles().saturating_sub(start) / 10).max(1), Relaxed);
-    // SAFETY: the current count.
-    let left = unsafe { ((APIC.load(Relaxed) + 0x390) as *const u32).read_volatile() };
-    APIC_COUNT.store((u32::MAX - left).max(1), Relaxed);
+    // The delay may take longer than it says, above all in a virtual machine, but never less.
+    // So of several tries, the smallest number is the best, for each clock by itself.
+    let (mut count, mut time) = (u32::MAX, u64::MAX);
+    for _ in 0..5 {
+        apic_write(0x380, u32::MAX);
+        let start = cycles();
+        wait_10_ms();
+        time = time.min(cycles().saturating_sub(start));
+        count = count.min(u32::MAX - apic_read(0x390));
+    }
+    CYCLES_PER_MS.store((time / 10).max(1), Relaxed);
+    APIC_COUNT.store(count.max(1), Relaxed);
     APIC.load(Relaxed)
 }
 fn start_timer() {
+    choose_apic_mode();
+    apic_write(0xF0, 0x100 | SPURIOUS as u32);
     apic_write(0x350, 1 << 16); // the old interrupt lines stay quiet
     apic_write(0x360, 1 << 16);
     apic_write(0x80, 0);
@@ -426,11 +500,14 @@ extern "sysv64" fn kernel_trap(context: &Context) {
     match context.vector {
         TIMER => on_timer(),
         SPURIOUS => {}
+        STRAY => apic_write(0xB0, 0),
+        n @ (2 | 18) => panic!("the computer's hardware reported an error (number {n})"),
         n => {
             let at: u64;
-            // SAFETY: reads which address faulted.
+            // SAFETY: reads which address faulted. It means something for page faults only.
             unsafe { asm!("mov {}, cr2", out(reg) at) };
-            panic!("CPU fault {n} in the kernel at {:#x} (error {:#x}, address {at:#x})", context.rip, context.error)
+            let whose = if context.cs & 3 == 0 { "in the kernel" } else { "while an app ran" };
+            panic!("processor fault {n} {whose}, at {:#x} (error {:#x}, last bad address {at:#x})", context.rip, context.error)
         }
     }
 }

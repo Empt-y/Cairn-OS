@@ -8,7 +8,7 @@ UEFI boot, protected kernel memory, containers with slots, fair multitasking,
 memory limits, app loading at random addresses, lines between containers,
 services that start when needed, devices confined by the IOMMU, a read-only driver for
 virtio disks, a shell, power off.
-`tests/run.py` passes, in QEMU only. `tests/no_c.py` finds no C in Cairn.
+`tests/run.py` passes in QEMU. Cairn also runs in Hyper-V (`tests/hyperv.ps1`, tried by hand). `tests/no_c.py` finds no C in Cairn.
 
 `zstd/` decompresses Zstandard data, which LCHFS uses. Nothing in Cairn calls it yet.
 It gives the same data as the reference on every valid stream tried, and
@@ -59,5 +59,13 @@ Rust ones, without proofs.
   (stage 4) is meant to stop that.
 - No defence against processor side channels such as Meltdown or Spectre. On
   processors with Meltdown, an app may be able to read kernel memory.
-- After a kernel panic, the message goes only to the serial port.
+- When the kernel has to stop, the screen says why. It can't if the firmware offers no screen
+  with 32-bit colours, or if a fault strikes in the short time between the firmware's own
+  handling of faults and ours. An app with the screen could show a fake of this message.
+- In Hyper-V, the keyboard and the disk don't work: both are of a kind that only Hyper-V has.
+  Type through the serial port there.
+- The clock's speed is measured once, at start. In a virtual machine on a very busy computer it
+  can still come out too slow, by 7% in one of seven tries.
+- Untested, since QEMU can't show it: faster drawing through write-combining, firmware that
+  asks to keep the older interrupt mode, and firmware that leaves the IOMMU's queue on.
 - UK keyboard layout only.

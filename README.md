@@ -4,7 +4,7 @@ An operating system designed from the ground up by AI, and written by it too: th
 kernel, the drivers and the apps. It aims to be safe by construction and easy to use
 without a manual.
 
-It is an early hobby project. Today it boots to a shell in QEMU, on 64-bit PCs with
+It is an early hobby project. Today it boots to a shell in QEMU and Hyper-V, on 64-bit PCs with
 UEFI. It has never run on a real PC.
 
 ## How it is designed

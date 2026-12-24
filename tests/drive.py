@@ -1,25 +1,27 @@
 """Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere, and
 ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
-import os, re, shutil, socket, subprocess, tempfile, time
+import atexit, os, re, shutil, socket, subprocess, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False):
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $"):
         """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out.
-        `syscall` starts the computer with that instruction switched on, as some firmware may leave it."""
+        `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
+        `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
         self.dir = tempfile.mkdtemp()
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
-        self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=" + (ACCEL + ",kernel-irqchip=split" if ACCEL == "kvm" else ACCEL), "-cpu", cpu, "-m", str(memory),
+        self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=" + (accel + ",kernel-irqchip=split" if accel == "kvm" else accel) + machine, "-cpu", cpu, "-m", str(memory),
             "-bios", FIRMWARE, "-drive", f"format=raw,file=fat:rw:{self.dir}/esp", "-display", "none", "-net", "none",
             "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
+        atexit.register(self.close) # also when a test ends early
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
         if syscall: self._switch_on_syscall()
-        self.banner = self.until(limit=60)
+        self.banner = self.until(ready, limit=60)
     def _connect(self, name):
         for _ in range(200):
             try:
@@ -68,5 +70,11 @@ class VM:
         from PIL import Image
         self.command(f"screendump {self.dir}/screen.ppm"); time.sleep(.6)
         Image.open(f"{self.dir}/screen.ppm").save(path)
+    def colours(self, screen=""):
+        "How many dots of each colour the screen has now."
+        from collections import Counter
+        self.command(f"screendump {self.dir}/screen.ppm {screen}"); time.sleep(.6)
+        data = open(f"{self.dir}/screen.ppm", "rb").read(); dots = data[len(re.match(rb"P6\s+\d+\s+\d+\s+\d+\s", data)[0]):]
+        return Counter(zip(dots[::3], dots[1::3], dots[2::3]))
     def close(self):
         self.process.kill(); self.process.wait(); shutil.rmtree(self.dir, ignore_errors=True)

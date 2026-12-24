@@ -29,7 +29,7 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("turns", "get more than its share of the processor"),
     ("hide", "use the processor without being seen to"),
     ("flood", "fill the screen and leave no time for others"),
-    ("share", "no attack: measure what others leave it"),
+    ("share", "see how much time others leave it"),
     ("memory", "use up all the memory"),
 ];
 

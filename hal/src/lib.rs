@@ -17,9 +17,9 @@ mod memory;
 mod pci;
 mod space;
 
-pub use boot::Machine;
-pub use cpu::{cycles, cycles_per_ms, idle, random, run, ticks, Context, Fault, Trap, TICKS_PER_SECOND};
-pub use devices::{clock, keyboard_scancode, serial_receive, serial_send, DateTime, Framebuffer, Power};
+pub use boot::{screen_for_last_words, Machine};
+pub use cpu::{cycles, cycles_per_ms, halt, idle, random, run, ticks, Context, Fault, Trap, TICKS_PER_SECOND};
+pub use devices::{clock, has_keyboard, has_serial, keyboard_scancode, serial_receive, serial_send, DateTime, Framebuffer, Power};
 pub use iommu::{device_fault, AttachError};
 pub use memory::{free_frames, heap_free, total_frames, Frame, PAGE};
 pub use pci::{find_disks, Device};

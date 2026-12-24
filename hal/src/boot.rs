@@ -1,7 +1,7 @@
 //! From the firmware to the kernel. The kernel is itself a UEFI program: it
 //! asks for what it needs, dismisses the firmware, and carries on alone.
 use crate::{cpu, devices, iommu, memory, space::{KernelAccess, KernelMap}, Framebuffer, Global};
-use core::ffi::c_void;
+use core::{ffi::c_void, sync::atomic::{AtomicU64, Ordering::Relaxed}};
 
 /// What the kernel starts with.
 pub struct Machine { pub screen: Option<Framebuffer> }
@@ -15,10 +15,27 @@ struct KernelStack([u8; STACK_BYTES as usize + 4096]);
 struct MapBuffer([u8; MAP_BYTES]);
 static STACK: Global<KernelStack> = Global::new(KernelStack([0; STACK_BYTES as usize + 4096]));
 static MAP: Global<MapBuffer> = Global::new(MapBuffer([0; MAP_BYTES]));
-static SCREEN: Global<Option<Screen>> = Global::new(None);
-
-#[derive(Clone, Copy)]
-struct Screen { base: u64, bytes: u64, width: u32, height: u32, stride: u32, format: u32 }
+/// The screens that the firmware has set up, as `[base, width | height << 32, stride | format << 32]`.
+/// A PC with two graphics chips can have several, and only one of them may be lit, so all show
+/// the same. They stay readable for when the kernel has stopped and says why.
+static SCREENS: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+struct Screen { base: u64, width: u32, height: u32, stride: u32, format: u32 }
+fn screens() -> impl Iterator<Item = Screen> {
+    SCREENS.iter().map(|s| s.each_ref().map(|n| n.load(Relaxed))).filter(|s| s[0] != 0).map(|[base, size, rest]| Screen {
+        base, width: size as u32, height: (size >> 32) as u32, stride: rest as u32, format: (rest >> 32) as u32,
+    })
+}
+impl Screen {
+    fn end(&self) -> u64 {
+        self.base + self.stride as u64 * self.height as u64 * 4
+    }
+}
+/// The screen, whoever else has it. Only for when the kernel has stopped and says why.
+pub fn screen_for_last_words() -> Option<Framebuffer> {
+    // SAFETY: the firmware's framebuffers, which its map and every one of ours has. Another
+    // `Framebuffer` for them can exist, but they are only written to, and one CPU does that.
+    unsafe { Framebuffer::new(screens().map(|s| (s.base, s.width as usize, s.height as usize, s.stride as usize, s.format == 1))) }
+}
 
 unsafe extern "C" {
     static __ImageBase: u8;
@@ -45,7 +62,9 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
     type Exit = unsafe extern "efiapi" fn(*const c_void, usize) -> usize;
     type Stall = unsafe extern "efiapi" fn(usize) -> usize;
     type Watchdog = unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> usize;
-    type Locate = unsafe extern "efiapi" fn(*const [u8; 16], *const c_void, *mut *const c_void) -> usize;
+    type Handles = unsafe extern "efiapi" fn(u32, *const [u8; 16], *const c_void, *mut usize, *mut *const *const c_void) -> usize;
+    type Protocol = unsafe extern "efiapi" fn(*const c_void, *const [u8; 16], *mut *const c_void) -> usize;
+    type Print = unsafe extern "efiapi" fn(*const c_void, *const u16) -> usize;
 
     // SAFETY: the firmware passes valid tables, laid out as the specification says.
     unsafe {
@@ -57,19 +76,43 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
         // 9042a9de-23dc-4a38-96fb-7aded080516a: the screen
         const GRAPHICS: [u8; 16] =
             [0xde, 0xa9, 0x42, 0x90, 0xdc, 0x23, 0x38, 0x4a, 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a];
-        let mut graphics = core::ptr::null();
-        if field::<Locate>(boot, 320)(&GRAPHICS, core::ptr::null(), &mut graphics) == 0 {
+        let (mut count, mut handles) = (0, core::ptr::null());
+        if field::<Handles>(boot, 312)(2, &GRAPHICS, core::ptr::null(), &mut count, &mut handles) != 0 {
+            count = 0;
+        }
+        let mut free = SCREENS.iter();
+        for i in 0..count {
+            let mut graphics = core::ptr::null();
+            if field::<Protocol>(boot, 152)(*handles.add(i), &GRAPHICS, &mut graphics) != 0 {
+                continue;
+            }
             let mode: *const c_void = field(graphics, 24);
+            if mode.is_null() || field::<*const c_void>(mode, 8).is_null() {
+                continue;
+            }
             let info: *const c_void = field(mode, 8);
-            let screen = Screen {
-                base: field(mode, 24), bytes: field::<usize>(mode, 32) as u64,
-                width: field(info, 4), height: field(info, 8), format: field(info, 12), stride: field(info, 32),
-            };
-            let fits = screen.stride as u64 * screen.height as u64 * 4 <= screen.bytes && screen.width <= screen.stride;
-            if screen.format <= 1 && fits {
-                SCREEN.with(|s| *s = Some(screen));
+            let (base, bytes) = (field::<u64>(mode, 24), field::<usize>(mode, 32) as u64);
+            let [width, height, format, stride] = [4, 8, 12, 32].map(|at| field::<u32>(info, at));
+            // Formats 0 and 1 have 32 bits for each dot. Others can't be drawn on directly.
+            let fits = width > 0 && height > 0 && width <= stride && stride as u64 * height as u64 * 4 <= bytes;
+            if format > 1 || base == 0 || !fits || screens().any(|s| s.base == base) {
+                continue;
+            }
+            let Some(place) = free.next() else { break };
+            for (to, n) in place.iter().zip([base, width as u64 | (height as u64) << 32, stride as u64 | (format as u64) << 32]) {
+                to.store(n, Relaxed);
             }
         }
+        if screens().next().is_none() {
+            let text = "Cairn can't draw on this screen, and goes on without it.\r\n";
+            let mut wide = [0; 80];
+            wide.iter_mut().zip(text.bytes()).for_each(|(to, from)| *to = from as u16);
+            let out: *const c_void = field(system, 64);
+            if !out.is_null() {
+                field::<Print>(out, 8)(out, wide.as_ptr());
+            }
+        }
+        cpu::check();
         // 8868e871-e4f1-11d3-bc22-0080c73c8881: the ACPI tables
         const ACPI: [u8; 16] =
             [0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81];
@@ -135,9 +178,8 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     for r in regions.filter(|r| r.kind == 5) {
         tables.protect(r.start, r.end, KernelAccess::Read); // until `wake_firmware`
     }
-    let screen = SCREEN.with(|s| s.take());
-    if let Some(s) = screen {
-        tables.add(s.base, s.base + s.bytes);
+    for s in screens() {
+        tables.protect(s.base, s.end(), KernelAccess::Screen);
     }
     tables.protect(apic, apic + 4096, KernelAccess::Device);
     // SAFETY: the firmware's own pointer; its tables are still mapped.
@@ -155,10 +197,10 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     let stack = STACK.with(|s| s as *mut _ as u64);
     tables.protect(stack, stack + 4096, KernelAccess::None); // overflow faults
     cpu::enable_no_execute();
+    cpu::allow_write_combining();
     // SAFETY: the new tables map all RAM at the same addresses, this code and
     // the current stack included.
     unsafe { cpu::write_cr3(tables.finish()) };
-    SCREEN.with(|s| *s = screen);
     // SAFETY: once, on the final tables, interrupts off. The stack is unused.
     unsafe {
         devices::init();
@@ -191,11 +233,7 @@ extern "sysv64" fn enter_kernel() -> ! {
         // SAFETY: mapped as device memory above, and `take` makes it happen once.
         unsafe { iommu::init(found) };
     }
-    let screen = SCREEN.with(|s| s.take()).map(|s| {
-        // SAFETY: the firmware's framebuffer, mapped above. `take` gives it out once.
-        unsafe { Framebuffer::new(s.base, s.width as usize, s.height as usize, s.stride as usize, s.format == 1) }
-    });
-    kernel_main(Machine { screen })
+    kernel_main(Machine { screen: screen_for_last_words() })
 }
 
 /// Give each section of the kernel only the access it needs: code can't be

@@ -39,6 +39,11 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-24 | At most 4 MB for each app, until files need more | It keeps mistakes small. The app list says how much each may have |
 | 2026-12-24 | The prebuilt Rattle compiler is used for proofs | Its files are the same as those that others built from source. Building it takes hours and 32 GB |
 | 2026-12-24 | No zstd compressor before Cairn can write files | A disk can hold data that isn't compressed |
+| 2026-12-24 | x2APIC where there is one, unless the firmware asks us not to | Some firmware has it on already, and it can't always be switched off. It also needs no memory mapping |
+| 2026-12-24 | When the kernel stops, the screen says why in plain words | Most PCs have no serial port, so there was nothing to go by |
+| 2026-12-24 | Every screen that the firmware set up shows the same | With two graphics chips, we can't tell which one leads to the panel |
+| 2026-12-24 | Interrupts that nobody asked for are acknowledged and forgotten | One that the firmware left could otherwise stop the clock for good |
+| 2026-12-24 | Hyper-V is a second place to test, but gets no drivers of its own | They would help in no real PC |
 
 ## Third-party crates
 

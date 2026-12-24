@@ -272,7 +272,7 @@ pub(crate) fn kernel_root() -> u64 {
 /// Builds the kernel's own map: memory appears at its physical address.
 pub(crate) struct KernelMap(Frame);
 #[derive(Clone, Copy)]
-pub(crate) enum KernelAccess { None, Read, Write, Execute, Device, Firmware }
+pub(crate) enum KernelAccess { None, Read, Write, Execute, Device, Screen, Firmware }
 
 impl KernelMap {
     pub fn new() -> Self {
@@ -338,6 +338,7 @@ impl KernelMap {
             KernelAccess::Write => PRESENT | WRITE | NO_EXECUTE,
             KernelAccess::Execute => PRESENT,
             KernelAccess::Device => PRESENT | WRITE | NO_EXECUTE | UNCACHED,
+            KernelAccess::Screen => PRESENT | WRITE | NO_EXECUTE | 1 << 7, // see `allow_write_combining`
             KernelAccess::Firmware => PRESENT | WRITE,
         };
         for at in (start / PAGE as u64 * PAGE as u64..end).step_by(PAGE) {

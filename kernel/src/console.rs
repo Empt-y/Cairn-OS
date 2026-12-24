@@ -37,8 +37,6 @@ struct Screen {
     margin: (usize, usize),
     cells: Vec<Cell>,
     shown: Vec<Cell>,
-    background: u32,
-    colors: [u32; 5],
 }
 pub struct Console { screen: Option<Screen>, row: usize, col: usize, color: u8 }
 
@@ -52,11 +50,8 @@ impl Console {
             let cols = (pixels.width / w).saturating_sub(4).clamp(1, 120);
             let rows = (pixels.height / h).saturating_sub(2).max(1);
             let margin = ((pixels.width - cols * w) / 2, (pixels.height - rows * h) / 2);
-            let background = pixels.color(BACKGROUND);
-            let line = vec![background; pixels.width];
-            (0..pixels.height).for_each(|y| pixels.draw(0, y, &line));
-            let colors = COLORS.map(|c| pixels.color(c));
-            Screen { pixels, scale, cols, rows, margin, background, colors,
+            pixels.fill(BACKGROUND);
+            Screen { pixels, scale, cols, rows, margin,
                      cells: vec![BLANK; cols * rows], shown: vec![BLANK; cols * rows] }
         });
         Console { screen, row: 0, col: 0, color: 0 }
@@ -133,10 +128,57 @@ impl Screen {
                 for (col, p) in line[..w].iter_mut().enumerate() {
                     let (fx, fy) = (col / self.scale, row / self.scale);
                     let on = if cell.0 == CURSOR { (1..9).contains(&fy) && fx < 5 } else { font::dot(cell.0, fx, fy) };
-                    *p = if on { self.colors[cell.1 as usize] } else { self.background };
+                    *p = if on { COLORS[cell.1 as usize] } else { BACKGROUND };
                 }
                 self.pixels.draw(x, y + row, &line[..w]);
             }
         }
+        self.pixels.flush();
+    }
+}
+
+/// Writes on the screen when the kernel has failed. It uses nothing that could be broken by
+/// then: no memory from the heap, and nothing of the `Console`.
+pub struct LastWords { pixels: Framebuffer, scale: usize, x: usize, y: usize }
+impl LastWords {
+    pub fn new() -> Option<Self> {
+        let mut pixels = hal::screen_for_last_words()?;
+        pixels.fill(BACKGROUND);
+        let scale = (pixels.height / 400).clamp(1, 6);
+        Some(LastWords { x: 4 * font::WIDTH * scale, y: 4 * font::HEIGHT * scale, pixels, scale })
+    }
+    fn put(&mut self, letter: u8) {
+        let (w, h, margin) = (font::WIDTH * self.scale, font::HEIGHT * self.scale, 4 * font::WIDTH * self.scale);
+        let full = self.x + w + margin > self.pixels.width;
+        if letter == b'\n' || full {
+            self.x = margin;
+            self.y += h;
+        }
+        if letter == b'\n' || full && letter == b' ' || self.y + h > self.pixels.height || self.x + w > self.pixels.width {
+            return;
+        }
+        let colors = [BACKGROUND, COLORS[0]];
+        for row in 0..h {
+            let mut line = [0; font::WIDTH * 6];
+            for (col, p) in line[..w].iter_mut().enumerate() {
+                *p = colors[font::dot(letter, col / self.scale, row / self.scale) as usize];
+            }
+            self.pixels.draw(self.x, self.y + row, &line[..w]);
+        }
+        self.x += w;
+    }
+}
+impl core::fmt::Write for LastWords {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        // Break lines between words, unless a word is longer than a line.
+        for word in s.split_inclusive([' ', '\n']) {
+            let (w, margin) = (font::WIDTH * self.scale, 4 * font::WIDTH * self.scale);
+            let length = word.trim_end().len() * w;
+            if self.x > margin && self.x + length + margin > self.pixels.width && length + 2 * margin <= self.pixels.width {
+                self.put(b'\n');
+            }
+            word.bytes().for_each(|b| self.put(b));
+        }
+        Ok(())
     }
 }

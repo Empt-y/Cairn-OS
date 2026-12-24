@@ -121,7 +121,8 @@ def crowds():
         "How much time is left for an app that works. A busy PC can only make it less, so the best of three counts."
         most = 0
         for _ in range(3):
-            m = re.search(r"I got (\d+)%", vm.run("breakout share", limit=30)); most = max(most, int(m[1]) if m else 0)
+            # The app in the background goes on printing after the prompt.
+            m = re.search(r"I got (\d+)%", vm.run("breakout share", limit=30, pattern=r"Still here\.\s*> ")); most = max(most, int(m[1]) if m else 0)
             if most > 38: break
         return most
     vm.run("start breakout flood"); most = share(); check("an app that fills the screen gets no more than its share", most > 38, most)
@@ -227,6 +228,42 @@ def machines():
     for memory, cpu in ((96, "qemu64"), (4096, "max")):
         vm = VM(memory=memory, cpu=cpu)
         check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read", "y")); vm.close()
+    vm = VM(machine=",i8042=off"); check("says so if there is no keyboard", "no keyboard" in vm.banner and "Hello!" in vm.run("hello"), vm.banner[-200:]); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci", "-device", "usb-kbd"]); check("says what to do if keys do nothing", "on USB" in vm.banner, vm.banner[-200:]); vm.close()
+    def share(vm):
+        "Whether an app runs, and how long two of Cairn's seconds really take. The app can't tell if Cairn's clock is wrong."
+        start = time.time(); out = vm.run("breakout share", "y", limit=30); return "I got" in out, time.time() - start
+    # With a processor number this high, the firmware switches to the newer interrupt mode itself.
+    for name, options in (("where the firmware chose x2APIC", dict(memory=768, iommu="aw-bits=48,eim=on", extra=["-smp", "1,maxcpus=288,sockets=288",
+                              "-device", "max-x86_64-cpu,socket-id=287,core-id=0,thread-id=0"])), ("without x2APIC", dict(cpu="max,-x2apic"))):
+        vm = VM(**options); ok, took = share(vm); check(f"runs {name}, and time is right", ok and 1.9 < took < 6, took); vm.close()
+    # QEMU shows which mode is on only when it imitates the processor.
+    vm = VM(accel="tcg"); state = vm.ask("info lapic"); check("switches to x2APIC by itself", re.search(r"LDR\s+0x0*1\b", state), state[:300]); vm.close()
+    vm = VM(extra=["-device", "bochs-display,id=second"]); vm.run("hello"); seen = [vm.colours(s)[(0xE9, 0xE4, 0xDA)] for s in ("", "second")]
+    check("shows the same on two screens", min(seen) > 300, seen); vm.close()
+
+@part
+def stopping():
+    "When the kernel can't go on, the screen says why, in place of what it showed."
+    text, prompt = (0xE9, 0xE4, 0xDA), (0xF2, 0xC4, 0x6D)
+    def said_so(vm):
+        "The dots of text, once it is all there. The serial port gets the message before the screen does."
+        last = None
+        for _ in range(8):
+            c = vm.colours(); now = (c[text], c[prompt])
+            if now == last and now[0] > 1500 and now[1] == 0: return now[0]
+            last = now
+        return 0
+    vm = VM(memory=52, ready=r"needed\r\n$|\n> $"); small = said_so(vm); check("with too little memory, the screen says so", small, vm.banner[-200:]); vm.close()
+    for doing in ("an app runs", "nothing runs"):
+        vm = VM(extra=["-no-reboot"]); vm.run("hello"); shown = vm.colours()
+        if doing == "an app runs": vm.run("start busy")
+        vm.command("mce 0 1 0xbd00000000000000 0x4 0 0"); out = vm.until(r"number 18\)\r\n$", limit=5); dots = said_so(vm)
+        check(f"a hardware error while {doing} is explained on the screen", shown[prompt] > 0 and "hardware reported" in out and dots, (out, dots))
+        # The rest of the message is the same for both, so the reasons have to make a difference.
+        check("with the reason", dots and dots != small, (dots, small))
+        vm.send("hello\r"); after = vm.until(limit=2); state = vm.ask("info registers"); flags = int(re.search(r"RFL=([0-9a-f]+)", state)[1], 16)
+        check("and nothing goes on after it", after == "<TIMEOUT>" and "HLT=1" in state and not flags >> 9 & 1 and said_so(vm) == dots, (after, state[-300:])); vm.close()
 
 def run(f):
     try: f()
