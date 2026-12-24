@@ -5,7 +5,9 @@ use abi::Kind;
 pub struct App { pub name: &'static str, pub about: &'static str, pub wants: &'static [Kind],
                  /// The service it runs for other apps, and those it would like to use, which are also
                  /// the names that it gets its lines by.
-                 pub offers: &'static str, pub uses: &'static [&'static str], pub file: &'static [u8] }
+                 pub offers: &'static str, pub uses: &'static [&'static str],
+                 /// The most memory it can have.
+                 pub megabytes: usize, pub file: &'static [u8] }
 
 macro_rules! app {
     ($name:literal, $about:literal, [$($want:ident),*]) => { app!($name, $about, [$($want),*], "", []) };
@@ -16,6 +18,7 @@ macro_rules! app {
             wants: &[$(Kind::$want),*],
             offers: $offers,
             uses: &[$($uses),*],
+            megabytes: 4,
             file: include_bytes!(concat!("../../target/x86_64-unknown-none/release/", $name)),
         }
     };

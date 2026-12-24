@@ -125,8 +125,9 @@ pub enum Power { Off, Restart }
 impl Power {
     /// Ask the firmware to do it.
     pub fn go(self) -> ! {
+        crate::boot::wake_firmware();
         type Reset = unsafe extern "efiapi" fn(u32, usize, usize, *const u8) -> !;
-        // SAFETY: the firmware's own function, which stays mapped. It may use SSE.
+        // SAFETY: the firmware's own function, which `wake_firmware` made usable. It may use SSE.
         unsafe {
             asm!("mov {t}, cr0", "and {t}, -13", "mov cr0, {t}",
                  "mov {t}, cr4", "or {t}, 0x600", "mov cr4, {t}", t = out(reg) _);

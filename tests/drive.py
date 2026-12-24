@@ -54,6 +54,13 @@ class VM:
         self.monitor.sendall(text.encode() + b"\n"); time.sleep(.15)
         try: self.monitor.recv(65536)
         except socket.timeout: pass
+    def ask(self, text):
+        "Ask QEMU's monitor something."
+        self.command(""); self.monitor.sendall(text.encode() + b"\n"); out = b""
+        while not out.endswith(b"(qemu) "):
+            try: out += self.monitor.recv(65536)
+            except socket.timeout: pass
+        return out.decode("latin-1")
     def keys(self, *names):
         "Press real keys, by QEMU's names."
         for n in names: self.command(f"sendkey {n} 30")

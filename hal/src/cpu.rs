@@ -2,6 +2,7 @@
 use crate::{space, Space};
 use core::arch::{asm, naked_asm};
 use core::cell::UnsafeCell;
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 pub const TICKS_PER_SECOND: u64 = 100;
@@ -40,17 +41,41 @@ pub enum Trap {
     Fault(Fault),
 }
 
+/// All that a container's map has of the kernel: what the processor needs to come back, and
+/// these few pages of code, `.gate`. So even a processor that lets apps peek at what they
+/// may not use, as those with Meltdown do, has nothing of the kernel's or of another app's
+/// to show. Entering and leaving switches between the maps.
+#[repr(C, align(4096))]
+struct Gate {
+    interrupts: [[u64; 2]; 256],
+    /// The registers of the app that runs. The processor pushes them here.
+    context: Context,
+    kernel_root: u64,
+    app_root: u64,
+    /// Where the kernel's stack was when it let the app run.
+    kernel_stack: u64,
+    segments: [u64; 7],
+    task: Tss,
+    /// For faults that can strike anywhere, until they are on the kernel's map.
+    emergency: Stack<1024>,
+}
+/// Where it is, from start to end.
+pub(crate) fn gate() -> (u64, u64) {
+    let start = GATE.0.get() as u64;
+    (start, start + size_of::<Gate>() as u64)
+}
+
 /// Let a container run until it asks for something, breaks a rule, or its
 /// turn ends.
 pub fn run(context: &mut Context, space: &Space) -> Trap {
-    // SAFETY: the registers were built by `Context::new` or saved by the CPU, so
-    // they are user mode's. `space` maps the kernel as every space does. The CPU
-    // will push into `context`, which we hold by `&mut`.
+    // SAFETY: the registers were built by `Context::new` or saved by the CPU, so they are
+    // user mode's. `space` maps the gate as every space does, and nobody else uses it now.
     unsafe {
-        (*TSS.0.get()).rsp0 = (context as *mut Context).add(1) as u64;
-        write_cr3(space.root());
-        enter(context, SAVED_STACK.0.get());
-        write_cr3(space::kernel_root());
+        let gate = GATE.0.get();
+        core::mem::swap(&mut (*gate).context, context);
+        (*gate).app_root = space.root();
+        enter();
+        core::mem::swap(&mut (*gate).context, context);
     }
     match context.vector {
         TIMER => {
@@ -121,19 +146,26 @@ unsafe impl<T> Sync for Shared<T> {}
 #[repr(C, packed(4))]
 struct Tss { _a: u32, rsp0: u64, _b: [u64; 3], ist: [u64; 7], _c: [u32; 2], _d: u16, io_map: u16 }
 #[repr(C, align(16))]
-struct Stack([u8; 16384]);
+struct Stack<const N: usize>([u8; N]);
 
-static TSS: Shared<Tss> = Shared(UnsafeCell::new(Tss {
-    _a: 0, rsp0: 0, _b: [0; 3], ist: [0; 7], _c: [0; 2], _d: 0,
-    io_map: 104, // past the end: apps may touch no I/O port
+static GATE: Shared<Gate> = Shared(UnsafeCell::new(Gate {
+    interrupts: [[0; 2]; 256],
+    context: Context {
+        r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0, rbp: 0, rdi: 0, rsi: 0, rdx: 0, rcx: 0, rbx: 0, rax: 0,
+        vector: 0, error: 0, rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0,
+    },
+    kernel_root: 0,
+    app_root: 0,
+    kernel_stack: 0,
+    segments: [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0x00CF_F200_0000_FFFF, 0x00AF_FA00_0000_FFFF, 0, 0],
+    task: Tss {
+        _a: 0, rsp0: 0, _b: [0; 3], ist: [0; 7], _c: [0; 2], _d: 0,
+        io_map: 104, // past the end: apps may touch no I/O port
+    },
+    emergency: Stack([0; 1024]),
 }));
-/// For faults that must work even when the kernel's stack doesn't.
-static EMERGENCY: Shared<Stack> = Shared(UnsafeCell::new(Stack([0; 16384])));
-static GDT: Shared<[u64; 7]> = Shared(UnsafeCell::new([
-    0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0x00CF_F200_0000_FFFF, 0x00AF_FA00_0000_FFFF, 0, 0,
-]));
-static IDT: Shared<[[u64; 2]; 256]> = Shared(UnsafeCell::new([[0; 2]; 256]));
-static SAVED_STACK: Shared<u64> = Shared(UnsafeCell::new(0));
+/// For telling what happened when even the kernel's stack may be broken.
+static EMERGENCY: Shared<Stack<16384>> = Shared(UnsafeCell::new(Stack([0; 16384])));
 static APIC: AtomicU64 = AtomicU64::new(0);
 static APIC_COUNT: AtomicU32 = AtomicU32::new(0);
 
@@ -146,9 +178,12 @@ pub(crate) unsafe fn init() {
     // SAFETY: only this function touches the tables, once. The values follow
     // Intel's manual, volume 3, chapters 2, 3, 6 and 7.
     unsafe {
-        let tss = TSS.0.get();
-        (*tss).ist[0] = EMERGENCY.0.get().add(1) as u64;
-        let gdt = &mut *GDT.0.get();
+        let gate = &mut *GATE.0.get();
+        gate.kernel_root = space::kernel_root();
+        gate.task.rsp0 = (&raw mut gate.context).add(1) as u64;
+        gate.task.ist[0] = (&raw mut gate.emergency).add(1) as u64;
+        let tss = &raw const gate.task;
+        let gdt = &mut gate.segments;
         let base = tss as u64;
         gdt[5] = 103 | (base & 0xFF_FFFF) << 16 | 0x89 << 40 | (base >> 24 & 0xFF) << 56;
         gdt[6] = base >> 32;
@@ -160,7 +195,7 @@ pub(crate) unsafe fn init() {
             code = const KERNEL_CODE, t = out(reg) _, data = in(reg) 0x10u64, none = in(reg) 0u64, tss = in(reg) 0x28u64,
         );
 
-        let idt = &mut *IDT.0.get();
+        let idt = &mut gate.interrupts;
         let mut set = |vector: u64, handler: unsafe extern "C" fn(), user: bool, stack: u64| {
             let at = handler as usize as u64;
             let kind = if user { 0xEE } else { 0x8E };
@@ -173,9 +208,9 @@ pub(crate) unsafe fn init() {
         faults!(0 1 3 4 5 6 7 9 15 16 19 20 22 23 24 25 26 27 28 31);
         macro_rules! faults_with_error { ($($n:literal)*) => { $( set($n, vector_with_error::<$n>, false, 0); )* } }
         faults_with_error!(10 11 12 13 14 17 21 29 30);
-        // These can strike the kernel anywhere, so they get their own stack.
+        // These can strike anywhere, so they get their own stack.
         set(2, fatal::<2>, false, 1);
-        set(8, fatal::<8>, false, 1);
+        set(8, fatal_with_error::<8>, false, 1);
         set(18, fatal::<18>, false, 1);
         set(TIMER, vector::<TIMER>, false, 0);
         set(SPURIOUS, vector::<SPURIOUS>, false, 0);
@@ -274,48 +309,85 @@ fn start_timer() {
 
 // ---- Entry and exit --------------------------------------------------------
 
-/// Save the kernel's registers and continue the app's. It "returns" when
-/// `trap` below switches back.
+// Everything in `.gate` runs, at least in part, on a container's map. It may use nothing
+// but `GATE` there.
+
+/// Save the kernel's registers, switch to the container's map and continue the app in
+/// `GATE.context`. It "returns" when `trap` below switches back.
 #[unsafe(naked)]
-unsafe extern "sysv64" fn enter(context: *mut Context, saved_stack: *mut u64) {
+#[link_section = ".gate"]
+unsafe extern "sysv64" fn enter() {
     naked_asm!(
         "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
-        "mov [rsi], rsp",
-        "mov rsp, rdi",
+        "mov [rip + {gate} + {stack}], rsp",
+        "lea rsp, [rip + {gate} + {context}]",
+        "mov rax, [rip + {gate} + {root}]",
+        "mov cr3, rax",
         "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
         "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
         "add rsp, 16",
         "iretq",
+        gate = sym GATE, stack = const offset_of!(Gate, kernel_stack),
+        context = const offset_of!(Gate, context), root = const offset_of!(Gate, app_root),
     )
 }
 #[unsafe(naked)]
+#[link_section = ".gate"]
 unsafe extern "C" fn vector<const N: u64>() {
     naked_asm!("push 0", "push {n}", "jmp {trap}", n = const N as i32, trap = sym trap)
 }
 #[unsafe(naked)]
+#[link_section = ".gate"]
 unsafe extern "C" fn vector_with_error<const N: u64>() {
     naked_asm!("push {n}", "jmp {trap}", n = const N as i32, trap = sym trap)
 }
 #[unsafe(naked)]
+#[link_section = ".gate"]
 unsafe extern "C" fn fatal<const N: u64>() {
-    naked_asm!("push 0", "push {n}", "jmp {k}", n = const N as i32, k = sym from_kernel)
+    naked_asm!("push 0", "push {n}", "jmp {stop}", n = const N as i32, stop = sym stop)
 }
-/// From an app: finish filling its Context, then return from `enter`.
 #[unsafe(naked)]
+#[link_section = ".gate"]
+unsafe extern "C" fn fatal_with_error<const N: u64>() {
+    naked_asm!("push {n}", "jmp {stop}", n = const N as i32, stop = sym stop)
+}
+/// From an app: finish filling `GATE.context`, then return from `enter`.
+#[unsafe(naked)]
+#[link_section = ".gate"]
 unsafe extern "C" fn trap() {
     naked_asm!(
         "test byte ptr [rsp + 24], 3",
         "jz {from_kernel}",
         "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
         "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
-        "mov rsp, [rip + {saved}]",
+        "mov rax, [rip + {gate} + {root}]",
+        "mov cr3, rax",
+        "mov rsp, [rip + {gate} + {stack}]",
         // The app's flags don't reach the kernel: one of them would switch SMAP off.
         "push 2", "popfq",
         // Nor do these registers reach the next app.
         "xor eax, eax", "mov ds, eax", "mov es, eax", "mov fs, eax", "mov gs, eax",
         "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
         "ret",
-        from_kernel = sym from_kernel, saved = sym SAVED_STACK,
+        from_kernel = sym from_kernel, gate = sym GATE,
+        root = const offset_of!(Gate, kernel_root), stack = const offset_of!(Gate, kernel_stack),
+    )
+}
+/// Something from which there is no way back. It may have struck on either map.
+#[unsafe(naked)]
+#[link_section = ".gate"]
+unsafe extern "C" fn stop() {
+    naked_asm!(
+        "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+        "mov rdi, rsp",
+        "mov rax, [rip + {gate} + {root}]",
+        "mov cr3, rax",
+        "lea rsp, [rip + {emergency} + 16384]",
+        "push 2", "popfq",
+        "call {handler}",
+        "ud2",
+        gate = sym GATE, root = const offset_of!(Gate, kernel_root), emergency = sym EMERGENCY, handler = sym kernel_trap,
     )
 }
 /// From the kernel itself: the timer while idle, or a bug.

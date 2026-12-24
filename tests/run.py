@@ -113,6 +113,23 @@ def turns():
     vm.close()
 
 @part
+def memory():
+    vm = VM(); vm.run("start busy asleep"); vm.run("start busy asleep")
+    free, kernel = numbers(vm); vm.run("start busy hoarding"); time.sleep(1); free2, kernel2 = numbers(vm)
+    check("an app that takes all it can get stays within 4 MB", 3500 < free - free2 <= 4096 + 4, free - free2)
+    check("and costs the kernel next to nothing of its own", kernel - kernel2 < 2000, kernel - kernel2)
+    check("the kernel has plenty left", kernel2 > 3 << 20, kernel2)
+    def pages():
+        "What the processor's map has now: (address, flags) for each page. X means that it can't be run."
+        text = vm.ask("info tlb"); return [(int(a, 16), flags) for a, flags in re.findall(r"([0-9a-f]{16}): [0-9a-f]{16} (\S{9})", text)]
+    own = pages(); check("the kernel runs on a map of its own", len(own) > 100, len(own))
+    both = [hex(a) for a, f in own if "W" in f and "X" not in f]
+    check("nothing of the kernel is both writable and executable", not both, both[:20])
+    vm.run("start busy"); time.sleep(.5); app = pages(); kernels = [(hex(a), f) for a, f in app if "U" not in f]
+    check("an app's map has only the way into the kernel", 0 < len(kernels) <= 4 and len(app) > 20, (len(app), kernels[:20]))
+    vm.close()
+
+@part
 def limits():
     vm = VM(); vm.run("pest", "y", limit=60)
     vm.run("start busy"); vm.run("start busy")

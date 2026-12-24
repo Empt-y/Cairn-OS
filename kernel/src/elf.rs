@@ -2,8 +2,7 @@
 //!
 //! App files aren't trusted. Every number in them is checked, and since this is
 //! safe Rust, a check that was missed stops at an error and not at a memory bug.
-use alloc::collections::BTreeMap;
-use hal::{Access, Frame, Space, PAGE};
+use hal::{Access, Frame, MapError, Space, PAGE};
 
 const PAGE64: u64 = PAGE as u64;
 
@@ -20,30 +19,25 @@ impl File<'_> {
     }
 }
 
-/// Pages of the app, by address within it.
-type Pages = BTreeMap<u64, (Frame, Access)>;
+/// An app is at most this long, from its first page to its last.
+const MOST: u64 = 1 << 30;
 
-fn copy(pages: &mut Pages, at: u64, data: &[u8]) -> Result<(), LoadError> {
-    for (i, &b) in data.iter().enumerate() {
-        let here = at.checked_add(i as u64).ok_or(NotAnApp)?;
-        let (frame, _) = pages.get_mut(&(here / PAGE64)).ok_or(NotAnApp)?;
-        frame.bytes_mut()[(here % PAGE64) as usize] = b;
+/// The app's memory. Addresses are within the app, and every one is checked by `Space`.
+struct Target<'a> { base: u64, space: &'a mut Space }
+impl Target<'_> {
+    fn copy(&mut self, at: u64, data: &[u8]) -> Result<(), LoadError> {
+        self.space.prepare(self.base.checked_add(at).ok_or(NotAnApp)?, data).map_err(|_| NotAnApp)
     }
-    Ok(())
-}
-fn read(pages: &Pages, at: u64) -> Result<u64, LoadError> {
-    let mut value = 0;
-    for i in (0..8).rev() {
-        let here = at.checked_add(i).ok_or(NotAnApp)?;
-        let (frame, _) = pages.get(&(here / PAGE64)).ok_or(NotAnApp)?;
-        value = value << 8 | frame.bytes()[(here % PAGE64) as usize] as u64;
+    fn read(&self, at: u64) -> Result<u64, LoadError> {
+        let mut value = [0; 8];
+        self.space.read(self.base.checked_add(at).ok_or(NotAnApp)?, &mut value).map_err(|_| NotAnApp)?;
+        Ok(u64::from_le_bytes(value))
     }
-    Ok(value)
 }
 
 /// Load `file` at `base`, and return where it starts. The base is chosen at
 /// random for each run, so an attacker can't know where anything is.
-pub fn load(file: &[u8], base: u64, limit: usize, space: &mut Space) -> Result<u64, LoadError> {
+pub fn load(file: &[u8], base: u64, space: &mut Space) -> Result<u64, LoadError> {
     let f = File(file);
     // 64-bit, little-endian, position-independent, x86-64
     if file.get(..6) != Some(&[0x7F, b'E', b'L', b'F', 2, 1]) || f.number::<2>(16)? != 3 || f.number::<2>(18)? != 62 {
@@ -53,7 +47,8 @@ pub fn load(file: &[u8], base: u64, limit: usize, space: &mut Space) -> Result<u
     if f.number::<2>(54)? != 56 {
         return Err(NotAnApp);
     }
-    let mut pages = Pages::new();
+    let mut target = Target { base, space };
+    let mut code = 0..0;
     let mut dynamic = None;
     for i in 0..count {
         let header = table.checked_add(i * 56).ok_or(NotAnApp)?;
@@ -68,15 +63,20 @@ pub fn load(file: &[u8], base: u64, limit: usize, space: &mut Space) -> Result<u
                     2 => Access::Write,
                     _ => return Err(NotAnApp), // writable and executable
                 };
-                let end = at.checked_add(in_memory).filter(|e| *e <= limit as u64 * PAGE64).ok_or(NotAnApp)?;
+                let end = at.checked_add(in_memory).filter(|e| *e <= MOST).ok_or(NotAnApp)?;
                 for page in at / PAGE64..end.div_ceil(PAGE64) {
-                    if pages.insert(page, (Frame::new().ok_or(NoMemory)?, access)).is_some() {
-                        return Err(NotAnApp); // two parts share a page
-                    }
+                    let frame = Frame::new().ok_or(NoMemory)?;
+                    target.space.map(base + page * PAGE64, frame, access).map_err(|e| match e {
+                        MapError::NoMemory => NoMemory,
+                        MapError::BadAddress => NotAnApp, // two parts share a page
+                    })?;
                 }
                 let start = usize::try_from(offset).map_err(|_| NotAnApp)?;
                 let stop = start.checked_add(in_file.min(in_memory) as usize).ok_or(NotAnApp)?;
-                copy(&mut pages, at, file.get(start..stop).ok_or(NotAnApp)?)?;
+                target.copy(at, file.get(start..stop).ok_or(NotAnApp)?)?;
+                if access == Access::Execute {
+                    code = at..end;
+                }
             }
             2 => dynamic = Some((at, in_memory)),
             _ => {}
@@ -87,8 +87,8 @@ pub fn load(file: &[u8], base: u64, limit: usize, space: &mut Space) -> Result<u
         let (mut moves, mut bytes) = (0, 0);
         for i in 0..size / 16 {
             let entry = at.checked_add(i * 16).ok_or(NotAnApp)?;
-            let value = read(&pages, entry.checked_add(8).ok_or(NotAnApp)?)?;
-            match read(&pages, entry)? {
+            let value = target.read(entry.checked_add(8).ok_or(NotAnApp)?)?;
+            match target.read(entry)? {
                 0 => break,
                 7 => moves = value,
                 8 => bytes = value,
@@ -97,20 +97,17 @@ pub fn load(file: &[u8], base: u64, limit: usize, space: &mut Space) -> Result<u
         }
         for i in 0..bytes / 24 {
             let entry = i.checked_mul(24).and_then(|n| moves.checked_add(n)).filter(|e| *e < u64::MAX - 24).ok_or(NotAnApp)?;
-            if read(&pages, entry + 8)? != 8 {
+            if target.read(entry + 8)? != 8 {
                 return Err(NotAnApp); // the only kind that a self-contained app has
             }
-            let target = base.wrapping_add(read(&pages, entry + 16)?);
-            let place = read(&pages, entry)?;
-            copy(&mut pages, place, &target.to_le_bytes())?;
+            let pointer = base.wrapping_add(target.read(entry + 16)?);
+            let place = target.read(entry)?;
+            target.copy(place, &pointer.to_le_bytes())?;
         }
     }
     let entry = f.number::<8>(24)?;
-    if !pages.get(&(entry / PAGE64)).is_some_and(|p| p.1 == Access::Execute) {
+    if !code.contains(&entry) {
         return Err(NotAnApp);
-    }
-    for (page, (frame, access)) in pages {
-        space.map(base + page * PAGE64, frame, access).map_err(|_| NoMemory)?;
     }
     Ok(base + entry)
 }

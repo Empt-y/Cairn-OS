@@ -4,7 +4,9 @@ use core::alloc::{GlobalAlloc, Layout};
 use heap::Heap;
 
 pub const PAGE: usize = 4096;
-const HEAP_BYTES: u64 = 16 << 20;
+/// All that the kernel keeps for itself. Containers can't make it need more: what they use
+/// is counted in pages, and the kernel's own lists have a fixed length.
+const HEAP_BYTES: u64 = 4 << 20;
 
 struct Frames {
     /// Ranges never handed out yet: (next, end).
@@ -42,6 +44,11 @@ impl Frame {
         unsafe { (at as *mut u8).write_bytes(0, PAGE) };
         Some(Frame(at))
     }
+    /// # Safety
+    /// The page must have come from a Frame that was forgotten, and nobody else may own it.
+    pub(crate) unsafe fn from_address(at: u64) -> Frame {
+        Frame(at)
+    }
     pub(crate) fn address(&self) -> u64 {
         self.0
     }
@@ -75,7 +82,7 @@ pub fn total_frames() -> usize {
 /// The ranges must be unused RAM, mapped at their own addresses. Call once.
 pub(crate) unsafe fn init(ranges: impl Iterator<Item = (u64, u64)> + Clone) {
     let Some(largest) = ranges.clone().max_by_key(|r| r.1 - r.0) else { panic!("no memory") };
-    assert!(largest.1 - largest.0 > HEAP_BYTES * 2, "at least 64 MB of memory is needed");
+    assert!(largest.1 - largest.0 > 32 << 20, "at least 64 MB of memory is needed");
     // SAFETY: unused RAM, by our own contract.
     unsafe { ALLOCATOR.0.with(|h| h.add(largest.0 as usize, HEAP_BYTES as usize)) };
     FRAMES.with(|f| {

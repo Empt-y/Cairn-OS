@@ -116,7 +116,7 @@ impl Kernel {
     fn launch(&mut self, parent: Option<usize>, app: &App, argument: String, things: Vec<(Thing, [u8; abi::NAME])>) -> Result<usize, Error> {
         let place = self.containers.iter().position(Option::is_none).ok_or(Error::LimitReached)?;
         let names = things.iter().map(|t| t.1).collect();
-        self.containers[place] = Some(Container::new(self.next_id, parent, app.name, app.file, argument, names)?);
+        self.containers[place] = Some(Container::new(self.next_id, parent, app.name, app.file, app.megabytes * 256, argument, names)?);
         self.next_id += 1;
         self.lines().enter(place);
         for (thing, _) in things {

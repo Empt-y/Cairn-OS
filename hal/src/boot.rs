@@ -133,7 +133,7 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
         tables.add(r.start, r.end);
     }
     for r in regions.filter(|r| r.kind == 5) {
-        tables.protect(r.start, r.end, KernelAccess::Firmware); // needed to turn off
+        tables.protect(r.start, r.end, KernelAccess::Read); // until `wake_firmware`
     }
     let screen = SCREEN.with(|s| s.take());
     if let Some(s) = screen {
@@ -147,7 +147,11 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     }
     IOMMU.with(|i| *i = iommu);
     tables.protect(0, 4096, KernelAccess::None); // null pointers fault
-    protect_image(&mut tables);
+    let mut gate = KernelMap::new();
+    protect_image(&mut tables, &mut gate);
+    let (start, end) = cpu::gate();
+    gate.protect(start, end, KernelAccess::Write);
+    gate.finish_gate();
     let stack = STACK.with(|s| s as *mut _ as u64);
     tables.protect(stack, stack + 4096, KernelAccess::None); // overflow faults
     cpu::enable_no_execute();
@@ -161,6 +165,18 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
         cpu::init();
         cpu::switch_stack(stack + 4096 + STACK_BYTES, enter_kernel)
     }
+}
+
+/// Let the firmware's code run, for turning the computer off. It is both writable and
+/// executable then, as the firmware may expect, so it is asleep until that moment.
+pub(crate) fn wake_firmware() {
+    let (bytes, stride) = LAYOUT.with(|l| *l);
+    // It takes no memory, since `start` has set these pages apart already.
+    MAP.with(|m| KernelMap::change(|tables| {
+        for r in regions(&m.0[..bytes], stride).filter(|r| r.kind == 5) {
+            tables.protect(r.start, r.end, KernelAccess::Firmware);
+        }
+    }));
 }
 
 extern "sysv64" fn enter_kernel() -> ! {
@@ -183,8 +199,8 @@ extern "sysv64" fn enter_kernel() -> ! {
 }
 
 /// Give each section of the kernel only the access it needs: code can't be
-/// written, and data can't be executed.
-fn protect_image(tables: &mut KernelMap) {
+/// written, and data can't be executed. The section `.gate` goes in containers' maps too.
+fn protect_image(tables: &mut KernelMap, gate: &mut KernelMap) {
     let base = &raw const __ImageBase as u64;
     // SAFETY: the firmware loaded our own headers there, in the PE format.
     unsafe {
@@ -197,7 +213,11 @@ fn protect_image(tables: &mut KernelMap) {
             let section = at(sections + i * 40);
             let start = base + field::<u32>(section, 12) as u64;
             let flags = field::<u32>(section, 36);
-            tables.protect(start, start + field::<u32>(section, 8) as u64, match flags {
+            let end = start + field::<u32>(section, 8) as u64;
+            if &field::<[u8; 8]>(section, 0) == b".gate\0\0\0" {
+                gate.protect(start, end, KernelAccess::Execute);
+            }
+            tables.protect(start, end, match flags {
                 f if f & 0x2000_0000 != 0 => KernelAccess::Execute,
                 f if f & 0x8000_0000 != 0 => KernelAccess::Write,
                 _ => KernelAccess::Read,

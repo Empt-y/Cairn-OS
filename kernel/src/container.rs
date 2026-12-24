@@ -5,8 +5,6 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 use hal::{Access, AttachError, Device, Context, Frame, MapError, Space, PAGE, USER_START};
 use lines::Thing;
 
-/// 4 MiB each, for now.
-pub const MEMORY_LIMIT: usize = 1024;
 const STACK_PAGES: u64 = 16;
 
 /// Which Kind of thing a slot holds, as apps know it.
@@ -65,13 +63,13 @@ pub struct Container {
 pub struct Body { pub context: Box<Context>, pub space: Space, next_page: u64 }
 
 impl Container {
-    pub fn new(id: u64, parent: Option<usize>, name: &'static str, file: &[u8], argument: String,
+    pub fn new(id: u64, parent: Option<usize>, name: &'static str, file: &[u8], limit: usize, argument: String,
                names: Vec<[u8; NAME]>) -> Result<Container, Error> {
-        let mut space = Space::new().ok_or(Error::LimitReached)?;
+        let mut space = Space::new(limit).ok_or(Error::LimitReached)?;
         // Three areas far apart, each at a random place. Whatever lies between
         // them is unmapped, so running off either end of the stack faults.
         let place = |area: u64| USER_START + (area << 40) + (hal::random() & 0xFF_FFFF) * PAGE as u64;
-        let start = elf::load(file, place(0), MEMORY_LIMIT / 2, &mut space).map_err(|e| match e {
+        let start = elf::load(file, place(0), &mut space).map_err(|e| match e {
             LoadError::NotAnApp => Error::BadRequest,
             LoadError::NoMemory => Error::LimitReached,
         })?;
@@ -123,7 +121,7 @@ impl Body {
             abi::device::REGISTERS => {
                 let number = u8::try_from(value).map_err(|_| Error::BadRequest)?;
                 let at = self.next_page;
-                let length = self.space.map_registers(at, number, self.room()).map_err(|e| match e {
+                let length = self.space.map_registers(at, number).map_err(|e| match e {
                     MapError::NoMemory => Error::LimitReached,
                     MapError::BadAddress => Error::BadRequest,
                 })?;
@@ -134,12 +132,8 @@ impl Body {
             _ => return Err(Error::BadRequest),
         })
     }
-    /// How many more pages it may have.
-    fn room(&self) -> usize {
-        MEMORY_LIMIT.saturating_sub(self.space.size())
-    }
     pub fn grow(&mut self, pages: u64) -> Result<u64, Error> {
-        if pages == 0 || pages > self.room() as u64 {
+        if pages == 0 || pages > self.space.room() as u64 {
             return Err(Error::LimitReached);
         }
         let start = self.next_page;

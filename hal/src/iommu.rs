@@ -235,8 +235,12 @@ impl Attached {
             Ok(Attached { device, root, tables: Vec::new(), levels: u.levels, pages: 0 })
         })
     }
-    /// Let the device use one more page. Returns the address that it has for it.
-    pub fn share(&mut self, frame: &Frame) -> Result<u64, AttachError> {
+    /// Pages that its tables take.
+    pub fn size(&self) -> usize {
+        1 + self.tables.len()
+    }
+    /// Let the device use one more page of its driver's. Returns the address that it has for it.
+    pub fn share(&mut self, page: u64) -> Result<u64, AttachError> {
         if self.pages == MOST_PAGES {
             return Err(AttachError::NoMemory);
         }
@@ -260,7 +264,7 @@ impl Attached {
             };
         }
         let table = if here == 0 { &mut self.root } else { &mut self.tables[here - 1] };
-        set(table, (at >> 12) as usize & 511, frame.address() | 3);
+        set(table, (at >> 12) as usize & 511, page | 3);
         self.pages += 1;
         UNIT.with(|u| u.as_ref().map(|u| forget(u.base)));
         Ok(at)
