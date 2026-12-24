@@ -1,0 +1,86 @@
+-- What holds on every turn of each loop of `lines/src/lib.rs`, and what shrinks, so that it is known to end.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ⊤, ◌≤◌, ◌≡◌
+from Rattle.lines.crate.proofs.Progress use
+    Best, CameBack, EmptyBefore, FreeBefore, GoneBefore, LacksBefore, Leaving, LedTo, NobodyBefore, NoneBefore, RidBefore
+from Rattle.lines.specs use CutsOnly, IsFree, RowCuts
+use Rattle.lines.crate.given {𝓁} as asked_for
+from Prim.Native.Nat use ◌-◌
+
+abbrev pub impl-Lines-free_slot : asked_for.impl-Lines-free_slot-given
+impl-Lines-free_slot = record {
+  loop-slot = λ _. ⊤;
+  loop-slot-measure = λ now. 64 - now.slot;
+}
+
+abbrev pub impl-Lines-next : asked_for.impl-Lines-next-given
+impl-Lines-next = record {
+  loop-place = λ now. (now.place ≤ 64) × Best now.self.now.seats.old now.who now.place now.best;
+  loop-place-measure = λ now. 64 - now.place;
+}
+
+abbrev pub impl-Lines-free_entry : asked_for.impl-Lines-free_entry-given
+impl-Lines-free_entry = record {
+  loop-entry = λ _. ⊤;
+  loop-entry-measure = λ now. 256 - now.entry;
+}
+
+abbrev pub impl-Lines-is_held : asked_for.impl-Lines-is_held-given
+impl-Lines-is_held = record {
+  loop-who = λ now. (now.who ≤ 64) × NobodyBefore now.self.now.slots.old now.to now.entry now.who;
+  loop-who-measure = λ now. 64 - now.who;
+}
+
+abbrev pub row_holds : asked_for.row_holds-given
+row_holds = record {
+  loop-slot = λ now. (now.slot ≤ 64) × LacksBefore now.row.now now.place now.line now.slot;
+  loop-slot-measure = λ now. 64 - now.slot;
+}
+
+abbrev pub impl-Lines-find : asked_for.impl-Lines-find-given
+impl-Lines-find = record {
+  loop-entry = λ now. (now.entry ≤ 256) × NoneBefore now.self.now.entries.old now.who now.number now.entry;
+  loop-entry-measure = λ now. 256 - now.entry;
+}
+
+abbrev pub impl-Lines-cut : asked_for.impl-Lines-cut-given
+impl-Lines-cut = record {
+  loop-place = λ now. (now.place ≤ 64) × (now.self.old.entries.old ≡ now.args.self.old.entries.old)
+      × CutsOnly now.args.self.old.slots.old now.self.old.slots.old now.who now.entry × NobodyBefore now.self.old.slots.old now.who now.entry now.place
+      × CameBack now.args.self.old.seats.old now.self.old.seats.old now.who now.entry now.place;
+  loop-place-measure = λ now. 64 - now.place;
+}
+
+abbrev pub impl-Lines-makes_circle : asked_for.impl-Lines-makes_circle-given
+impl-Lines-makes_circle = record {
+  loop-steps = λ now. LedTo now.self.now.seats.old now.who now.to now.steps now.at;
+  loop-steps-measure = λ now. 64 - now.steps;
+}
+
+abbrev pub impl-Lines-dropped : asked_for.impl-Lines-dropped-given
+impl-Lines-dropped = record {
+  loop-entry = λ _. ⊤;
+  loop-entry-measure = λ now. 256 - now.entry;
+}
+
+abbrev pub cut_in_row : asked_for.cut_in_row-given
+cut_in_row = record {
+  loop-slot = λ now. (now.slot ≤ 64) × RowCuts now.args.row.old now.row.old now.place now.line × RidBefore now.row.old now.place now.line now.slot;
+  loop-slot-measure = λ now. 64 - now.slot;
+}
+
+abbrev pub impl-Lines-leave : asked_for.impl-Lines-leave-given
+impl-Lines-leave = record {
+  loop-slot = λ now. (now.slot ≤ 64) × IsFree now.self.old.seats.old now.who × EmptyBefore now.self.old.slots.old now.who now.slot
+      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
+  loop-slot-measure = λ now. 64 - now.slot;
+  loop-place = λ now. (now.place ≤ 64) × EmptyBefore now.self.old.slots.old now.who 64 × GoneBefore now.self.old.slots.old now.self.old.seats.old now.who now.place
+      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
+  loop-place-measure = λ now. 64 - now.place;
+  loop-entry = λ now. (now.entry ≤ 256) × EmptyBefore now.self.old.slots.old now.who 64 × GoneBefore now.self.old.slots.old now.self.old.seats.old now.who 64
+      × FreeBefore now.self.old.entries.old now.who now.entry
+      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
+  loop-entry-measure = λ now. 256 - now.entry;
+}

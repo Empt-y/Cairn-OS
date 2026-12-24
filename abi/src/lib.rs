@@ -11,7 +11,7 @@ pub const EDITION: u64 = 2;
 pub mod call {
     /// (code) End this container.
     pub const EXIT: u64 = 0;
-    /// (console, address, length)
+    /// (console, address, length) Shows the first part and answers with its length.
     pub const WRITE: u64 = 1;
     /// (console, address, length) Waits for at least one key; answers with the count.
     pub const READ: u64 = 2;

@@ -1,0 +1,88 @@
+-- The functions that read or change one place.
+from RattleGenerated.Prelude use ThisTarget
+mod Small ⦃this_target : ThisTarget⦄ where
+use Rattle.lines.crate.needs as needs
+from Rattle.lines.crate.proofs.Lemmas use
+    cuts_at, cuts_nothing, holds_beyond, holds_is, holds_past, led_on, led_out, row_lacks, row_past, row_there, set_back, sets_row, sets_slot, sets_wait, slot_there, wait_beyond, wait_there
+from std.Logic use inl, inr
+from RattleGenerated.Prelude use Some, ◌≡◌
+from native.List use get_elem?, get_elem?-eq-none, set
+from std.Path use refl
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set, at_set_other, at_set_same
+from Rattle.lines.types use Wait
+from Rattle.lines.specs use asked_of, holds, row_of, wait_of
+
+pub impl-Lines-thing-returns {𝓁} : needs.impl-Lines-thing-returns-goal {𝓁}
+unfolding holds
+impl-Lines-thing-returns known = grind (get_elem?-eq-none)
+pub impl-Lines-entry-returns {𝓁} : needs.impl-Lines-entry-returns-goal {𝓁}
+unfolding row_of
+impl-Lines-entry-returns known = grind (get_elem?-eq-none)
+pub impl-Lines-wait-returns {𝓁} : needs.impl-Lines-wait-returns-goal {𝓁}
+unfolding wait_of
+impl-Lines-wait-returns known = grind (get_elem?-eq-none)
+
+pub impl-Lines-set-returns-clause-slots {𝓁} : needs.impl-Lines-set-returns-clause-slots-goal {𝓁}
+impl-Lines-set-returns-clause-slots known = grind (sets_slot, set_back)
+pub impl-Lines-set-returns-clause-there {𝓁} : needs.impl-Lines-set-returns-clause-there-goal {𝓁}
+impl-Lines-set-returns-clause-there known = grind (slot_there, set_back)
+pub impl-Lines-set_entry-returns-clause-entries {𝓁} : needs.impl-Lines-set_entry-returns-clause-entries-goal {𝓁}
+impl-Lines-set_entry-returns-clause-entries known = grind (sets_row, set_back)
+pub impl-Lines-set_entry-returns-clause-there {𝓁} : needs.impl-Lines-set_entry-returns-clause-there-goal {𝓁}
+impl-Lines-set_entry-returns-clause-there known = grind (row_there, set_back)
+pub impl-Lines-set_wait-returns-clause-seats {𝓁} : needs.impl-Lines-set_wait-returns-clause-seats-goal {𝓁}
+impl-Lines-set_wait-returns-clause-seats known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let seats = known.args.self.old.seats.old in
+      let new = record way.in-Some.field-0.old { wait = known.args.wait } in
+      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
+      rw is (sets_wait seats known.args.who new known.args.wait found refl refl)
+  | inr way ↦ grind
+]
+pub impl-Lines-set_wait-returns-clause-there {𝓁} : needs.impl-Lines-set_wait-returns-clause-there-goal {𝓁}
+impl-Lines-set_wait-returns-clause-there known = grind (wait_there)
+
+pub impl-Lines-free_slot-returns-in-Empty {𝓁} : needs.impl-Lines-free_slot-returns-in-Empty-goal {𝓁}
+impl-Lines-free_slot-returns-in-Empty known = grind (holds_is)
+
+pub impl-Lines-set_open-returns-clause-waits {𝓁} : needs.impl-Lines-set_open-returns-clause-waits-goal {𝓁}
+impl-Lines-set_open-returns-clause-waits known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let seats = known.args.self.old.seats.old in
+      let new = record way.in-Some.field-0.old { «open» = known.args.«open»; wait = Wait.Nothing } in
+      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
+      rw is (sets_wait seats known.args.who new Wait.Nothing found refl refl)
+  | inr way ↦ grind
+]
+pub impl-Lines-is_waiting-returns {𝓁} : needs.impl-Lines-is_waiting-returns-goal {𝓁}
+unfolding wait_of asked_of
+impl-Lines-is_waiting-returns known = grind (get_elem?-eq-none)
+
+pub impl-Lines-is_held-loop-who-preserved {𝓁} : needs.impl-Lines-is_held-loop-who-preserved-goal {𝓁}
+impl-Lines-is_held-loop-who-preserved known = grind (row_lacks, holds_beyond)
+pub impl-Lines-is_held-returns {𝓁} : needs.impl-Lines-is_held-returns-goal {𝓁}
+impl-Lines-is_held-returns known = grind (holds_beyond)
+pub impl-Lines-find-returns-2-clause-none {𝓁} : needs.impl-Lines-find-returns-2-clause-none-goal {𝓁}
+impl-Lines-find-returns-2-clause-none known = grind (row_past)
+pub impl-Lines-close-returns-clause-there {𝓁} : needs.impl-Lines-close-returns-clause-there-goal {𝓁}
+impl-Lines-close-returns-clause-there known = grind (holds_past, holds_beyond)
+pub impl-Lines-cut_at-returns-clause-slots {𝓁} : needs.impl-Lines-cut_at-returns-clause-slots-goal {𝓁}
+impl-Lines-cut_at-returns-clause-slots known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let slots = known.args.self.old.slots.old in
+      let found : get_elem? slots known.args.place ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.slots.old ≡ set slots known.args.place way.in-Some.field-0.new = grind in
+      let done = way.cut_in_row.ensures in
+      rw is (cuts_at slots known.args.place known.args.to known.args.line way.in-Some.field-0.new found done.value done.all)
+  | inr way ↦
+      let is : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+      rw is (cuts_nothing known.args.self.old.slots.old known.args.place known.args.to known.args.line (grind))
+]
+pub cut_in_row-loop-slot-preserved {𝓁} : needs.cut_in_row-loop-slot-preserved-goal {𝓁}
+cut_in_row-loop-slot-preserved known = grind (at_set_same, at_set_other, at_set)
+pub impl-Lines-makes_circle-loop-steps-preserved {𝓁} : needs.impl-Lines-makes_circle-loop-steps-preserved-goal {𝓁}
+impl-Lines-makes_circle-loop-steps-preserved known = grind (led_on)
+pub impl-Lines-makes_circle-returns {𝓁} : needs.impl-Lines-makes_circle-returns-goal {𝓁}
+impl-Lines-makes_circle-returns known = grind (led_out)

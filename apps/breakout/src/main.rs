@@ -27,6 +27,9 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("edition", "use requests of another edition"),
     ("speed", "slow down a service, or measure it"),
     ("turns", "get more than its share of the processor"),
+    ("hide", "use the processor without being seen to"),
+    ("flood", "fill the screen and leave no time for others"),
+    ("share", "no attack: measure what others leave it"),
     ("memory", "use up all the memory"),
 ];
 
@@ -138,6 +141,38 @@ fn main(mut app: App) {
                     let _ = notes.ask(b"get 1");
                 }
                 say!(screen, "A question took {} cycles.", (core::arch::x86_64::_rdtsc() - start) / 1000);
+            }
+            "flood" => loop {
+                // One request that keeps the kernel busy for as long as it can.
+                let lines = [b'\n'; 4096];
+                request(abi::call::WRITE, [app.screen.map_or(0, |s| rt::Give::gift(&s).slot), lines.as_ptr() as u64, 4096, 0, 0, 0]);
+            },
+            "hide" => {
+                // Work after each tick, and sleep through the next one.
+                let now = || core::arch::x86_64::_rdtsc();
+                let start = now();
+                rt::sleep(200);
+                let tick = (now() - start) / 20;
+                loop {
+                    let start = now();
+                    while now() - start < tick * 8 / 10 {}
+                    rt::sleep(1);
+                }
+            }
+            "share" => {
+                // Just work, and see how much time there is for it.
+                let now = || core::arch::x86_64::_rdtsc();
+                let start = now();
+                rt::sleep(200);
+                let length = (now() - start) * 10;
+                let (start, mut last, mut worked) = (now(), now(), 0);
+                while last - start < length {
+                    let next = now();
+                    // Another app's turn is a gap of a whole tick, 10 ms. Shorter ones aren't.
+                    if next - last < length / 400 { worked += next - last }
+                    last = next;
+                }
+                say!(screen, "\nI got {}% of the time.", worked * 100 / length);
             }
             "turns" => {
                 // Ticks come 100 times a second. Find out how long that is, then work for

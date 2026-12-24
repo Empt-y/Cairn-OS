@@ -2,10 +2,13 @@
 use lines::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-struct World { seats: Vec<Seat>, slots: Vec<[Thing; SLOTS]>, entries: Vec<[Entry; LINES]> }
+struct World { seats: Box<[Seat; PLACES]>, slots: Box<[[Thing; SLOTS]; PLACES]>, entries: Box<[[Entry; LINES]; PLACES]> }
+fn places<T: Clone + std::fmt::Debug>(one: T) -> Box<[T; PLACES]> {
+    vec![one; PLACES].try_into().unwrap()
+}
 impl World {
     fn new() -> World {
-        let mut w = World { seats: vec![Seat::EMPTY; PLACES], slots: vec![[Thing::Empty; SLOTS]; PLACES], entries: vec![[Entry::Free; LINES]; PLACES] };
+        let mut w = World { seats: places(Seat::EMPTY), slots: places([Thing::Empty; SLOTS]), entries: places([Entry::Free; LINES]) };
         (0..6).for_each(|p| w.lines().enter(p));
         w
     }

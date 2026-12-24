@@ -1,0 +1,184 @@
+-- What the prover needs to know of the words in `specs/`, proved once.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some, same_or_not
+from Rattle.lines.crate.proofs.Progress use Best, LedTo, NobodyBefore
+from Rattle.lines.specs use
+    Asks, Avoids, CutsAt, IsRid, Means, NobodyHolds, OthersWaitOn, RowCuts, RowLacks, Seats, SetsRow, SetsSlot, SetsWait, Slots, Tables,
+    asked_of, holds, or_empty, or_free, row_of, target, wait_of
+from Rattle.lines.types use Entry, Seat, Thing, Wait
+from RattleGenerated.Prelude use None, Option, Some
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-none, length, set
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌≡◌
+
+pub holds_is : (slots : Slots) (who slot : ℕ) {row : List Thing} {thing : Thing}
+    → get_elem? slots who ≡ Some row → get_elem? row slot ≡ Some thing → holds slots who slot ≡ thing
+unfolding holds
+holds_is _ _ _ a b = rw (a, b)
+
+pub beyond_set : {A : Type 0} (row : List A) (k : ℕ) (new : A) → length row ≤ k → set row k new ≡ row
+beyond_set [] _ _ _ = refl
+beyond_set (_ ∷ _) zero _ beyond = absurd (omega only beyond)
+beyond_set (x ∷ row) (suc k) new beyond = ap (λ it. x ∷ it) (beyond_set row k new (omega only beyond))
+
+-- One place of a list of lists, by any reading of it.
+mod _ {A B : Type 0} (read : Option A → B) where
+  abbrev in_list : Option (List A) → ℕ → Option A
+  in_list None _ = None
+  in_list (Some row) k = get_elem? row k
+  abbrev at : List (List A) → ℕ → ℕ → B
+  at lists w k = read (in_list (get_elem? lists w) k)
+
+  at_put : (lists : List (List A)) (who k : ℕ) (new : A) {row : List A} → get_elem? lists who ≡ Some row
+      → (w i : ℕ) → (at (set lists who (set row k new)) w i ≡ at lists w i)
+          ⊎ ((w ≡ who) × (i ≡ k) × (at (set lists who (set row k new)) w i ≡ read (Some new)))
+  at_put lists who k new {row} found w i = elim (same_or_not w who) [
+    | inr differs ↦ inl (rw (at_set_other lists who w (set row k new) differs))
+    | inl same ↦
+        let here : get_elem? (set lists who (set row k new)) w ≡ Some (set row k new)
+              = rw same (at_set_same lists who (set row k new) (at_bound lists who found)) in
+        let before : get_elem? lists w ≡ Some row = rw same found in
+        elim (same_or_not i k) [
+          | inr other ↦ inl (rw (here, before) (ap read (at_set_other row k i new other)))
+          | inl it ↦ elim (dec_lt k (length row)) [
+            | yes below ↦ inr (same, it, rw (here, it) (ap read (at_set_same row k new below)))
+            | no beyond ↦ inl (rw (here, before) (ap read (rw (beyond_set row k new (omega only beyond)))))
+          ]
+        ]
+  ]
+
+pub sets_slot : (slots : Slots) (who slot : ℕ) (thing : Thing) {row : List Thing}
+    → get_elem? slots who ≡ Some row → SetsSlot slots (set slots who (set row slot thing)) who slot thing
+unfolding holds
+sets_slot slots who slot thing found w s = at_put or_empty slots who slot thing found w s
+
+pub sets_row : (entries : Tables) (who entry : ℕ) (value : Entry) {row : List Entry}
+    → get_elem? entries who ≡ Some row → SetsRow entries (set entries who (set row entry value)) who entry value
+unfolding row_of
+sets_row entries who entry value found w e = at_put or_free entries who entry value found w e
+
+pub set_back : {A : Type 0} (row : List A) (k : ℕ) {it : A} → get_elem? row k ≡ Some it → set row k it ≡ row
+set_back [] _ _ = refl
+set_back (_ ∷ _) zero found = grind only found
+set_back (x ∷ row) (suc k) found = ap (λ it. x ∷ it) (set_back row k found)
+
+pub slot_there : (slots : Slots) (who slot : ℕ) (thing : Thing) {row : List Thing} → get_elem? slots who ≡ Some row
+    → slot < length row → holds (set slots who (set row slot thing)) who slot ≡ thing
+unfolding holds
+slot_there slots who slot thing {row} found below
+    = rw (at_set_same slots who (set row slot thing) (at_bound slots who found), at_set_same row slot thing below)
+pub row_there : (entries : Tables) (who entry : ℕ) (value : Entry) {row : List Entry} → get_elem? entries who ≡ Some row
+    → entry < length row → row_of (set entries who (set row entry value)) who entry ≡ value
+unfolding row_of
+row_there entries who entry value {row} found below
+    = rw (at_set_same entries who (set row entry value) (at_bound entries who found), at_set_same row entry value below)
+
+pub sets_wait : (seats : Seats) (who : ℕ) (new : Seat) (wait : Wait) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → new.asked ≡ seat.asked → new.wait ≡ wait → SetsWait seats (set seats who new) who wait
+unfolding wait_of asked_of
+sets_wait seats who new wait found same is w = elim (same_or_not w who) [
+  | inr differs ↦ let it = at_set_other seats who w new differs in (rw it, inl (rw it))
+  | inl here ↦
+      let it : get_elem? (set seats who new) w ≡ Some new = rw here (at_set_same seats who new (at_bound seats who found)) in
+      (rw (it, here, found) same, inr (here, rw it is))
+]
+pub wait_there : (seats : Seats) (who : ℕ) (new : Seat) → who < length seats → wait_of (set seats who new) who ≡ new.wait
+unfolding wait_of
+wait_there seats who new below = rw (at_set_same seats who new below)
+
+-- ---- Past the end there is nothing
+
+pub holds_beyond : (slots : Slots) (w s : ℕ) → length slots ≤ w → holds slots w s ≡ Thing.Empty
+unfolding holds
+holds_beyond slots w _ beyond = rw (get_elem?-eq-none slots beyond)
+pub row_beyond : (entries : Tables) (w e : ℕ) → length entries ≤ w → row_of entries w e ≡ Entry.Free
+unfolding row_of
+row_beyond entries w _ beyond = rw (get_elem?-eq-none entries beyond)
+pub wait_beyond : (seats : Seats) (w : ℕ) → length seats ≤ w → wait_of seats w ≡ Wait.Nothing
+unfolding wait_of
+wait_beyond seats w beyond = rw (get_elem?-eq-none seats beyond)
+
+abbrev pub Wide : {A : Type 0} → List (List A) → ℕ → Type 0
+Wide {A} lists width = (w : ℕ) (row : List A) → get_elem? lists w ≡ Some row → length row ≡ width
+pub past_the_end : {A B : Type 0} (read : Option A → B) (lists : List (List A)) (width w k : ℕ) → Wide lists width → width ≤ k
+    → at read lists w k ≡ read None
+past_the_end read lists width w k wide past = by_row (get_elem? lists w) refl
+  where
+  by_row : (row : Option (List _)) → get_elem? lists w ≡ row → at read lists w k ≡ read None
+  by_row None is = rw is refl
+  by_row (Some row) is = rw (is, get_elem?-eq-none row (omega (wide w row is))) refl
+pub holds_past : (slots : Slots) (w s : ℕ) → Wide slots 64 → 64 ≤ s → holds slots w s ≡ Thing.Empty
+unfolding holds
+holds_past slots w s wide past = past_the_end or_empty slots 64 w s wide past
+pub row_past : (entries : Tables) (w e : ℕ) → Wide entries 256 → 256 ≤ e → row_of entries w e ≡ Entry.Free
+unfolding row_of
+row_past entries w e wide past = past_the_end or_free entries 256 w e wide past
+
+-- A row by itself, and the same row among the others.
+pub row_lacks : (slots : Slots) (who to e s : ℕ) {row : List Thing} → get_elem? slots who ≡ Some row → RowLacks row to e
+    → holds slots who s ≢ Thing.Line to e
+unfolding holds
+row_lacks slots who to e s {row} found lacks is = by_thing (get_elem? row s) refl (rw found at is)
+  where
+  by_thing : (thing : Option Thing) → get_elem? row s ≡ thing → or_empty (get_elem? row s) ≡ Thing.Line to e → ⊥
+  by_thing None none line = grind only (none, line)
+  by_thing (Some thing) some line = lacks s (grind only (some, line))
+
+pub cuts_at : (slots : Slots) (place to : ℕ) (which : Option ℕ) (new : List Thing) {row : List Thing}
+    → get_elem? slots place ≡ Some row → RowCuts row new to which → ((s : ℕ) → IsRid new to which s)
+    → CutsAt slots (set slots place new) place to which
+unfolding holds
+cuts_at slots place to which new {row} found cuts rid = (λ w s. elim (same_or_not w place) [
+    | inr differs ↦ inl (rw (at_set_other slots place w new differs))
+    | inl same ↦ elim (cuts s) [
+      | inl as_before ↦ inl (rw (same, here, found, as_before))
+      | inr cut ↦ inr (same, cut.0, rw (same, found, cut.1), cut.2, rw (same, here, cut.3))
+    ]
+  ], λ s e means is. by_thing s e means (get_elem? new s) refl (rw here at is))
+  where
+  here : get_elem? (set slots place new) place ≡ Some new
+  here = at_set_same slots place new (at_bound slots place found)
+  by_thing : (s e : ℕ) → Means which e → (thing : Option Thing) → get_elem? new s ≡ thing
+      → or_empty (get_elem? new s) ≡ Thing.Line to e → ⊥
+  by_thing _ _ _ None none line = grind only (none, line)
+  by_thing s e means (Some thing) some line = rid s e means (grind only (some, line))
+pub cuts_nothing : (slots : Slots) (place to : ℕ) (which : Option ℕ) → length slots ≤ place → CutsAt slots slots place to which
+cuts_nothing slots place to which beyond = (λ _ _. inl refl, λ s e _ is. grind only (holds_beyond slots place s beyond, is))
+
+-- One more step along who waits for whom.
+pub led_on : (seats : Seats) (who to steps at next : ℕ) → LedTo seats who to steps at → at ≢ who
+    → target (wait_of seats at) ≡ Some next → LedTo seats who to (steps + 1) next
+led_on seats who to steps at next led differs is n goes =
+    let far : Avoids seats who (steps + suc n) to = led (suc n) (differs, rw is goes) in
+    rw (let e : steps + 1 + n ≡ steps + suc n = omega in e) far
+pub led_out : (seats : Seats) (who to steps at : ℕ) → LedTo seats who to steps at → at ≢ who
+    → target (wait_of seats at) ≡ None → (n : ℕ) × Avoids seats who n to
+led_out _ _ _ steps _ led differs is = (steps + 1, led 1 (differs, rw is tt))
+
+-- ---- From the loops' own words to those of `specs/`
+
+pub everywhere : (slots : Slots) (to e place : ℕ) → length slots ≡ 64 → 64 ≤ place → NobodyBefore slots to e place
+    → NobodyHolds slots to e
+everywhere slots to e place size done nobody w s is = elim (dec_lt w place) [
+  | yes below ↦ nobody w s below is
+  | no beyond ↦ grind only (holds_beyond slots w s (omega only (size, done, beyond)), is)
+]
+pub all_asks : (seats : Seats) (who place : ℕ) (w order : ℕ) → length seats ≡ 64 → 64 ≤ place → Asks seats w who order → w < place
+all_asks seats who place w order size done asks = elim (dec_lt w place) [
+  | yes below ↦ below
+  | no beyond ↦ absurd (grind only (wait_beyond seats w (omega only (size, done, beyond)), asks.2))
+]
+pub the_best : (seats : Seats) (who place : ℕ) (best : ℕ × ℕ) → length seats ≡ 64 → 64 ≤ place → Best seats who place (Some best)
+    → (order : ℕ) × Asks seats best.0 who order × ((w later : ℕ) → Asks seats w who later → order ≤ later)
+the_best seats who place best size done is
+    = (best.1, is.0, λ w later asks. is.1 w later (all_asks seats who place w later size done asks) asks)
+
+pub seat_there : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → (wait_of (set seats who new) who ≡ new.wait) × (asked_of (set seats who new) who ≡ new.asked)
+      × OthersWaitOn seats (set seats who new) who
+unfolding wait_of asked_of
+seat_there seats who new found =
+    let here = at_set_same seats who new (at_bound seats who found) in
+    (rw here refl, rw here refl, λ w differs. let it = at_set_other seats who w new differs in (rw it refl, rw it refl))

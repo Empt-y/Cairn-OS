@@ -61,14 +61,19 @@ impl Console {
         });
         Console { screen, row: 0, col: 0, color: 0 }
     }
-    pub fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
+    /// Show the first part of this, as much as one millisecond allows, and say how much that
+    /// was. A serial port can be slow, and nobody else runs meanwhile.
+    pub fn write(&mut self, bytes: &[u8]) -> usize {
+        let (start, mut shown) = (hal::cycles(), 0);
+        while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || hal::cycles().saturating_sub(start) < hal::cycles_per_ms()) {
             serial(b);
             self.put(b);
+            shown += 1;
         }
         if let Some(s) = &mut self.screen {
             s.show(self.row * s.cols + self.col);
         }
+        shown
     }
     fn put(&mut self, byte: u8) {
         let Some(s) = &mut self.screen else { return };

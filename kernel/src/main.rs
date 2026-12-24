@@ -12,6 +12,7 @@ mod container;
 mod elf;
 mod font;
 mod input;
+mod turns;
 mod kernel;
 
 pub const NAME: &str = "Cairn";

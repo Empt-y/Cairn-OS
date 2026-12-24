@@ -11,6 +11,17 @@ pub fn ticks() -> u64 {
     TICKS.load(Relaxed)
 }
 
+/// The processor's own clock, which also runs while ticks are lost.
+pub fn cycles() -> u64 {
+    // SAFETY: every 64-bit processor has it.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+static CYCLES_PER_MS: AtomicU64 = AtomicU64::new(1);
+/// As measured at the start; never 0.
+pub fn cycles_per_ms() -> u64 {
+    CYCLES_PER_MS.load(Relaxed)
+}
+
 /// An app's registers while it isn't running. The CPU and the entry code push
 /// them straight into this struct, so the order is fixed.
 #[repr(C, align(16))]
@@ -293,7 +304,9 @@ pub(crate) fn measure_timer(wait_10_ms: impl FnOnce()) -> u64 {
     apic_write(0x3E0, 3); // divide by 16
     apic_write(0x320, 1 << 16); // no interrupt yet
     apic_write(0x380, u32::MAX);
+    let start = cycles();
     wait_10_ms();
+    CYCLES_PER_MS.store((cycles().saturating_sub(start) / 10).max(1), Relaxed);
     // SAFETY: the current count.
     let left = unsafe { ((APIC.load(Relaxed) + 0x390) as *const u32).read_volatile() };
     APIC_COUNT.store((u32::MAX - left).max(1), Relaxed);

@@ -47,6 +47,8 @@ pub struct Container {
     pub id: u64,
     /// The place of whoever started it. The shell has none.
     pub parent: Option<usize>,
+    /// The place of the app that the shell started, for it and all below it.
+    pub family: usize,
     pub name: &'static str,
     pub argument: String,
     /// The names of what it was given at the start, by slot.
@@ -54,7 +56,8 @@ pub struct Container {
     pub state: State,
     /// When to stop waiting, in ticks.
     pub until: Option<u64>,
-    pub turns: u64,
+    /// How long it has run, with what the kernel did for it.
+    pub cycles: u64,
     /// Whose question it answered last.
     pub answered: Option<usize>,
     /// None once it has ended.
@@ -63,7 +66,7 @@ pub struct Container {
 pub struct Body { pub context: Box<Context>, pub space: Space, next_page: u64 }
 
 impl Container {
-    pub fn new(id: u64, parent: Option<usize>, name: &'static str, file: &[u8], limit: usize, argument: String,
+    pub fn new(id: u64, parent: Option<usize>, family: usize, name: &'static str, file: &[u8], limit: usize, argument: String,
                names: Vec<[u8; NAME]>) -> Result<Container, Error> {
         let mut space = Space::new(limit).ok_or(Error::LimitReached)?;
         // Three areas far apart, each at a random place. Whatever lies between
@@ -80,7 +83,7 @@ impl Container {
         }
         let context = Box::new(Context::new(start, stack + STACK_PAGES * PAGE as u64));
         Ok(Container {
-            id, parent, name, argument, names, state: State::Ready, until: None, turns: 0, answered: None,
+            id, parent, family, name, argument, names, state: State::Ready, until: None, cycles: 0, answered: None,
             body: Some(Body { context, space, next_page: place(1) }),
         })
     }

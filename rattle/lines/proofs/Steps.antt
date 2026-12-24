@@ -1,0 +1,192 @@
+-- What containers ask for, each by the rule for its kind of step.
+from RattleGenerated.Prelude use ThisTarget
+mod Steps ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌<◌
+use Rattle.lines.crate.needs as needs
+from Rattle.lines.crate.proofs.Lemmas use
+    all_asks, everywhere, holds_beyond, holds_past, row_beyond, seat_there, the_best, wait_beyond
+from Rattle.lines.crate.proofs.Rules use
+    leave_entry, leave_place, sound_ask, sound_cut, sound_free, sound_lent, sound_make, sound_put, sound_stops
+from Rattle.lines.specs use Names, NobodyHolds, NobodyLeadsTo, holds, leads, row_of, target, wait_of
+from Rattle.lines.types use Entry, Seat, Thing, Wait
+from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌, ◌⊎◌
+from native.List use get_elem?, set
+from std.Logic use inl, inr
+from std.Path use refl
+
+pub impl-Lines-enter-returns-clause-sound {𝓁} : needs.impl-Lines-enter-returns-clause-sound-goal {𝓁}
+impl-Lines-enter-returns-clause-sound known = let done = known.set_open.ensures in
+    λ sound. rw (done.slots, done.entries) (sound_stops sound λ w. grind (done.waits w))
+pub impl-Lines-stop_waiting-returns-clause-sound {𝓁} : needs.impl-Lines-stop_waiting-returns-clause-sound-goal {𝓁}
+impl-Lines-stop_waiting-returns-clause-sound known = let done = known.set_wait.ensures in
+    λ sound. rw (done.slots, done.entries) (sound_stops sound λ w. grind (done.seats w))
+pub impl-Lines-stop_waiting-returns-clause-free {𝓁} : needs.impl-Lines-stop_waiting-returns-clause-free-goal {𝓁}
+impl-Lines-stop_waiting-returns-clause-free known = grind (wait_beyond)
+
+pub impl-Lines-ask-returns-clause-asks {𝓁} : needs.impl-Lines-ask-returns-clause-asks-goal {𝓁}
+impl-Lines-ask-returns-clause-asks known = grind (holds_beyond)
+pub impl-Lines-ask-returns-clause-sound {𝓁} : needs.impl-Lines-ask-returns-clause-sound-goal {𝓁}
+impl-Lines-ask-returns-clause-sound known = λ sound.
+    let args = known.args in
+    let done = known.set_wait.ensures in
+    let to = known.match-thing.value-field-0 in
+    let entry = known.match-thing.value-field-1 in
+    let below : args.who < 64 = grind (holds_beyond) in
+    let through : holds args.self.old.slots.old args.who args.slot ≡ leads entry to = grind in
+    let way = known.makes_circle.ensures.value known.if-makes_circle.is in
+    rw (done.slots, done.entries) (sound_ask args.who args.slot to entry args.lend args.order way.0 sound
+      (λ w differs. grind (done.seats w)) (done.there below) through way.1)
+
+pub impl-Lines-next-returns-clause-oldest {𝓁} : needs.impl-Lines-next-returns-clause-oldest-goal {𝓁}
+impl-Lines-next-returns-clause-oldest known asker is = elim known.match-best-2.branch [
+  | inl way ↦
+      let best = way.in-Some-best.field-0 in
+      let same : asker ≡ best.0 = grind in
+      rw same (the_best known.args.self.now.seats.old known.args.who known.loop-place.place best
+        (grind) (known.loop-place-test.is) (rw way.in-Some-best.is at known.loop-place.invariant.1))
+  | inr way ↦ absurd (grind)
+]
+pub impl-Lines-next-returns-clause-none {𝓁} : needs.impl-Lines-next-returns-clause-none-goal {𝓁}
+impl-Lines-next-returns-clause-none known is w order asks =
+    let below = all_asks known.args.self.now.seats.old known.args.who known.loop-place.place w order (grind) known.loop-place-test.is asks in
+    elim known.match-best-2.branch [
+      | inl way ↦ absurd (grind)
+      | inr way ↦ (rw way.in-None-best.is at known.loop-place.invariant.1) w order below asks
+    ]
+
+pub impl-Lines-make-returns-clause-made {𝓁} : needs.impl-Lines-make-returns-clause-made-goal {𝓁}
+impl-Lines-make-returns-clause-made known slot is = (known.in-Some-found.field-0, grind, grind (holds_beyond), grind)
+pub impl-Lines-make-returns-clause-sound {𝓁} : needs.impl-Lines-make-returns-clause-sound-goal {𝓁}
+impl-Lines-make-returns-clause-sound known = λ sound.
+    let args = known.args in
+    let e = known.in-Some-found.field-0 in
+    let put = known.put-slot.ensures in
+    let one = put.one known.in-Some-put.field-0 known.in-Some-put.is in
+    let done = known.set_entry.ensures in
+    let below : args.who < 64 = grind (holds_beyond) in
+    rw (done.slots, done.seats, put.seats) (sound_make args.who e args.number sound known.if-number-eq0.is
+      (elim known.match-find.branch [ inl way ↦ inl (grind) | inr way ↦ inr (known.find.ensures.none way.in-None.is) ])
+      (elim known.match-find.branch [ inl way ↦ inl (grind) | inr way ↦ inr (grind) ])
+      one.0 (rw put.entries at done.entries) (done.there below (grind)))
+
+pub impl-Lines-take-returns-else-get_mut-clause-refused {𝓁} : needs.impl-Lines-take-returns-else-get_mut-clause-refused-goal {𝓁}
+impl-Lines-take-returns-else-get_mut-clause-refused known = absurd (grind (wait_beyond))
+pub impl-Lines-take-returns-clause-serial {𝓁} : needs.impl-Lines-take-returns-clause-serial-goal {𝓁}
+impl-Lines-take-returns-clause-serial known it is =
+    let seats = known.args.self.old.seats.old in
+    let new = known.in-Some-get_mut.field-0.new in
+    let found : get_elem? seats known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let now : known.args.self.new.seats.old ≡ set seats known.args.asker new = grind in
+    let there = seat_there seats known.args.asker new found in
+    rw now ((grind (there.0), grind (there.1)), there.2)
+pub impl-Lines-take-returns-clause-sound {𝓁} : needs.impl-Lines-take-returns-clause-sound-goal {𝓁}
+impl-Lines-take-returns-clause-sound known = λ sound.
+    let args = known.args in
+    let seats = args.self.old.seats.old in
+    let new = known.in-Some-get_mut.field-0.new in
+    let found : get_elem? seats args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let now : args.self.new.seats.old ≡ set seats args.asker new = grind in
+    let there = seat_there seats args.asker new found in
+    let asked : wait_of (set seats args.asker new) args.asker ≡ Wait.Asked args.who = grind (there.0) in
+    let slots : args.self.new.slots.old ≡ known.borrow-pass.new.slots.old = grind in
+    let entries : args.self.new.entries.old ≡ args.self.old.entries.old = grind in
+    rw (now, slots, entries) (sound_lent args.asker args.who args.asker known.in-Asking.lend known.in_ok-lent.field-0 sound
+      (known.pass-lent.ensures.lent known.in_ok-lent.field-0 known.in_ok-lent.is) (λ w differs. (there.2 w differs).0)
+      (λ to e asking. grind (asked, asking.2)) (inl (grind (asked))))
+
+pub impl-Lines-answer-returns-clause-sound {𝓁} : needs.impl-Lines-answer-returns-clause-sound-goal {𝓁}
+impl-Lines-answer-returns-clause-sound known = λ sound.
+    let args = known.args in
+    let done = known.set_wait.ensures in
+    let pass = known.pass-lent.ensures in
+    let below : args.asker < 64 = grind (wait_beyond) in
+    let quiet = done.there below in
+    rw (done.slots, done.entries, pass.entries) (sound_lent args.who args.asker args.asker args.lend known.in_ok-lent.field-0 sound
+      (pass.lent known.in_ok-lent.field-0 known.in_ok-lent.is) (λ w differs. grind (done.seats w, pass.seats))
+      (λ to e asking. grind (quiet, asking.2)) (inr (rw quiet refl)))
+
+pub impl-Lines-cut-returns-clause-only {𝓁} : needs.impl-Lines-cut-returns-clause-only-goal {𝓁}
+impl-Lines-cut-returns-clause-only known _ _ =
+    let so_far = known.loop-place.invariant in
+    let e = known.in-Some.field-0 in
+    rw known.set_entry.ensures.slots (e, (known.find-entry.ensures.value e known.in-Some.is).1, so_far.2,
+      everywhere known.loop-place.self.slots.old known.args.who e known.loop-place.place (grind) known.loop-place-test.is so_far.3)
+pub impl-Lines-cut-returns-clause-gone {𝓁} : needs.impl-Lines-cut-returns-clause-gone-goal {𝓁}
+impl-Lines-cut-returns-clause-gone known _ _ sound f names =
+    let who = known.args.who in
+    let e = known.in-Some.field-0 in
+    let was = known.find-entry.ensures.value e known.in-Some.is in
+    let done = known.set_entry.ensures in
+    let below : who < 64 = grind (row_beyond) in
+    let free = done.there below was.0 in
+    elim (done.entries who f) [
+      | inl same ↦
+          let old : Names (row_of known.args.self.old.entries.old who f) known.args.number
+                = rw known.loop-place.invariant.1 at (rw same at names) in
+          let it = sound.unique who f e known.args.number old was.1 in
+          absurd (grind (it, free, names))
+      | inr new ↦ absurd (grind (new.2, names))
+    ]
+pub impl-Lines-cut-returns-clause-numbers {𝓁} : needs.impl-Lines-cut-returns-clause-numbers-goal {𝓁}
+impl-Lines-cut-returns-clause-numbers known w s to f n _ has was =
+    let so_far = known.loop-place.invariant in
+    let done = known.set_entry.ensures in
+    let nobody = everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place
+          (grind) known.loop-place-test.is so_far.3 in
+    elim (done.entries to f) [
+      | inl same ↦ rw (same, so_far.1) was
+      | inr new ↦ absurd (nobody w s (rw (done.slots, new.0, new.1) at has))
+    ]
+pub impl-Lines-cut-returns-clause-sound {𝓁} : needs.impl-Lines-cut-returns-clause-sound-goal {𝓁}
+impl-Lines-cut-returns-clause-sound known = λ sound.
+    let so_far = known.loop-place.invariant in
+    let who = known.args.who in
+    let e = known.in-Some.field-0 in
+    let done = known.set_entry.ensures in
+    let nobody = everywhere known.loop-place.self.slots.old who e known.loop-place.place (grind) known.loop-place-test.is so_far.3 in
+    rw (done.slots, done.seats) (sound_free who e
+      (sound_cut sound (λ w s. grind (so_far.2 w s)) (λ w. grind (so_far.4.0 w))
+        (λ w s to f asks had. elim (so_far.2 w s) [
+          | inl same ↦ same
+          | inr cut ↦ absurd (grind (so_far.4.1 w asks.0 asks.1, asks.2, had, cut.0, wait_beyond known.loop-place.self.seats.old w))
+        ]))
+      nobody (rw so_far.1 at done.entries))
+
+pub impl-Lines-leave-loop-place-preserved {𝓁} : needs.impl-Lines-leave-loop-place-preserved-goal {𝓁}
+impl-Lines-leave-loop-place-preserved known =
+    let so_far = known.loop-place.invariant in
+    let who = known.args.who in
+    let place = known.loop-place.place in
+    let cut = known.cut_at.ensures in
+    let next = known.after-match-wait.self in
+    let slots : next.slots.old ≡ known.borrow-cut_at.new.slots.old = grind in
+    let entries : next.entries.old ≡ known.loop-place.self.entries.old = grind in
+    let closes : (w : ℕ) → (wait_of next.seats.old w ≡ wait_of known.loop-place.self.seats.old w)
+          ⊎ ((w ≡ place) × (wait_of next.seats.old w ≡ Wait.Closed)) = grind in
+    let quiet : target (wait_of next.seats.old place) ≢ Some who = grind in
+    let it = leave_place who place known.place.result so_far.1 so_far.2 so_far.3 (rw (← slots) at cut.slots) closes quiet known.place.is in
+    (grind, it.0, it.1, rw entries it.2)
+pub impl-Lines-leave-loop-entry-preserved {𝓁} : needs.impl-Lines-leave-loop-entry-preserved-goal {𝓁}
+impl-Lines-leave-loop-entry-preserved known =
+    let so_far = known.loop-entry.invariant in
+    let who = known.args.who in
+    let done = known.set_entry.ensures in
+    let nobody : NobodyLeadsTo known.loop-entry.self.slots.old who = λ e w s held. grind (so_far.2.0 w s e, held, holds_beyond known.loop-entry.self.slots.old w s) in
+    let there : row_of known.borrow-set_entry.new.entries.old who known.loop-entry.entry ≡ Entry.Free
+          = grind (done.there, done.entries who known.loop-entry.entry, row_beyond known.loop-entry.self.entries.old who known.loop-entry.entry) in
+    let it = leave_entry who known.loop-entry.entry known.entry.result nobody so_far.3 so_far.4 done.entries there known.entry.is in
+    rw (done.slots, done.seats) (grind, so_far.1, so_far.2, it.0, it.1)
+
+pub impl-Lines-leave-returns-clause-empty {𝓁} : needs.impl-Lines-leave-returns-clause-empty-goal {𝓁}
+impl-Lines-leave-returns-clause-empty known s = grind (holds_past, known.loop-entry.invariant.1 s)
+pub impl-Lines-leave-returns-clause-gone {𝓁} : needs.impl-Lines-leave-returns-clause-gone-goal {𝓁}
+impl-Lines-leave-returns-clause-gone known e w s held = grind (known.loop-entry.invariant.2.0 w s e, held, holds_beyond)
+pub impl-Lines-leave-returns-clause-nobody_waits {𝓁} : needs.impl-Lines-leave-returns-clause-nobody_waits-goal {𝓁}
+impl-Lines-leave-returns-clause-nobody_waits known w
+    = grind (known.loop-entry.invariant.2.1 w, known.set_open.ensures.waits w, wait_beyond known.loop-entry.self.seats.old w)
+pub impl-Lines-leave-returns-clause-sound {𝓁} : needs.impl-Lines-leave-returns-clause-sound-goal {𝓁}
+impl-Lines-leave-returns-clause-sound known = λ sound. let done = known.set_open.ensures in
+    rw (done.slots, done.entries) (sound_stops (known.loop-entry.invariant.4.2 sound) λ w. grind (done.waits w))
+
+pub impl-Lines-put-returns-clause-sound {𝓁} : needs.impl-Lines-put-returns-clause-sound-goal {𝓁}
+impl-Lines-put-returns-clause-sound known = grind (sound_put)

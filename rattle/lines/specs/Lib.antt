@@ -1,0 +1,191 @@
+-- What the claims in `lines/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
+from Rattle.lines.types use Entry, Seat, Thing, Wait
+from RattleGenerated.Prelude use List, None, Option, Some, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?
+
+abbrev pub Slots : Type 0
+Slots = List (List Thing)
+abbrev pub Tables : Type 0
+Tables = List (List Entry)
+abbrev pub Seats : Type 0
+Seats = List Seat
+
+-- What the container at `who` holds in a slot. A slot that doesn't exist is empty.
+abbrev pub in_row : Option (List Thing) → ℕ → Option Thing
+in_row None _ = None
+in_row (Some row) slot = get_elem? row slot
+abbrev pub or_empty : Option Thing → Thing
+or_empty None = Thing.Empty
+or_empty (Some thing) = thing
+unfoldable pub holds : Slots → ℕ → ℕ → Thing
+holds slots who slot = or_empty (in_row (get_elem? slots who) slot)
+
+-- The same for the table of the lines that lead to `who`.
+abbrev pub in_table : Option (List Entry) → ℕ → Option Entry
+in_table None _ = None
+in_table (Some row) entry = get_elem? row entry
+abbrev pub or_free : Option Entry → Entry
+or_free None = Entry.Free
+or_free (Some entry) = entry
+unfoldable pub row_of : Tables → ℕ → ℕ → Entry
+row_of entries who entry = or_free (in_table (get_elem? entries who) entry)
+
+-- What `who` waits for, and how many of its questions were taken.
+abbrev pub wait_in : Option Seat → Wait
+wait_in None = Wait.Nothing
+wait_in (Some seat) = seat.wait
+unfoldable pub wait_of : Seats → ℕ → Wait
+wait_of seats who = wait_in (get_elem? seats who)
+abbrev pub asked_in : Option Seat → ℕ
+asked_in None = 0
+asked_in (Some seat) = seat.asked
+unfoldable pub asked_of : Seats → ℕ → ℕ
+asked_of seats who = asked_in (get_elem? seats who)
+
+-- ---- What a step changed
+
+-- At most this one slot, which has this thing now.
+abbrev pub SetsSlot : Slots → Slots → ℕ → ℕ → Thing → Type 0
+SetsSlot old new who slot thing = (w s : ℕ) →
+    (holds new w s ≡ holds old w s) ⊎ ((w ≡ who) × (s ≡ slot) × (holds new w s ≡ thing))
+abbrev pub SetsRow : Tables → Tables → ℕ → ℕ → Entry → Type 0
+SetsRow old new who entry value = (w e : ℕ) →
+    (row_of new w e ≡ row_of old w e) ⊎ ((w ≡ who) × (e ≡ entry) × (row_of new w e ≡ value))
+-- At most what this one waits for, and nobody's count.
+abbrev pub SetsWait : Seats → Seats → ℕ → Wait → Type 0
+SetsWait old new who wait = (w : ℕ) → (asked_of new w ≡ asked_of old w)
+    × ((wait_of new w ≡ wait_of old w) ⊎ ((w ≡ who) × (wait_of new w ≡ wait)))
+abbrev pub OthersWaitOn : Seats → Seats → ℕ → Type 0
+OthersWaitOn old new who = (w : ℕ) → w ≢ who → (wait_of new w ≡ wait_of old w) × (asked_of new w ≡ asked_of old w)
+
+-- Nobody has gained a thing.
+abbrev pub GivesNothing : Slots → Slots → Type 0
+GivesNothing old new = (w s : ℕ) →
+    (holds new w s ≡ holds old w s) ⊎ (holds new w s ≡ Thing.Empty) ⊎ (holds new w s ≡ Thing.Cut)
+-- Only `who` has gained one, and it is this one. Everybody else has what they had.
+abbrev pub GivesOnly : Slots → Slots → ℕ → Thing → Type 0
+GivesOnly old new who thing = (w s : ℕ) →
+    (holds new w s ≡ holds old w s) ⊎ ((w ≡ who) × (holds old w s ≡ Thing.Empty) × (holds new w s ≡ thing))
+
+-- ---- What is always so
+
+abbrev pub Names : Entry → ℕ → Type 0
+Names entry number = (entry ≡ Entry.Held number) ⊎ (entry ≡ Entry.Dropped number)
+
+-- Whom one waits for.
+abbrev pub target : Wait → Option ℕ
+target (Wait.Asking to _ _ _) = Some to
+target (Wait.Asked by) = Some by
+target Wait.Nothing = None
+target Wait.Closed = None
+
+-- From `at`, following who waits for whom comes to somebody who waits for nobody, within `n` steps.
+abbrev pub After : (ℕ → Type 0) → Option ℕ → Type 0
+After _ None = ⊤
+After Goes (Some next) = Goes next
+abbrev pub Ends : Seats → ℕ → ℕ → Type 0
+Ends _ zero _ = ⊥
+Ends seats (suc n) at = After (Ends seats n) (target (wait_of seats at))
+
+pub record Sound (slots : Slots) (entries : Tables) (seats : Seats) : Type 0 where
+  -- Every line that anyone holds has its row, and so its number. None leads to a row that is free or was given again.
+  pub live : (w s to e : ℕ) → holds slots w s ≡ Thing.Line to e → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)
+  -- Whoever asks through a line still holds it.
+  pub asks : (w to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait_of seats w ≡ Wait.Asking to (Some e) lend order
+      → (s : ℕ) × (holds slots w s ≡ Thing.Line to e)
+  -- A number names one row.
+  pub unique : (to e f n : ℕ) → Names (row_of entries to e) n → Names (row_of entries to f) n → e ≡ f
+  -- And 0 none, since it stands for the parent.
+  pub nonzero : (to e : ℕ) → Names (row_of entries to e) 0 → ⊥
+  -- Nobody waits for themselves, through however many others.
+  pub no_circle : (at : ℕ) → (n : ℕ) × Ends seats n at
+
+-- A line that was held before and is held now has the number that it had.
+abbrev pub KeepsNumbers : Slots → Slots → Tables → Tables → Type 0
+KeepsNumbers old new before after = (w s to e n : ℕ) → holds old w s ≡ Thing.Line to e → holds new w s ≡ Thing.Line to e
+    → row_of before to e ≡ Entry.Held n → row_of after to e ≡ Entry.Held n
+
+-- ---- Asking, taking and answering
+
+abbrev pub IsLine : Thing → Type 0
+IsLine thing = (to e : ℕ) × (thing ≡ Thing.Line to e)
+
+-- What was lent has come from this slot of `giver` to a slot of `to` that was empty, as `lent` says. It is a line,
+-- `giver` had it, and nothing else has moved.
+abbrev pub Lent : Slots → Slots → ℕ → Option ℕ → ℕ → Option ℕ → Type 0
+Lent old new _ None _ lent = (new ≡ old) × (lent ≡ None)
+Lent old new giver (Some slot) to lent = IsLine (holds old giver slot) × GivesOnly old new to (holds old giver slot)
+    × ((s : ℕ) × (lent ≡ Some s) × (holds new to s ≡ holds old giver slot))
+
+-- The number that a question comes with is that of the line in the asker's hands, and 0 from a parent.
+abbrev pub IsNumberOf : Tables → ℕ → Option ℕ → ℕ → Type 0
+IsNumberOf _ _ None number = number ≡ 0
+IsNumberOf entries who (Some e) number = row_of entries who e ≡ Entry.Held number
+
+-- `who` now asks `to`, through what it holds in this slot. What it lends is a line.
+abbrev pub leads : Option ℕ → ℕ → Thing
+leads None to = Thing.Child to
+leads (Some e) to = Thing.Line to e
+abbrev pub LendsALine : Slots → ℕ → Option ℕ → Type 0
+LendsALine _ _ None = ⊤
+LendsALine slots who (Some slot) = IsLine (holds slots who slot)
+abbrev pub NowAsks : Slots → Seats → ℕ → ℕ → Option ℕ → ℕ → ℕ → Type 0
+NowAsks slots after who slot lend order to = (entry : Option ℕ) × (wait_of after who ≡ Wait.Asking to entry lend order)
+    × (holds slots who slot ≡ leads entry to) × LendsALine slots who lend
+
+abbrev pub Asks : Seats → ℕ → ℕ → ℕ → Type 0
+Asks seats asker who order = (entry lend : Option ℕ) × (wait_of seats asker ≡ Wait.Asking who entry lend order)
+
+-- It waits for no answer through a line, so its slots may change.
+abbrev pub IsFree : Seats → ℕ → Type 0
+IsFree seats who = (to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait_of seats who ≢ Wait.Asking to (Some e) lend order
+
+-- As `Ends`, and `who` isn't on the way.
+abbrev pub Avoids : Seats → ℕ → ℕ → ℕ → Type 0
+Avoids _ _ zero _ = ⊥
+Avoids seats who (suc n) at = (at ≢ who) × After (Avoids seats who n) (target (wait_of seats at))
+
+-- This one line was cut wherever it was held, and nothing else has changed hands.
+abbrev pub CutsOnly : Slots → Slots → ℕ → ℕ → Type 0
+CutsOnly old new who entry = (w s : ℕ) →
+    (holds new w s ≡ holds old w s) ⊎ ((holds old w s ≡ Thing.Line who entry) × (holds new w s ≡ Thing.Cut))
+
+abbrev pub line : ℕ → ℕ → Thing
+line to entry = Thing.Line to entry
+abbrev pub NobodyHolds : Slots → ℕ → ℕ → Type 0
+NobodyHolds slots to entry = (w s : ℕ) → holds slots w s ≢ Thing.Line to entry
+abbrev pub NobodyLeadsTo : Slots → ℕ → Type 0
+NobodyLeadsTo slots to = (e : ℕ) → NobodyHolds slots to e
+
+-- The question that `who` took was the one that `asker` had for it, and it was told the right number.
+abbrev pub WasTaken : Slots → Slots → Tables → Seats → ℕ → ℕ → ℕ → Option ℕ → Type 0
+WasTaken old new entries before who asker number lent = (entry lend : Option ℕ) × (order : ℕ)
+    × (wait_of before asker ≡ Wait.Asking who entry lend order) × IsNumberOf entries who entry number
+    × Lent old new asker lend who lent
+-- `asker` waits for `who` to answer question `serial`.
+abbrev pub WaitsFor : Seats → ℕ → ℕ → ℕ → Type 0
+WaitsFor seats asker who serial = (wait_of seats asker ≡ Wait.Asked who) × (asked_of seats asker ≡ serial)
+
+-- ---- Rows of slots by themselves
+
+-- Which of the lines to somebody are meant: one, or all of them.
+abbrev pub Means : Option ℕ → ℕ → Type 0
+Means None _ = ⊤
+Means (Some one) e = one ≡ e
+abbrev pub RowLacks : List Thing → ℕ → ℕ → Type 0
+RowLacks row to e = (s : ℕ) → get_elem? row s ≢ Some (Thing.Line to e)
+abbrev pub IsRid : List Thing → ℕ → Option ℕ → ℕ → Type 0
+IsRid row to which s = (e : ℕ) → Means which e → get_elem? row s ≢ Some (Thing.Line to e)
+abbrev pub RowCuts : List Thing → List Thing → ℕ → Option ℕ → Type 0
+RowCuts old new to which = (s : ℕ) → (get_elem? new s ≡ get_elem? old s)
+    ⊎ ((e : ℕ) × (get_elem? old s ≡ Some (Thing.Line to e)) × Means which e × (get_elem? new s ≡ Some Thing.Cut))
+abbrev pub CutsAt : Slots → Slots → ℕ → ℕ → Option ℕ → Type 0
+CutsAt old new place to which =
+    ((w s : ℕ) → (holds new w s ≡ holds old w s)
+      ⊎ ((w ≡ place) × (e : ℕ) × (holds old w s ≡ Thing.Line to e) × Means which e × (holds new w s ≡ Thing.Cut)))
+    × ((s e : ℕ) → Means which e → holds new place s ≢ Thing.Line to e)
+
+-- What the kernel hands out itself has to be real: if it is a line, one that is there.
+abbrev pub IsReal : Tables → Thing → Type 0
+IsReal entries thing = (to e : ℕ) → thing ≡ Thing.Line to e → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)

@@ -10,7 +10,14 @@ rt::app!(main);
 fn main(app: App) {
     let Some(launcher) = app.launcher else { return cousin(app) };
     let Some(screen) = app.screen else { return };
-    let checks: [(&str, fn(&Launcher) -> Option<()>); 12] = [
+    if app.argument == "crowd" {
+        // As many as there is room for, and all of them busy.
+        let crowd: Vec<_> = (0..64).map_while(|_| launcher.start("cousin spin", &[]).ok()).collect();
+        loop {
+            sleep(crowd.len() as u64 * 1000 + 1000);
+        }
+    }
+    let checks: [(&str, fn(&Launcher) -> Option<()>); 14] = [
         ("an answer that is too big reaches nobody, and nobody waits for it", too_big),
         ("another holder of a line can't take or fake an answer", thief),
         ("lines keep their names", names),
@@ -23,6 +30,8 @@ fn main(app: App) {
         ("a service has its own limit on lines", many),
         ("a long message arrives whole", long),
         ("an app gets no line that it didn't list", unlisted),
+        ("two lines can't look the same", twins),
+        ("an app that waits for another to end can't be asked by it", nag),
     ];
     let mut wrong = 0;
     for (what, check) in &checks {
@@ -81,6 +90,11 @@ fn cousin(mut app: App) {
         ("echo", None, None) => match next(&mut buffer) {
             Some((0, from, length)) => from.answer(&buffer[..length]).is_ok(),
             _ => false,
+        },
+        ("one", Some(_left), None) => app.lines.is_empty(),
+        ("nag", Some(left), None) => left.ask(b"?") == Err(Error::Circle),
+        ("spin", None, None) => loop {
+            core::hint::spin_loop()
         },
         ("nothing", None, None) => app.lines.is_empty(),
         _ => false,
@@ -191,4 +205,17 @@ fn long(l: &Launcher) -> Option<()> {
 fn unlisted(l: &Launcher) -> Option<()> {
     let line = Line::new(1).ok()?;
     ended_well(l.start("cousin nothing", &[line.named("up"), line.named("")]).ok()?)
+}
+fn twins(l: &Launcher) -> Option<()> {
+    let line = Line::new(1).ok()?;
+    ended_well(l.start("cousin one", &[line.named("left"), line.named("left\0a"), line.named("left\0b")]).ok()?)
+}
+fn nag(l: &Launcher) -> Option<()> {
+    let line = Line::new(1).ok()?;
+    let cousin = l.start("cousin nag", &[line.named("left")]).ok()?;
+    match cousin.wait() {
+        // It asked before we waited, so waiting is what is refused.
+        Err(Error::Circle) => cousin.stop().ok(),
+        ending => check(ending == Ok(Ending::Exited(0))),
+    }
 }

@@ -1,0 +1,44 @@
+-- What the loops of `lines/src/lib.rs` have done so far. Nothing outside the proofs relies on these.
+from Rattle.lines.specs use
+    Asks, Avoids, CutsOnly, GivesNothing, IsFree, IsRid, KeepsNumbers, Names, RowCuts, Seats, Slots, Sound, Tables,
+    asked_of, holds, row_of, target, wait_of
+from Rattle.lines.types use Entry, Thing, Wait
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use ◌+◌
+from native.List use get_elem?
+
+abbrev pub NobodyBefore : Slots → ℕ → ℕ → ℕ → Type 0
+NobodyBefore slots to e who = (w s : ℕ) → w < who → holds slots w s ≢ Thing.Line to e
+abbrev pub NoneBefore : Tables → ℕ → ℕ → ℕ → Type 0
+NoneBefore entries who number entry = (e : ℕ) → e < entry → Names (row_of entries who e) number → ⊥
+abbrev pub LacksBefore : List Thing → ℕ → ℕ → ℕ → Type 0
+LacksBefore row to e slot = (s : ℕ) → s < slot → get_elem? row s ≢ Some (Thing.Line to e)
+abbrev pub RidBefore : List Thing → ℕ → Option ℕ → ℕ → Type 0
+RidBefore row to which slot = (s : ℕ) → s < slot → IsRid row to which s
+
+-- The way from `to` has led to `at` in so many steps, without meeting `who`.
+abbrev pub LedTo : Seats → ℕ → ℕ → ℕ → ℕ → Type 0
+LedTo seats who to steps at = (n : ℕ) → Avoids seats who n at → Avoids seats who (steps + n) to
+
+abbrev pub Best : Seats → ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+Best seats who place None = (w order : ℕ) → w < place → Asks seats w who order → ⊥
+Best seats who place (Some best) = Asks seats best.0 who best.1
+    × ((w later : ℕ) → w < place → Asks seats w who later → best.1 ≤ later)
+
+-- Questions that wait in one line have come back, as far as `place`, and no other wait has changed.
+abbrev pub CameBack : Seats → Seats → ℕ → ℕ → ℕ → Type 0
+CameBack before after who entry place =
+    ((w : ℕ) → (wait_of after w ≡ wait_of before w) ⊎ (wait_of after w ≡ Wait.Closed))
+    × ((w : ℕ) (lend : Option ℕ) (order : ℕ) → w < place → wait_of after w ≢ Wait.Asking who (Some entry) lend order)
+
+-- What leaving keeps true throughout.
+abbrev pub Leaving : Slots → Slots → Tables → Tables → Seats → Seats → Type 0
+Leaving old new before after waited waits = GivesNothing old new × KeepsNumbers old new before after
+    × (Sound old before waited → Sound new after waits)
+abbrev pub EmptyBefore : Slots → ℕ → ℕ → Type 0
+EmptyBefore slots who slot = (s : ℕ) → s < slot → holds slots who s ≡ Thing.Empty
+abbrev pub GoneBefore : Slots → Seats → ℕ → ℕ → Type 0
+GoneBefore slots seats who place = ((w s e : ℕ) → w < place → holds slots w s ≢ Thing.Line who e)
+    × ((w : ℕ) → w < place → target (wait_of seats w) ≢ Some who)
+abbrev pub FreeBefore : Tables → ℕ → ℕ → Type 0
+FreeBefore entries who entry = (e : ℕ) → e < entry → row_of entries who e ≡ Entry.Free

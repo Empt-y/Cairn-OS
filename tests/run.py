@@ -100,7 +100,7 @@ def attacks():
 @part
 def family():
     vm = VM(); vm.run("family", "y"); before = numbers(vm); out = vm.run("family", limit=60)
-    check("apps can't cheat each other", "12 of 12 cheats were caught" in out, out)
+    check("apps can't cheat each other", "14 of 14 cheats were caught" in out, out)
     after = numbers(vm); check("and leave nothing behind", before == after, (before, after)); vm.close()
 
 @part
@@ -110,7 +110,35 @@ def turns():
     check("a question to a service is quick beside a busy app", m and int(m[1]) < 500_000, out)
     out = vm.run("breakout turns", limit=30); m = re.search(r"I got (\d+)%", out)
     check("an app that stops just before each tick gets no more than its share", m and int(m[1]) < 60, out)
-    vm.close()
+    vm.run("stop busy"); vm.run("start breakout hide"); time.sleep(3)
+    m = re.search(r"breakout .*?(\d+\.\d) s", vm.run("status")); check("an app can't hide the time it uses", m and float(m[1]) > 1, m and m[1])
+    vm.run("stop breakout"); vm.close()
+
+@part
+def crowds():
+    vm = VM(); vm.run("breakout read", "y")
+    def share():
+        "How much time is left for an app that works. A busy PC can only make it less, so the best of three counts."
+        most = 0
+        for _ in range(3):
+            m = re.search(r"I got (\d+)%", vm.run("breakout share", limit=30)); most = max(most, int(m[1]) if m else 0)
+            if most > 38: break
+        return most
+    vm.run("start breakout flood"); most = share(); check("an app that fills the screen gets no more than its share", most > 38, most)
+    vm.run("stop breakout"); vm.run("start family crowd", "y"); time.sleep(1)
+    out = vm.run("status"); check("one app can't take every place", out.count("cousin") == 15, out)
+    check("others still start beside it", "Hello!" in vm.run("hello"))
+    most = share(); check("nor does a crowd get more time than one app", most > 38, most); vm.run("stop family"); vm.close()
+
+@part
+def interrupt():
+    vm = VM()
+    for _ in range(5): vm.run("start busy")
+    ignored = []
+    for delay in range(0, 120, 8):
+        vm.send("busy\r"); time.sleep(delay / 1000); vm.send("\x03")
+        if "<TIMEOUT>" in vm.until(limit=4): ignored.append(delay); vm.send("\x03"); vm.until(limit=8)
+    out = vm.run("status"); check("Ctrl+C works even while the prompt is still busy", not ignored and len(re.findall(r"busy ", out)) == 5, (ignored, out)); vm.close()
 
 @part
 def memory():

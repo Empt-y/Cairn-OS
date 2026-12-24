@@ -350,8 +350,11 @@ pub fn serve(mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
 
 impl core::fmt::Write for Screen {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        for part in s.as_bytes().chunks(4096) {
-            ask_kernel(call::WRITE, [self.0, part.as_ptr() as u64, part.len() as u64]).map_err(|_| core::fmt::Error)?;
+        // The kernel shows a piece at a time and says how long it was, so that others get turns.
+        let mut rest = s.as_bytes();
+        while !rest.is_empty() {
+            let shown = ask_kernel(call::WRITE, [self.0, rest.as_ptr() as u64, rest.len().min(512) as u64]).map_err(|_| core::fmt::Error)?;
+            rest = rest.get(shown as usize..).filter(|r| r.len() < rest.len()).ok_or(core::fmt::Error)?;
         }
         Ok(())
     }

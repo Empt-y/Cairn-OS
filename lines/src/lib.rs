@@ -100,16 +100,18 @@ pub struct Taken {
     pub lent: Option<usize>,
 }
 
-/// All containers' slots and lines. Each slice has a row for each place.
+/// All containers' slots and lines, with a row for each place.
 pub struct Lines<'a> {
-    pub seats: &'a mut [Seat],
-    pub slots: &'a mut [[Thing; SLOTS]],
-    pub entries: &'a mut [[Entry; LINES]],
+    pub seats: &'a mut [Seat; PLACES],
+    pub slots: &'a mut [[Thing; SLOTS]; PLACES],
+    pub entries: &'a mut [[Entry; LINES]; PLACES],
 }
 
 impl Lines<'_> {
     /// What a container holds in a slot.
-    pub fn thing(&self, who: usize, slot: usize) -> Thing {
+    pub fn thing(&self, who: usize, slot: usize) -> Thing
+        //@ ensures { result ≡ specs.holds self.now.slots.old who slot }
+    {
         match self.slots.get(who) {
             Some(row) => match row.get(slot) {
                 Some(thing) => *thing,
@@ -118,20 +120,32 @@ impl Lines<'_> {
             None => Thing::Empty,
         }
     }
-    fn set(&mut self, who: usize, slot: usize, thing: Thing) {
+    fn set(&mut self, who: usize, slot: usize, thing: Thing)
+        //@ ensures slots { specs.SetsSlot self.old.slots.old self.new.slots.old who slot thing }
+        //@ ensures there { who < 64 → slot < 64 → specs.holds self.new.slots.old who slot ≡ thing }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         if let Some(row) = self.slots.get_mut(who) {
             if let Some(place) = row.get_mut(slot) {
                 *place = thing;
             }
         }
     }
-    pub fn wait(&self, who: usize) -> Wait {
+    pub fn wait(&self, who: usize) -> Wait
+        //@ ensures { result ≡ specs.wait_of self.now.seats.old who }
+    {
         match self.seats.get(who) {
             Some(seat) => seat.wait,
             None => Wait::Nothing,
         }
     }
-    fn set_wait(&mut self, who: usize, wait: Wait) {
+    fn set_wait(&mut self, who: usize, wait: Wait)
+        //@ ensures seats { specs.SetsWait self.old.seats.old self.new.seats.old who wait }
+        //@ ensures there { who < 64 → specs.wait_of self.new.seats.old who ≡ wait }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         if let Some(seat) = self.seats.get_mut(who) {
             seat.wait = wait;
         }
@@ -142,7 +156,9 @@ impl Lines<'_> {
             None => false,
         }
     }
-    fn entry(&self, who: usize, entry: usize) -> Entry {
+    fn entry(&self, who: usize, entry: usize) -> Entry
+        //@ ensures { result ≡ specs.row_of self.now.entries.old who entry }
+    {
         match self.entries.get(who) {
             Some(row) => match row.get(entry) {
                 Some(entry) => *entry,
@@ -151,7 +167,12 @@ impl Lines<'_> {
             None => Entry::Free,
         }
     }
-    fn set_entry(&mut self, who: usize, entry: usize, value: Entry) {
+    fn set_entry(&mut self, who: usize, entry: usize, value: Entry)
+        //@ ensures entries { specs.SetsRow self.old.entries.old self.new.entries.old who entry value }
+        //@ ensures there { who < 64 → entry < 256 → specs.row_of self.new.entries.old who entry ≡ value }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+    {
         if let Some(row) = self.entries.get_mut(who) {
             if let Some(place) = row.get_mut(entry) {
                 *place = value;
@@ -160,15 +181,29 @@ impl Lines<'_> {
     }
 
     /// A container moves in. It holds nothing yet.
-    pub fn enter(&mut self, who: usize) {
+    pub fn enter(&mut self, who: usize)
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Nothing }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
+        self.set_open(who, true);
+    }
+    fn set_open(&mut self, who: usize, open: bool)
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Nothing }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         if let Some(seat) = self.seats.get_mut(who) {
-            seat.open = true;
+            seat.open = open;
             seat.wait = Wait::Nothing;
         }
     }
 
     /// The first empty slot.
-    pub fn free_slot(&self, who: usize) -> Option<usize> {
+    pub fn free_slot(&self, who: usize) -> Option<usize>
+        //@ ensures { (slot : ℕ) → result ≡ Some slot → (who < 64) × (slot < 64) × (specs.holds self.now.slots.old who slot ≡ types.Thing.Empty) }
+    {
         let row = self.slots.get(who)?;
         let mut slot = 0;
         while slot < SLOTS {
@@ -181,14 +216,22 @@ impl Lines<'_> {
     }
     /// Put a thing in a container's first empty slot. For what the kernel itself hands out:
     /// what containers pass to each other goes through `ask` and `answer`.
-    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize> {
+    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize>
+        //@ ensures sound { specs.IsReal self.old.entries.old thing → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures full { result ≡ None → self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures one { (slot : ℕ) → result ≡ Some slot → specs.GivesOnly self.old.slots.old self.new.slots.old who thing × (specs.holds self.new.slots.old who slot ≡ thing) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         let slot = self.free_slot(who)?;
         self.set(who, slot, thing);
         Some(slot)
     }
 
     /// Does anyone hold this line?
-    fn is_held(&self, to: usize, entry: usize) -> bool {
+    fn is_held(&self, to: usize, entry: usize) -> bool
+        //@ ensures { result ≡ false → specs.NobodyHolds self.now.slots.old to entry }
+    {
         let mut who = 0;
         while who < PLACES {
             if let Some(row) = self.slots.get(who) {
@@ -201,7 +244,14 @@ impl Lines<'_> {
         false
     }
     /// Empty a slot. If it held the last copy of a line, the other end will be told.
-    pub fn close(&mut self, who: usize, slot: usize) {
+    pub fn close(&mut self, who: usize, slot: usize)
+        //@ requires { specs.IsFree self.old.seats.old who }
+        //@ ensures slots { specs.SetsSlot self.old.slots.old self.new.slots.old who slot types.Thing.Empty }
+        //@ ensures there { specs.holds self.new.slots.old who slot ≡ types.Thing.Empty }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let thing = self.thing(who, slot);
         self.set(who, slot, Thing::Empty);
         if let Thing::Line { to, entry } = thing {
@@ -214,7 +264,10 @@ impl Lines<'_> {
     }
 
     /// The row of the line with this number that leads to `who`.
-    fn find(&self, who: usize, number: u64) -> Option<usize> {
+    fn find(&self, who: usize, number: u64) -> Option<usize>
+        //@ ensures { (e : ℕ) → result ≡ Some e → (e < 256) × specs.Names (specs.row_of self.now.entries.old who e) number }
+        //@ ensures none { result ≡ None → (e : ℕ) → specs.Names (specs.row_of self.now.entries.old who e) number → ⊥ }
+    {
         let mut entry = 0;
         while entry < LINES {
             match self.entry(who, entry) {
@@ -225,7 +278,9 @@ impl Lines<'_> {
         }
         None
     }
-    fn free_entry(&self, who: usize) -> Option<usize> {
+    fn free_entry(&self, who: usize) -> Option<usize>
+        //@ ensures { (e : ℕ) → result ≡ Some e → (e < 256) × (specs.row_of self.now.entries.old who e ≡ types.Entry.Free) }
+    {
         let mut entry = 0;
         while entry < LINES {
             if let Entry::Free = self.entry(who, entry) {
@@ -237,7 +292,13 @@ impl Lines<'_> {
     }
     /// A line to `who` itself, with a number of its choosing. Asking again for the same
     /// number gives the same line. Number 0 is its parent's.
-    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal> {
+    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal>
+        //@ ensures made { (slot : ℕ) → result ≡ Ok slot → (e : ℕ) × (specs.holds self.new.slots.old who slot ≡ specs.line who e) × (specs.row_of self.new.entries.old who e ≡ types.Entry.Held number) × specs.GivesOnly self.old.slots.old self.new.slots.old who (specs.line who e) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         if number == 0 {
             return Err(Refusal::NotAllowed);
         }
@@ -252,13 +313,17 @@ impl Lines<'_> {
     }
     /// Cut the line with this number, for everyone who holds it. Questions that wait in it
     /// come back; one that was taken already can still be answered.
-    pub fn cut(&mut self, who: usize, number: u64) -> Result<(), Refusal> {
+    pub fn cut(&mut self, who: usize, number: u64) -> Result<(), Refusal>
+        //@ ensures only { (it : ⊤) → result ≡ Ok it → (e : ℕ) × specs.Names (specs.row_of self.old.entries.old who e) number × specs.CutsOnly self.old.slots.old self.new.slots.old who e × specs.NobodyHolds self.new.slots.old who e }
+        //@ ensures gone { (it : ⊤) → result ≡ Ok it → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → (e : ℕ) → specs.Names (specs.row_of self.new.entries.old who e) number → ⊥ }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let Some(entry) = self.find(who, number) else { return Err(Refusal::NotAllowed) };
         let mut place = 0;
         while place < PLACES {
-            if let Some(row) = self.slots.get_mut(place) {
-                cut_in_row(row, who, Some(entry));
-            }
+            self.cut_at(place, who, Some(entry));
             if let Wait::Asking { to, entry: Some(e), .. } = self.wait(place) {
                 if to == who && e == entry {
                     self.set_wait(place, Wait::Closed);
@@ -269,8 +334,24 @@ impl Lines<'_> {
         self.set_entry(who, entry, Entry::Free);
         Ok(())
     }
+    /// Cut what the container at `place` has of the lines to `to`: one of them, or all.
+    fn cut_at(&mut self, place: usize, to: usize, line: Option<usize>)
+        //@ ensures slots { specs.CutsAt self.old.slots.old self.new.slots.old place to line }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+    {
+        if let Some(row) = self.slots.get_mut(place) {
+            cut_in_row(row, to, line);
+        }
+    }
     /// Tell `who` of a line that nobody holds any more. Its number is free again.
-    pub fn dropped(&mut self, who: usize) -> Option<u64> {
+    pub fn dropped(&mut self, who: usize) -> Option<u64>
+        //@ ensures told { (n : ℕ) → result ≡ Some n → (e : ℕ) × (specs.row_of self.old.entries.old who e ≡ types.Entry.Dropped n) × specs.SetsRow self.old.entries.old self.new.entries.old who e types.Entry.Free }
+        //@ ensures none { result ≡ None → self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let mut entry = 0;
         while entry < LINES {
             if let Entry::Dropped { number } = self.entry(who, entry) {
@@ -283,7 +364,9 @@ impl Lines<'_> {
     }
 
     /// Would `who` wait for itself if it waited for `to`?
-    fn makes_circle(&self, who: usize, to: usize) -> bool {
+    fn makes_circle(&self, who: usize, to: usize) -> bool
+        //@ ensures { result ≡ false → (n : ℕ) × specs.Avoids self.now.seats.old who n to }
+    {
         let (mut at, mut steps) = (to, 0);
         while steps < PLACES {
             if at == who {
@@ -298,7 +381,13 @@ impl Lines<'_> {
         true
     }
     /// Ask through the line in a slot, and lend the line in another. Returns who is asked.
-    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal> {
+    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal>
+        //@ ensures asks { (to : ℕ) → result ≡ Ok to → specs.NowAsks self.old.slots.old self.new.seats.old who slot lend order to × specs.OthersWaitOn self.old.seats.old self.new.seats.old who }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let (to, entry) = match self.thing(who, slot) {
             Thing::Line { to, entry } => (to, Some(entry)),
             Thing::Child { place } => (place, None),
@@ -319,7 +408,10 @@ impl Lines<'_> {
     }
     /// Whose question `who` should take next: the oldest, so that a busy asker can't keep
     /// the others waiting.
-    pub fn next(&self, who: usize) -> Option<usize> {
+    pub fn next(&self, who: usize) -> Option<usize>
+        //@ ensures oldest { (asker : ℕ) → result ≡ Some asker → (order : ℕ) × specs.Asks self.now.seats.old asker who order × ((w later : ℕ) → specs.Asks self.now.seats.old w who later → order ≤ later) }
+        //@ ensures none { result ≡ None → (w order : ℕ) → specs.Asks self.now.seats.old w who order → ⊥ }
+    {
         let mut best: Option<(usize, u64)> = None;
         let mut place = 0;
         while place < PLACES {
@@ -339,7 +431,13 @@ impl Lines<'_> {
         }
     }
     /// `who` takes the question of `asker`, along with the line that was lent.
-    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal> {
+    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal>
+        //@ ensures taken { (it : types.Taken) → result ≡ Ok it → specs.WasTaken self.old.slots.old self.new.slots.old self.old.entries.old self.old.seats.old who asker it.number it.lent }
+        //@ ensures serial { (it : types.Taken) → result ≡ Ok it → specs.WaitsFor self.new.seats.old asker who it.serial × specs.OthersWaitOn self.old.seats.old self.new.seats.old asker }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let Wait::Asking { to, entry, lend, .. } = self.wait(asker) else { return Err(Refusal::NotWaiting) };
         if to != who {
             return Err(Refusal::NotWaiting);
@@ -358,7 +456,12 @@ impl Lines<'_> {
         Ok(Taken { number, serial: seat.asked, lent })
     }
     /// Copy a line from a slot of one container to a slot of another.
-    fn pass(&mut self, from: usize, slot: Option<usize>, to: usize) -> Result<Option<usize>, Refusal> {
+    fn pass(&mut self, from: usize, slot: Option<usize>, to: usize) -> Result<Option<usize>, Refusal>
+        //@ ensures lent { (lent : Option ℕ) → result ≡ Ok lent → specs.Lent self.old.slots.old self.new.slots.old «from» slot to lent }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         let Some(slot) = slot else { return Ok(None) };
         let thing = self.thing(from, slot);
         may_travel(thing)?;
@@ -368,7 +471,9 @@ impl Lines<'_> {
         }
     }
     /// Is this the question that `asker` waits for `who` to answer?
-    pub fn is_waiting(&self, who: usize, asker: usize, serial: u64) -> bool {
+    pub fn is_waiting(&self, who: usize, asker: usize, serial: u64) -> bool
+        //@ ensures { result ≡ true → specs.WaitsFor self.now.seats.old asker who serial }
+    {
         match self.seats.get(asker) {
             Some(seat) => match seat.wait {
                 Wait::Asked { by } => by == who && seat.asked == serial,
@@ -378,7 +483,12 @@ impl Lines<'_> {
         }
     }
     /// `who` answers, and may lend a line with it. Returns the slot where the asker has it.
-    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal> {
+    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal>
+        //@ ensures answers { (lent : Option ℕ) → result ≡ Ok lent → specs.WaitsFor self.old.seats.old asker who serial × specs.Lent self.old.slots.old self.new.slots.old who lend asker lent × specs.OthersWaitOn self.old.seats.old self.new.seats.old asker }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         if !self.is_waiting(who, asker, serial) {
             return Err(Refusal::NotWaiting);
         }
@@ -387,13 +497,27 @@ impl Lines<'_> {
         Ok(lent)
     }
     /// It gives up, or was told that there will be no answer.
-    pub fn stop_waiting(&mut self, who: usize) {
+    pub fn stop_waiting(&mut self, who: usize)
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Nothing }
+        //@ ensures free { specs.IsFree self.new.seats.old who }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         self.set_wait(who, Wait::Nothing);
     }
 
     /// A container ends: it lets go of all that it held, every line to it is cut, and nobody
     /// waits for it any more.
-    pub fn leave(&mut self, who: usize) {
+    pub fn leave(&mut self, who: usize)
+        //@ ensures empty { (s : ℕ) → specs.holds self.new.slots.old who s ≡ types.Thing.Empty }
+        //@ ensures gone { specs.NobodyLeadsTo self.new.slots.old who }
+        //@ ensures nobody_waits { (w : ℕ) → specs.target (specs.wait_of self.new.seats.old w) ≢ Some who }
+        //@ ensures gives { specs.GivesNothing self.old.slots.old self.new.slots.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
+        self.stop_waiting(who);
         let mut slot = 0;
         while slot < SLOTS {
             self.close(who, slot);
@@ -401,9 +525,7 @@ impl Lines<'_> {
         }
         let mut place = 0;
         while place < PLACES {
-            if let Some(row) = self.slots.get_mut(place) {
-                cut_in_row(row, who, None);
-            }
+            self.cut_at(place, who, None);
             match self.wait(place) {
                 Wait::Asking { to, .. } | Wait::Asked { by: to } if to == who => self.set_wait(place, Wait::Closed),
                 _ => {}
@@ -415,23 +537,24 @@ impl Lines<'_> {
             self.set_entry(who, entry, Entry::Free);
             entry += 1;
         }
-        if let Some(seat) = self.seats.get_mut(who) {
-            seat.open = false;
-            seat.wait = Wait::Nothing;
-        }
+        self.set_open(who, false);
     }
 }
 
 /// Only lines can be passed on. Everything else is given when an app starts, so that what
 /// an app can do stays what its listing says.
-fn may_travel(thing: Thing) -> Result<(), Refusal> {
+fn may_travel(thing: Thing) -> Result<(), Refusal>
+    //@ ensures { (it : ⊤) → result ≡ Ok it → specs.IsLine thing }
+{
     match thing {
         Thing::Line { .. } => Ok(()),
         Thing::Cut => Err(Refusal::Closed),
         _ => Err(Refusal::NotAllowed),
     }
 }
-fn row_holds(row: &[Thing; SLOTS], place: usize, line: usize) -> bool {
+fn row_holds(row: &[Thing; SLOTS], place: usize, line: usize) -> bool
+    //@ ensures { result ≡ false → specs.RowLacks row.now place line }
+{
     let mut slot = 0;
     while slot < SLOTS {
         if let Some(Thing::Line { to, entry }) = row.get(slot) {
@@ -444,7 +567,10 @@ fn row_holds(row: &[Thing; SLOTS], place: usize, line: usize) -> bool {
     false
 }
 /// Cut one line to `place`, or all of them.
-fn cut_in_row(row: &mut [Thing; SLOTS], place: usize, line: Option<usize>) {
+fn cut_in_row(row: &mut [Thing; SLOTS], place: usize, line: Option<usize>)
+    //@ ensures { specs.RowCuts row.old row.new place line }
+    //@ ensures all { (s : ℕ) → specs.IsRid row.new place line s }
+{
     let mut slot = 0;
     while slot < SLOTS {
         if let Some(thing) = row.get_mut(slot) {
