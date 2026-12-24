@@ -2,15 +2,15 @@
 #![no_std]
 #![no_main]
 
-use rt::alloc::{format, string::String, vec::Vec};
-use rt::{ask, say, text, App, Available, Channel, Ending, Error, Keyboard, Kind, Launcher, Lend, Monitor, Power, Running, Screen};
+use rt::alloc::{format, string::String, vec, vec::Vec};
+use rt::{ask, say, text, App, Ask, Available, Ending, Error, Give, Keyboard, Kind, Launcher, Line, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
 
 struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<(String, Running)>, services: Vec<Service>, allowed: Vec<String> }
 
 /// A service that was started because an app wanted it.
-struct Service { name: String, offers: String, running: Running, control: Channel }
+struct Service { name: String, offers: String, running: Running }
 
 fn main(mut app: App) {
     let (Some(screen), Some(keyboard), Some(launcher), Some(monitor), Some(power)) =
@@ -93,7 +93,7 @@ impl Shell {
         }
         // Text and typing are what running an app means. Ask about anything more.
         let extra: Vec<_> = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard)).collect();
-        let mut lend = self.screen.slot() | self.keyboard.slot();
+        let mut gifts = vec![self.screen.gift(), self.keyboard.gift()];
         let mut lines = Vec::new();
         if !extra.is_empty() || !app.uses.is_empty() {
             let mut wants: Vec<String> = extra.iter().map(|w| w.1.into()).collect();
@@ -102,22 +102,25 @@ impl Shell {
                 if !self.allowed.contains(&name) {
                     self.allowed.push(name.clone());
                 }
-                if let (Some(clock), true) = (self.app.clock, extra.iter().any(|w| w.0 == Kind::Clock)) {
-                    lend |= clock.slot();
-                }
-                if let (Some(disk), true) = (self.app.disk, extra.iter().any(|w| w.0 == Kind::Disk)) {
-                    lend |= disk.slot();
-                }
+                gifts.extend(extra.iter().filter_map(|w| match w.0 {
+                    Kind::Clock => self.app.clock.map(|c| c.gift()),
+                    Kind::Disk => self.app.disk.map(|d| d.gift()),
+                    Kind::Launcher => Some(self.launcher.gift()),
+                    Kind::Monitor => Some(self.monitor.gift()),
+                    _ => None,
+                }));
                 for service in &app.uses {
                     match self.connect(service, &apps) {
-                        Some(line) => lines.push(line),
+                        Some(line) => {
+                            gifts.push(line.named(service));
+                            lines.push(line);
+                        }
                         None => return say!(screen, "{BAD}Your {service} can't be reached, so {name} wasn't started.{PLAIN}"),
                     }
                 }
-                lend |= lines.iter().fold(0, |all, line| all | line.slot());
             }
         }
-        let running = match self.launcher.start(&format!("{name} {argument}"), lend) {
+        let running = match self.launcher.start(&format!("{name} {argument}"), &gifts) {
             Ok(running) => running,
             Err(Error::LimitReached) => return say!(screen, "{BAD}There isn't room to start {name}.{PLAIN} Stop something first; {ACCENT}status{PLAIN} shows what is running."),
             Err(_) => return say!(screen, "{BAD}{name} couldn't be started.{PLAIN}"),
@@ -141,12 +144,12 @@ impl Shell {
     }
 
     /// A line to a service for one app. Starts the service if need be.
-    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Option<Channel> {
-        let (ours, theirs) = Channel::pair().ok()?;
+    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Option<Line> {
         for _ in 0..2 {
             if let Some(i) = self.services.iter().position(|s| s.offers == wanted) {
-                match self.services[i].control.send_with(b"", &theirs) {
-                    Ok(()) => return Some(ours),
+                // It may still be getting its device ready.
+                match self.services[i].running.question(b"line").limit(10_000).send() {
+                    Ok(answer) => return answer.line,
                     Err(Error::Closed) => {
                         let ended = self.services.remove(i);
                         let _ = ended.running.wait();
@@ -156,11 +159,10 @@ impl Shell {
                 }
             }
             let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted))?;
-            let (control, end) = Channel::pair().ok()?;
-            // A service gets its line to us, and a driver its device.
-            let disk = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map_or(0, |d| d.slot());
-            let running = self.launcher.start(&app.name, end.slot() | disk).ok()?;
-            self.services.push(Service { name: app.name.clone(), offers: wanted.into(), running, control });
+            // A driver gets its device, and other services nothing.
+            let disk = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
+            let running = self.launcher.start(&app.name, disk.as_slice()).ok()?;
+            self.services.push(Service { name: app.name.clone(), offers: wanted.into(), running });
         }
         None
     }
@@ -176,6 +178,7 @@ impl Shell {
             Ending::Privileged => "tried to control the computer directly",
             Ending::BadInstruction => "used an instruction that isn't allowed",
             Ending::DeviceOutside => "tried to use the disk drive to reach memory that isn't its own",
+            Ending::OtherEdition => "was made for another edition of this system",
             Ending::OtherFault => "made an error it couldn't recover from",
         };
         say!(self.screen, "{BAD}{name} was stopped because it {reason}.{PLAIN}\nNothing else was affected.");

@@ -1,33 +1,86 @@
 //! The main loop, and every request an app can make.
 use crate::{apps::{App, APPS, SHELL}, console::Console, input::Input, NAME};
-use crate::container::{Container, End, Id, Message, State, Thing};
-use abi::{call, text, Ending, Error, Kind, Received, MAX_MESSAGE, NOW};
+use crate::container::{kind, one, Container, State};
+use abi::{call, text, Ending, Error, Gift, Kind, EDITION, MAX_MESSAGE};
 use alloc::{format, string::String, vec, vec::Vec};
-use hal::{Device, Fault, Power, Trap, TICKS_PER_SECOND};
+use hal::{Device, Fault, Power, Space, Trap, Wrong, TICKS_PER_SECOND};
+use lines::{Entry, Lines, Refusal, Seat, Thing, Wait, LINES, PLACES, SLOTS};
 
-const MAX_CONTAINERS: usize = 64;
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
 
-pub struct Kernel { console: Console, input: Input, containers: Vec<Container>, turn: usize, next_id: Id, next_channel: u64, next_message: u64, disks: Vec<Device> }
+pub struct Kernel {
+    console: Console,
+    input: Input,
+    containers: Vec<Option<Container>>,
+    /// What `lines()` looks at: who holds what, and who asks whom.
+    seats: Vec<Seat>,
+    slots: Vec<[Thing; SLOTS]>,
+    entries: Vec<[Entry; LINES]>,
+    next_id: u64,
+    next_order: u64,
+    disks: Vec<Device>,
+    /// Whose round it is, in the order of places.
+    round: usize,
+    /// Who goes on with the turn, if it isn't over.
+    current: Option<usize>,
+    /// The turn started somewhere between two ticks, so the first tick doesn't end it.
+    /// Otherwise an app that stops just before each tick would leave the others next to nothing.
+    late_start: bool,
+}
 
-type Answer = Result<u64, Error>;
+type Answer = Result<[u64; 4], Error>;
 enum Reply {
     Now(Answer),
-    Later(State),
+    /// It waits. If there is a place, the rest of the turn is for that container.
+    Later(State, Option<usize>),
     End(Ending),
-    /// Answer with the ending of this child, and forget the child.
-    Collect(Id, u64),
+    /// It is someone else's turn.
+    Pass,
+    /// Nobody is there to be told: it was dealt with.
+    Done,
 }
 impl From<Answer> for Reply {
     fn from(a: Answer) -> Self {
         Reply::Now(a)
     }
 }
+fn refused(why: Refusal) -> Error {
+    match why {
+        Refusal::NotAllowed => Error::NotAllowed,
+        Refusal::Closed => Error::Closed,
+        Refusal::Full => Error::LimitReached,
+        Refusal::Circle => Error::Circle,
+        Refusal::NotWaiting => Error::NotFound,
+    }
+}
+/// How apps name a question: who asked, and which one of theirs it is.
+fn token(asker: usize, serial: u64) -> u64 {
+    serial << 8 | asker as u64
+}
+/// For requests: 0 is nothing, and otherwise it is a slot + 1.
+fn slot_or_none(value: u64) -> Option<usize> {
+    value.checked_sub(1).map(|slot| usize::try_from(slot).unwrap_or(usize::MAX))
+}
 
 impl Kernel {
     pub fn new(console: Console) -> Self {
-        Kernel { console, input: Input::default(), containers: Vec::new(), turn: 0, next_id: 1, next_channel: 1, next_message: 0, disks: hal::find_disks() }
+        Kernel {
+            console, input: Input::default(), containers: (0..PLACES).map(|_| None).collect(),
+            seats: vec![Seat::EMPTY; PLACES], slots: vec![[Thing::Empty; SLOTS]; PLACES], entries: vec![[Entry::Free; LINES]; PLACES],
+            next_id: 1, next_order: 0, disks: hal::find_disks(), round: 0, current: None, late_start: false,
+        }
+    }
+    fn lines(&mut self) -> Lines<'_> {
+        Lines { seats: &mut self.seats, slots: &mut self.slots, entries: &mut self.entries }
+    }
+    fn state(&self, i: usize) -> Option<State> {
+        self.containers.get(i)?.as_ref().map(|c| c.state)
+    }
+    fn answer(&mut self, i: usize, answer: Answer) {
+        if let Some(Some(c)) = self.containers.get_mut(i) {
+            c.answer(answer);
+        }
     }
 
     pub fn run(mut self) -> ! {
@@ -36,7 +89,7 @@ impl Kernel {
         loop {
             // The shell is the one app that nobody else started. If it ever
             // ends, start it again, so that there is always a prompt.
-            if !self.containers.iter().any(|c| c.parent == 0) {
+            if !self.containers.iter().flatten().any(|c| c.parent.is_none()) {
                 self.start_shell();
             }
             if hal::ticks() != last_tick {
@@ -47,47 +100,59 @@ impl Kernel {
                 Some(i) => self.let_run(i),
                 None => {
                     hal::idle();
+                    self.late_start = false;
                 }
             }
         }
     }
 
     fn start_shell(&mut self) {
-        let mut things = vec![Thing::Console { keyboard: true }, Thing::Clock, Thing::Launcher, Thing::Monitor, Thing::Power];
-        things.extend(self.disks.first().map(|d| Thing::Disk(*d)));
-        self.launch(0, &SHELL, String::new(), things).expect("the shell starts");
+        let mut things = vec![Thing::Keyboard, Thing::Clock, Thing::Launcher, Thing::Monitor, Thing::Power];
+        things.extend((!self.disks.is_empty()).then_some(Thing::Disk { number: 0 }));
+        let things = things.into_iter().map(|t| (t, [0; abi::NAME])).collect();
+        self.launch(None, &SHELL, String::new(), things).expect("the shell starts");
     }
 
-    fn launch(&mut self, parent: Id, app: &App, argument: String, things: Vec<Thing>) -> Result<Id, Error> {
-        if self.containers.len() >= MAX_CONTAINERS {
-            return Err(Error::LimitReached);
-        }
-        let id = self.next_id;
-        self.containers.push(Container::new(id, parent, app.name, app.file, argument, things)?);
+    fn launch(&mut self, parent: Option<usize>, app: &App, argument: String, things: Vec<(Thing, [u8; abi::NAME])>) -> Result<usize, Error> {
+        let place = self.containers.iter().position(Option::is_none).ok_or(Error::LimitReached)?;
+        let names = things.iter().map(|t| t.1).collect();
+        self.containers[place] = Some(Container::new(self.next_id, parent, app.name, app.file, argument, names)?);
         self.next_id += 1;
-        Ok(id)
+        self.lines().enter(place);
+        for (thing, _) in things {
+            self.lines().put(place, thing);
+        }
+        Ok(place)
     }
 
     fn on_tick(&mut self) {
         // A driver whose device strayed is stopped, just like an app that did.
         for device in (0..16).map_while(|_| hal::device_fault()) {
-            let driver = self.containers.iter().find(|c| c.body.as_ref().is_some_and(|b| b.space.device() == Some(device)));
-            if let Some(id) = driver.map(|c| c.id) {
-                self.end(id, Ending::DeviceOutside);
-                self.settle();
+            let driver = self.containers.iter().position(|c| {
+                c.as_ref().and_then(|c| c.body.as_ref()).is_some_and(|b| b.space.device() == Some(device))
+            });
+            if let Some(driver) = driver {
+                self.end(driver, Ending::DeviceOutside);
             }
         }
         let interrupted = self.input.poll();
-        for c in &mut self.containers {
-            let holds_keyboard = c.slots.contains(&Some(Thing::Console { keyboard: true }));
-            match c.state {
-                State::Sleeping { since, ticks } if hal::ticks().wrapping_sub(since) >= ticks => c.answer(Ok(0)),
-                // Ctrl+C goes to whoever is waiting for the app in front, which
-                // decides what to do about it, or else to the prompt.
-                State::Waiting { .. } | State::Sending(_) | State::Receiving { .. } if interrupted && holds_keyboard => c.answer(Err(Error::Interrupted)),
-                State::Reading { .. } if interrupted && c.parent == 0 => c.answer(Err(Error::Interrupted)),
-                _ => {}
-            }
+        for i in 0..PLACES {
+            let Some(c) = &self.containers[i] else { continue };
+            // Ctrl+C goes to whoever is waiting for the app in front, which
+            // decides what to do about it, or else to the prompt.
+            let told = interrupted && match c.state {
+                State::Waiting { .. } | State::Asking { .. } | State::Receiving { .. } => self.slots[i].contains(&Thing::Keyboard),
+                State::Reading { .. } => c.parent.is_none(),
+                _ => false,
+            };
+            let result = match c.state {
+                _ if told => Err(Error::Interrupted),
+                _ if c.until.is_none_or(|until| hal::ticks() < until) => continue,
+                State::Sleeping => Ok([0; 4]),
+                _ => Err(Error::TimedOut),
+            };
+            self.lines().stop_waiting(i);
+            self.answer(i, result);
         }
         self.deliver_keys();
     }
@@ -95,31 +160,39 @@ impl Kernel {
     /// Give waiting keys to the newest container that asked for them.
     fn deliver_keys(&mut self) {
         while !self.input.keys.is_empty() {
-            let reader = self.containers.iter_mut().rev().find_map(|c| match c.state {
+            let reader = self.containers.iter_mut().flatten().filter_map(|c| match c.state {
                 State::Reading { at, length } => Some((c, at, length)),
                 _ => None,
-            });
+            }).max_by_key(|(c, _, _)| c.id);
             let Some((c, at, length)) = reader else { return };
             let n = length.min(self.input.keys.len());
             let keys: Vec<u8> = self.input.keys.drain(..n).collect();
             let written = c.body.as_mut().map(|b| b.space.write(at, &keys));
-            c.answer(if let Some(Ok(())) = written { Ok(n as u64) } else { Err(Error::BadAddress) });
+            c.answer(if let Some(Ok(())) = written { Ok(one(n as u64)) } else { Err(Error::BadAddress) });
         }
     }
 
+    // ---- Turns ---------------------------------------------------------------
+
+    /// A turn lasts until a tick. Quick requests don't end it, and a question hands the rest
+    /// of it to the one asked. After it, the next place that is ready has a turn, so everyone
+    /// gets one in each round, however busy the others are.
     fn next_ready(&mut self) -> Option<usize> {
-        let n = self.containers.len();
-        let i = (1..=n).map(|step| (self.turn + step) % n).find(|&i| matches!(self.containers[i].state, State::Ready))?;
-        self.turn = i;
+        if let Some(i) = self.current.take().filter(|&i| matches!(self.state(i), Some(State::Ready))) {
+            return Some(i);
+        }
+        let i = (1..=PLACES).map(|step| (self.round + step) % PLACES).find(|&i| matches!(self.state(i), Some(State::Ready)))?;
+        self.round = i;
         Some(i)
     }
 
     fn let_run(&mut self, i: usize) {
-        let id = self.containers[i].id;
-        let Some(body) = &mut self.containers[i].body else { return };
+        let Some(c) = &mut self.containers[i] else { return };
+        let Some(body) = &mut c.body else { return };
         let reply = match hal::run(&mut body.context, &body.space) {
             Trap::Timer => {
-                self.containers[i].turns += 1;
+                c.turns += 1;
+                self.current = core::mem::take(&mut self.late_start).then_some(i);
                 return;
             }
             Trap::Call { number, args } => self.request(i, number, args),
@@ -132,351 +205,343 @@ impl Kernel {
                 Fault::Other(_) => Ending::OtherFault,
             }),
         };
-        // Requests can remove containers from the list, so find this one again.
-        let Some(c) = self.containers.iter_mut().find(|c| c.id == id) else { return };
+        self.current = Some(i);
         match reply {
-            Reply::Now(answer) => c.answer(answer),
-            Reply::Later(state) => {
-                c.state = state;
-                self.deliver_keys();
+            Reply::Now(answer) => self.answer(i, answer),
+            Reply::Later(state, next) => {
+                if let Some(c) = &mut self.containers[i] {
+                    c.state = state;
+                }
+                self.current = next.or(Some(i));
+                match state {
+                    State::Reading { .. } => self.deliver_keys(),
+                    State::Asking { .. } => if let Wait::Asking { to, .. } = self.lines().wait(i) { self.deliver(to) },
+                    State::Receiving { .. } => self.deliver(i),
+                    _ => {}
+                }
             }
-            Reply::End(ending) => self.end(id, ending),
-            Reply::Collect(child, ending) => {
-                c.answer(Ok(ending));
-                self.containers.retain(|c| c.id != child);
+            Reply::End(ending) => self.end(i, ending),
+            Reply::Pass => {
+                self.answer(i, Ok([0; 4]));
+                self.current = None;
             }
+            Reply::Done => {}
         }
-        self.settle();
+        if !self.current.is_some_and(|i| matches!(self.state(i), Some(State::Ready))) {
+            self.current = None;
+            self.late_start = true;
+        }
     }
 
     // ---- Messages ----------------------------------------------------------
 
-    /// Deliver every message that can be, and answer whoever waits in vain.
-    /// Nothing is ever stored here: a message goes straight from the sender's
-    /// memory to the receiver's once both are waiting.
+    /// If this container waits for a question, give it the oldest that there is. Nothing is
+    /// ever stored here: a message goes straight from the asker's memory to the other's.
+    fn deliver(&mut self, to: usize) {
+        while let Some(State::Receiving { at, room }) = self.state(to) {
+            if let Some(number) = self.lines().dropped(to) {
+                return self.answer(to, Ok([0, number, 0, 0]));
+            }
+            let Some(asker) = self.lines().next(to) else { return };
+            let Some(State::Asking { at: from, length, .. }) = self.state(asker) else { return self.lines().stop_waiting(asker) };
+            let copied = if length > room { Err(Error::TooBig) } else {
+                match self.copy(asker, from, to, at, length) {
+                    Ok(()) => self.lines().take(to, asker).map_err(refused),
+                    Err(Wrong::From) => Err(Error::BadAddress),
+                    Err(Wrong::To) => return self.answer(to, Err(Error::BadAddress)),
+                }
+            };
+            match copied {
+                Ok(t) => return self.answer(to, Ok([length as u64, t.number, token(asker, t.serial), t.lent.map_or(0, |s| s as u64 + 1)])),
+                // It was the asker's mistake. See who else asks.
+                Err(why) => {
+                    self.lines().stop_waiting(asker);
+                    self.answer(asker, Err(why));
+                }
+            }
+        }
+    }
+
+    /// ANSWER. Whatever is wrong with the answer, the asker's wait is over.
+    fn answer_question(&mut self, i: usize, a: [u64; 6]) -> Answer {
+        let (asker, serial) = ((a[0] & 0xFF) as usize, a[0] >> 8);
+        if !self.lines().is_waiting(i, asker, serial) {
+            return Err(Error::NotFound);
+        }
+        let Some(State::Asking { at, room, .. }) = self.state(asker) else { return Err(Error::NotFound) };
+        let length = usize::try_from(a[2]).unwrap_or(usize::MAX);
+        // What to tell the one who answers, and what to tell the asker.
+        let result = if length > room { Err((Error::TooBig, Error::TooBig)) } else {
+            match self.copy(i, a[1], asker, at, length) {
+                Ok(()) => self.lines().answer(i, asker, serial, slot_or_none(a[3])).map_err(|e| (refused(e), if e == Refusal::Full { Error::LimitReached } else { Error::Closed })),
+                Err(Wrong::From) => Err((Error::BadAddress, Error::Closed)),
+                Err(Wrong::To) => Err((Error::Closed, Error::BadAddress)),
+            }
+        };
+        self.lines().stop_waiting(asker);
+        self.answer(asker, match result {
+            Ok(lent) => Ok([length as u64, lent.map_or(0, |s| s as u64 + 1), 0, 0]),
+            Err((_, theirs)) => Err(theirs),
+        });
+        // When this one waits for its next question, the asker goes on with the turn.
+        if let Some(c) = &mut self.containers[i] {
+            c.answered = Some(asker);
+        }
+        result.map(|_| [0; 4]).map_err(|(ours, _)| ours)
+    }
+
+    /// Straight from one container's memory to another's.
+    fn copy(&mut self, from: usize, at: u64, to: usize, put: u64, length: usize) -> Result<(), Wrong> {
+        let Ok([Some(from), Some(to)]) = self.containers.get_disjoint_mut([from, to]) else { return Err(Wrong::From) };
+        let from = from.body.as_ref().ok_or(Wrong::From)?;
+        let to = to.body.as_mut().ok_or(Wrong::To)?;
+        Space::copy(&from.space, at, &mut to.space, put, length)
+    }
+
+    /// Lines were cut or let go of: tell whoever waits in vain, and whoever wants to know.
     fn settle(&mut self) {
-        while (0..self.containers.len()).any(|i| match self.containers[i].state {
-            State::Receiving { slots, at, room } => self.settle_receiver(i, slots, at, room),
-            State::Sending(m) if !self.is_held(m.through.other(), i) => {
-                self.containers[i].answer(Err(Error::Closed));
-                true
+        for i in 0..PLACES {
+            if self.lines().wait(i) == Wait::Closed {
+                self.lines().stop_waiting(i);
+                self.answer(i, Err(Error::Closed));
             }
-            _ => false,
-        }) {}
-        for c in &mut self.containers {
-            if matches!(c.state, State::Sending(m) if m.now) {
-                c.answer(Err(Error::Busy));
-            }
+            self.deliver(i);
         }
-    }
-    /// Does anyone but container `i` hold this end?
-    fn is_held(&self, end: End, i: usize) -> bool {
-        self.containers.iter().enumerate().any(|(n, c)| n != i && c.slots.contains(&Some(Thing::Channel(end))))
-    }
-    /// True if anything changed.
-    fn settle_receiver(&mut self, to: usize, slots: u64, at: u64, room: usize) -> bool {
-        let ends: Vec<(usize, End)> = self.containers[to].slots.iter().enumerate()
-            .filter(|(slot, _)| slots >> slot & 1 == 1)
-            .filter_map(|(slot, thing)| if let Some(Thing::Channel(end)) = thing { Some((slot, *end)) } else { None })
-            .collect();
-        // Take the oldest message, so that nobody is kept waiting by a busier app.
-        let next = self.containers.iter().enumerate().filter(|(from, _)| *from != to).filter_map(|(from, c)| {
-            let State::Sending(m) = c.state else { return None };
-            let slot = ends.iter().find(|(_, end)| end.other() == m.through)?.0;
-            Some((m.order, from, slot, m))
-        }).min_by_key(|m| m.0);
-        let Some((_, from, slot, m)) = next else {
-            let gone = ends.iter().find(|(_, end)| !self.is_held(end.other(), to));
-            if let Some(&(slot, _)) = gone {
-                let nothing = Received { from: slot, length: 0, channel: None, closed: true };
-                self.containers[to].answer(Ok(nothing.encode()));
-            }
-            return gone.is_some();
-        };
-
-        let bytes = self.read_bytes(from, m.at, m.length as u64);
-        let has_room = m.length <= room && (m.lend.is_none() || self.containers[to].has_free_slot());
-        match bytes {
-            Err(e) => self.containers[from].answer(Err(e)),
-            Ok(_) if !has_room => self.containers[from].answer(Err(Error::LimitReached)),
-            Ok(bytes) => {
-                if let Err(e) = self.write_bytes(to, at, room as u64, &bytes) {
-                    self.containers[to].answer(Err(e));
-                    return true;
-                }
-                let channel = m.lend.and_then(|end| {
-                    let slot = self.containers[to].free_slot()?;
-                    self.containers[to].slots[slot] = Some(Thing::Channel(end));
-                    Some(slot)
-                });
-                let received = Received { from: slot, length: m.length, channel, closed: false };
-                self.containers[to].answer(Ok(received.encode()));
-                match m.answer {
-                    Some((slot, room)) => self.containers[from].state = State::Receiving { slots: 1 << slot, at: m.at, room },
-                    None => self.containers[from].answer(Ok(0)),
-                }
-            }
-        }
-        true
-    }
-
-    /// SEND and CALL.
-    fn send(&mut self, i: usize, a: [u64; 4], lend: Option<u64>, now: bool, room: Option<u64>) -> Reply {
-        let c = &self.containers[i];
-        let Some(Thing::Channel(through)) = c.thing(a[0]) else { return Err(Error::NotAllowed).into() };
-        let lend = match lend.map(|slot| c.thing(slot)) {
-            None => None,
-            // Only channels can travel. Everything else is given when an app starts,
-            // so that what an app can do stays what its listing says.
-            Some(Some(Thing::Channel(end))) => Some(end),
-            Some(_) => return Err(Error::NotAllowed).into(),
-        };
-        if a[2] > MAX_MESSAGE as u64 || room.is_some_and(|r| r > MAX_MESSAGE as u64) {
-            return Err(Error::BadRequest).into();
-        }
-        self.next_message += 1;
-        Reply::Later(State::Sending(Message {
-            through, at: a[1], length: a[2] as usize, lend, now, order: self.next_message,
-            answer: room.map(|r| (a[0] as usize, r as usize)),
-        }))
     }
 
     /// End a container and all that it started. Its memory is freed here.
-    fn end(&mut self, id: Id, ending: Ending) {
-        let children: Vec<Id> = self.containers.iter().filter(|c| c.parent == id).map(|c| c.id).collect();
-        for child in children {
-            self.end(child, Ending::Stopped);
-            self.containers.retain(|c| c.id != child);
-        }
-        let Some(c) = self.containers.iter_mut().find(|c| c.id == id) else { return };
+    fn end(&mut self, i: usize, ending: Ending) {
+        let Some(c) = &self.containers[i] else { return };
         if matches!(c.state, State::Ended(_)) {
             return;
         }
-        c.state = State::Ended(ending);
-        c.body = None;
-        c.slots = Vec::new();
-        if c.parent == 0 {
-            self.containers.retain(|c| c.id != id);
-            return;
+        for child in 0..PLACES {
+            if self.containers[child].as_ref().is_some_and(|c| c.parent == Some(i)) {
+                self.end(child, Ending::Stopped);
+                self.containers[child] = None;
+            }
         }
+        self.lines().leave(i);
+        let Some(c) = &mut self.containers[i] else { return };
+        c.state = State::Ended(ending);
+        c.until = None;
+        c.body = None;
         // Whoever waits for it gets the answer now. Otherwise it stays, as a
         // name and an ending, until its parent asks.
-        let waiting = self.containers.iter_mut().find_map(|c| match c.state {
-            State::Waiting { slot, id: wanted } if wanted == id => Some((c, slot)),
-            _ => None,
-        });
-        if let Some((parent, slot)) = waiting {
-            parent.slots[slot] = None;
-            parent.answer(Ok(ending.encode()));
-            self.containers.retain(|c| c.id != id);
+        match c.parent {
+            None => self.containers[i] = None,
+            Some(parent) => if let Some(State::Waiting { slot, child }) = self.state(parent) {
+                if child == i {
+                    let ending = self.collect(parent, slot, i);
+                    self.answer(parent, ending);
+                }
+            },
         }
+        self.settle();
+    }
+    /// The parent learns of the ending, and the place is free again.
+    fn collect(&mut self, parent: usize, slot: usize, child: usize) -> Answer {
+        let Some(State::Ended(ending)) = self.state(child) else { return Err(Error::NotFound) };
+        self.lines().close(parent, slot);
+        self.containers[child] = None;
+        Ok(one(ending.encode()))
     }
 
     // ---- Requests ----------------------------------------------------------
 
-    fn request(&mut self, i: usize, number: u64, a: [u64; 4]) -> Reply {
-        let thing = |k: &Self| k.containers[i].thing(a[0]);
-        match number {
-            call::EXIT => Reply::End(Ending::Exited(a[0] as u32)),
-            call::WRITE => match thing(self) {
-                Some(Thing::Console { .. }) => self.read_bytes(i, a[1], a[2]).map(|bytes| {
-                    self.console.write(&bytes);
-                    a[2]
-                }),
-                _ => Err(Error::NotAllowed),
+    fn request(&mut self, i: usize, number: u64, a: [u64; 6]) -> Reply {
+        if number >> 16 != EDITION {
+            return Reply::End(Ending::OtherEdition);
+        }
+        let slot = usize::try_from(a[0]).unwrap_or(usize::MAX);
+        let thing = self.lines().thing(i, slot);
+        let not_allowed = Reply::Now(Err(Error::NotAllowed));
+        match (number & 0xFFFF, thing) {
+            (call::EXIT, _) => Reply::End(Ending::Exited(a[0] as u32)),
+            (call::WRITE, Thing::Screen | Thing::Keyboard) => self.read_bytes(i, a[1], a[2]).map(|bytes| {
+                self.console.write(&bytes);
+                one(a[2])
+            }).into(),
+            (call::READ, Thing::Keyboard) if a[2] > 0 => Reply::Later(State::Reading { at: a[1], length: a[2].min(MAX_TEXT) as usize }, None),
+            (call::READ, Thing::Keyboard) => Err(Error::BadRequest).into(),
+            (call::SLEEP, _) if a[0] == 0 => Reply::Pass,
+            (call::SLEEP, _) => {
+                self.wait_at_most(i, a[0]);
+                Reply::Later(State::Sleeping, None)
             }
-            .into(),
-            call::READ => match thing(self) {
-                Some(Thing::Console { keyboard: true }) if a[2] > 0 => {
-                    Reply::Later(State::Reading { at: a[1], length: a[2].min(MAX_TEXT) as usize })
-                }
-                Some(Thing::Console { keyboard: true }) => Err(Error::BadRequest).into(),
-                _ => Err(Error::NotAllowed).into(),
+            (call::DEVICE, Thing::Disk { number }) => match (self.disks.get(number), &mut self.containers[i]) {
+                (Some(disk), Some(Container { body: Some(body), .. })) => body.device(*disk, a[1], a[2]).into(),
+                _ => not_allowed,
             },
-            // Nothing to wait for, but it is someone else's turn.
-            call::SLEEP if a[0] == 0 => Ok(0).into(),
-            call::SLEEP => {
-                let ticks = a[0].saturating_mul(TICKS_PER_SECOND).div_ceil(1000);
-                Reply::Later(State::Sleeping { since: hal::ticks(), ticks })
+            (call::GROW, _) => match &mut self.containers[i] {
+                Some(Container { body: Some(body), .. }) => body.grow(a[0]).map(one).into(),
+                _ => not_allowed,
+            },
+            (call::TIME, Thing::Clock) => {
+                let t = hal::clock();
+                let [low, high] = t.year.to_le_bytes();
+                self.write_bytes(i, a[1], 7, &[low, high, t.month, t.day, t.hour, t.minute, t.second]).into()
             }
-            call::DEVICE => match (thing(self), &mut self.containers[i].body) {
-                (Some(Thing::Disk(d)), Some(body)) => body.device(d, a[1], a[2]),
-                _ => Err(Error::NotAllowed),
+            (call::LAUNCH, Thing::Launcher) => self.launch_request(i, a).into(),
+            (call::WAIT, Thing::Child { place }) => match self.state(place) {
+                Some(State::Ended(_)) => self.collect(i, slot, place).into(),
+                Some(_) => Reply::Later(State::Waiting { slot, child: place }, None),
+                None => Err(Error::NotFound).into(),
+            },
+            (call::STOP, Thing::Child { place }) => {
+                self.end(place, Ending::Stopped);
+                Ok([0; 4]).into()
             }
-            .into(),
-            call::GROW => self.containers[i].body.as_mut().map_or(Err(Error::BadRequest), |b| b.grow(a[0])).into(),
-            call::TIME => match thing(self) {
-                Some(Thing::Clock) => {
-                    let t = hal::clock();
-                    let [low, high] = t.year.to_le_bytes();
-                    self.write_bytes(i, a[1], 7, &[low, high, t.month, t.day, t.hour, t.minute, t.second])
+            (call::DESCRIBE, _) => match kind(thing) {
+                None => Err(Error::NotFound).into(),
+                Some(kind) if a[1] == 0 => Ok(one(kind as u64)).into(),
+                Some(kind) => {
+                    let name = self.containers[i].as_ref().and_then(|c| c.names.get(slot)).copied().unwrap_or_default();
+                    self.write_bytes(i, a[1], name.len() as u64, &name).map(|_| one(kind as u64)).into()
                 }
-                _ => Err(Error::NotAllowed),
+            },
+            (call::CONTAINER, Thing::Monitor) => {
+                self.describe_container(a[1]).and_then(|line| self.write_bytes(i, a[2], a[3], line.as_bytes())).into()
             }
-            .into(),
-            call::LAUNCH => match thing(self) {
-                Some(Thing::Launcher) => self.launch_request(i, a),
-                _ => Err(Error::NotAllowed),
-            }
-            .into(),
-            call::WAIT => match thing(self) {
-                Some(Thing::Container(id)) => match self.containers.iter().find(|c| c.id == id).map(|c| &c.state) {
-                    Some(State::Ended(ending)) => {
-                        let code = ending.encode();
-                        self.containers[i].slots[a[0] as usize] = None;
-                        return Reply::Collect(id, code);
-                    }
-                    Some(_) => return Reply::Later(State::Waiting { slot: a[0] as usize, id }),
-                    None => Err(Error::NotFound),
-                },
-                _ => Err(Error::NotAllowed),
-            }
-            .into(),
-            call::STOP => match thing(self) {
-                Some(Thing::Container(id)) => {
-                    self.end(id, Ending::Stopped);
-                    Ok(0)
+            (call::APP, Thing::Launcher) => match usize::try_from(a[1]).ok().and_then(|n| APPS.get(n)) {
+                Some(app) => {
+                    let wants: u64 = app.wants.iter().map(|w| *w as u64).sum();
+                    self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}\n{}\n{}", app.name, app.about, app.offers, app.uses.join(",")).as_bytes()).into()
                 }
-                _ => Err(Error::NotAllowed),
-            }
-            .into(),
-            call::DESCRIBE => thing(self).map(|t| t.kind() as u64).ok_or(Error::NotFound).into(),
-            call::CONTAINER => match thing(self) {
-                Some(Thing::Monitor) => self.describe_container(a[1]).and_then(|line| self.write_bytes(i, a[2], a[3], line.as_bytes())),
-                _ => Err(Error::NotAllowed),
-            }
-            .into(),
-            call::APP => match thing(self) {
-                Some(Thing::Launcher) => match usize::try_from(a[1]).ok().and_then(|n| APPS.get(n)) {
-                    Some(app) => {
-                        let wants: u64 = app.wants.iter().map(|w| *w as u64).sum();
-                        self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}\n{}\n{}", app.name, app.about, app.offers, app.uses.join(",")).as_bytes())
-                    }
-                    None => Err(Error::NotFound),
-                },
-                _ => Err(Error::NotAllowed),
-            }
-            .into(),
-            call::ARGUMENT => {
-                let argument = self.containers[i].argument.clone();
+                None => Err(Error::NotFound).into(),
+            },
+            (call::ARGUMENT, _) => {
+                let argument = self.containers[i].as_ref().map_or(String::new(), |c| c.argument.clone());
                 self.write_bytes(i, a[0], a[1], argument.as_bytes()).into()
             }
-            call::POWER => match (thing(self), a[1]) {
-                (Some(Thing::Power), 0) => Power::Off.go(),
-                (Some(Thing::Power), 1) => Power::Restart.go(),
-                (Some(Thing::Power), _) => Err(Error::BadRequest).into(),
-                _ => Err(Error::NotAllowed).into(),
+            (call::POWER, Thing::Power) => match a[1] {
+                0 => Power::Off.go(),
+                1 => Power::Restart.go(),
+                _ => Err(Error::BadRequest).into(),
             },
-            call::MEMORY => match (thing(self), a[1]) {
-                (Some(Thing::Monitor), 0) => Ok(hal::free_frames() as u64 * 4),
-                (Some(Thing::Monitor), 1) => Ok(hal::total_frames() as u64 * 4),
-                (Some(Thing::Monitor), 2) => Ok(hal::heap_free() as u64),
-                (Some(Thing::Monitor), _) => Err(Error::BadRequest),
-                _ => Err(Error::NotAllowed),
+            (call::MEMORY, Thing::Monitor) => match a[1] {
+                0 => Ok(one(hal::free_frames() as u64 * 4)),
+                1 => Ok(one(hal::total_frames() as u64 * 4)),
+                2 => Ok(one(hal::heap_free() as u64)),
+                _ => Err(Error::BadRequest),
+            }.into(),
+            (call::LINE, _) => self.lines().make(i, a[0]).map(|slot| one(slot as u64)).map_err(refused).into(),
+            (call::CUT, _) => {
+                let result = self.lines().cut(i, a[0]).map(|()| [0; 4]).map_err(refused);
+                self.settle();
+                result.into()
             }
-            .into(),
-            call::CHANNEL => {
-                let channel = self.next_channel;
-                let c = &mut self.containers[i];
-                let ends = [false, true].map(|second| {
-                    let slot = c.free_slot()?;
-                    c.slots[slot] = Some(Thing::Channel(End { channel, second }));
-                    Some(slot)
-                });
-                match ends {
-                    [Some(first), Some(second)] => {
-                        self.next_channel += 1;
-                        Ok((first | second << 8) as u64)
-                    }
-                    [first, _] => {
-                        if let Some(slot) = first {
-                            c.slots[slot] = None;
-                        }
-                        Err(Error::LimitReached)
+            (call::ASK, _) => {
+                if a[2].max(a[3]) > MAX_MESSAGE as u64 {
+                    return Err(Error::TooBig).into();
+                }
+                self.next_order += 1;
+                let order = self.next_order;
+                match self.lines().ask(i, slot, slot_or_none(a[4]), order) {
+                    Err(why) => Err(refused(why)).into(),
+                    Ok(to) => {
+                        self.wait_at_most(i, a[5]);
+                        Reply::Later(State::Asking { at: a[1], length: a[2] as usize, room: a[3] as usize }, Some(to))
                     }
                 }
-                .into()
             }
-            call::SEND => {
-                let lend = (a[3] & 0xFF).checked_sub(1);
-                self.send(i, a, lend, a[3] & NOW != 0, None)
+            (call::RECEIVE, _) => {
+                self.wait_at_most(i, a[2]);
+                let asker = self.containers[i].as_mut().and_then(|c| c.answered.take());
+                Reply::Later(State::Receiving { at: a[0], room: a[1].min(MAX_MESSAGE as u64) as usize }, asker)
             }
-            call::CALL => self.send(i, a, None, false, Some(a[3])),
-            call::RECEIVE => {
-                let all_channels = (0..64).filter(|s| a[0] >> s & 1 == 1)
-                    .all(|s| matches!(self.containers[i].thing(s), Some(Thing::Channel(_))));
-                if a[0] == 0 || !all_channels {
-                    Err(Error::NotAllowed).into()
-                } else {
-                    Reply::Later(State::Receiving { slots: a[0], at: a[1], room: a[2].min(MAX_MESSAGE as u64) as usize })
+            (call::ANSWER, _) => self.answer_question(i, a).into(),
+            // A running child has to be stopped and waited for instead.
+            (call::CLOSE, Thing::Empty | Thing::Child { .. }) => not_allowed,
+            (call::CLOSE, _) => {
+                self.lines().close(i, slot);
+                if let Thing::Line { to, .. } = thing {
+                    self.deliver(to);
                 }
+                Reply::Now(Ok([0; 4]))
             }
-            call::CLOSE => match thing(self) {
-                // A running child has to be stopped and waited for instead.
-                Some(Thing::Container(_)) | None => Err(Error::NotAllowed),
-                Some(_) => {
-                    self.containers[i].slots[a[0] as usize] = None;
-                    Ok(0)
-                }
-            }
-            .into(),
+            (call::WRITE | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
+             | call::APP | call::POWER | call::MEMORY, _) => not_allowed,
             _ => Err(Error::BadRequest).into(),
         }
     }
 
+    /// Set a time limit for what this container is about to wait for. 0 is none.
+    fn wait_at_most(&mut self, i: usize, milliseconds: u64) {
+        if let Some(c) = &mut self.containers[i] {
+            let ticks = milliseconds.saturating_mul(TICKS_PER_SECOND).div_ceil(1000);
+            c.until = (ticks > 0).then(|| hal::ticks().saturating_add(ticks));
+        }
+    }
+
     fn read_bytes(&self, i: usize, at: u64, length: u64) -> Result<Vec<u8>, Error> {
-        if length > MAX_TEXT.max(MAX_MESSAGE as u64) {
+        if length > MAX_TEXT {
             return Err(Error::BadRequest);
         }
         let mut bytes = vec![0; length as usize];
-        let body = self.containers[i].body.as_ref().ok_or(Error::BadRequest)?;
+        let body = self.containers[i].as_ref().and_then(|c| c.body.as_ref()).ok_or(Error::BadRequest)?;
         body.space.read(at, &mut bytes).map_err(|_| Error::BadAddress)?;
         Ok(bytes)
     }
-    /// Copy as much of `data` as fits, and return its whole length.
+    /// Copy as much of `data` as fits, and answer with its whole length.
     fn write_bytes(&mut self, i: usize, at: u64, room: u64, data: &[u8]) -> Answer {
         let n = data.len().min(usize::try_from(room).unwrap_or(usize::MAX));
-        let body = self.containers[i].body.as_mut().ok_or(Error::BadRequest)?;
+        let body = self.containers[i].as_mut().and_then(|c| c.body.as_mut()).ok_or(Error::BadRequest)?;
         body.space.write(at, &data[..n]).map_err(|_| Error::BadAddress)?;
-        Ok(data.len() as u64)
+        Ok(one(data.len() as u64))
     }
 
-    fn launch_request(&mut self, i: usize, a: [u64; 4]) -> Answer {
+    fn launch_request(&mut self, i: usize, a: [u64; 6]) -> Answer {
         let line = String::from_utf8(self.read_bytes(i, a[1], a[2])?).map_err(|_| Error::BadRequest)?;
         let (name, argument) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let app = APPS.iter().find(|app| app.name == name).ok_or(Error::NotFound)?;
-        // A container can only pass on what it holds itself, and the new one gets
-        // no more than its app says it wants.
-        let mut things = Vec::new();
-        let mut channels = app.uses.len() + !app.offers.is_empty() as usize;
-        for slot in (0..64).filter(|s| a[3] >> s & 1 == 1) {
-            match self.containers[i].thing(slot).ok_or(Error::NotAllowed)? {
-                Thing::Container(_) => return Err(Error::NotAllowed),
-                Thing::Console { keyboard } if app.wants.contains(&Kind::Screen) => {
-                    things.push(Thing::Console { keyboard: keyboard && app.wants.contains(&Kind::Keyboard) });
+        const GIFT: usize = size_of::<Gift>();
+        if a[4] > SLOTS as u64 {
+            return Err(Error::BadRequest);
+        }
+        // A container can only pass on what it holds itself, and the new one gets no more
+        // than its app says it wants: of each kind one, and a line for each service by name.
+        let mut things: Vec<(Thing, [u8; abi::NAME])> = Vec::new();
+        for gift in self.read_bytes(i, a[3], a[4] * GIFT as u64)?.chunks_exact(GIFT) {
+            let (slot, name) = gift.split_at(8);
+            let slot = u64::from_le_bytes(slot.try_into().map_err(|_| Error::BadRequest)?);
+            let mut name: [u8; abi::NAME] = name.try_into().map_err(|_| Error::BadRequest)?;
+            let thing = match self.lines().thing(i, usize::try_from(slot).unwrap_or(usize::MAX)) {
+                Thing::Empty | Thing::Child { .. } => return Err(Error::NotAllowed),
+                Thing::Cut => return Err(Error::Closed),
+                Thing::Keyboard if !app.wants.contains(&Kind::Keyboard) => Thing::Screen,
+                thing => thing,
+            };
+            let wanted = match thing {
+                Thing::Line { .. } => app.uses.iter().any(|service| {
+                    let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+                    service.as_bytes() == &name[..end]
+                }) && !things.iter().any(|t| t.1 == name),
+                _ => {
+                    name = [0; abi::NAME];
+                    kind(thing).is_some_and(|k| app.wants.contains(&k)) && !things.iter().any(|t| t.0 == thing)
                 }
-                thing @ Thing::Channel(_) if channels > 0 => {
-                    channels -= 1;
-                    things.push(thing);
-                }
-                thing if app.wants.contains(&thing.kind()) => things.push(thing),
-                _ => {}
+            };
+            if wanted {
+                things.push((thing, name));
             }
         }
-        let slot = self.containers[i].free_slot().ok_or(Error::LimitReached)?;
-        let id = self.launch(self.containers[i].id, app, String::from(argument.trim()), things)?;
-        self.containers[i].slots[slot] = Some(Thing::Container(id));
-        Ok(slot as u64)
+        let slot = self.lines().free_slot(i).ok_or(Error::LimitReached)?;
+        let place = self.launch(Some(i), app, String::from(argument.trim()), things)?;
+        self.lines().put(i, Thing::Child { place });
+        Ok(one(slot as u64))
     }
 
     fn describe_container(&self, n: u64) -> Result<String, Error> {
-        let c = usize::try_from(n).ok().and_then(|n| self.containers.get(n)).ok_or(Error::NotFound)?;
+        let mut all: Vec<&Container> = self.containers.iter().flatten().collect();
+        all.sort_unstable_by_key(|c| c.id);
+        let c = usize::try_from(n).ok().and_then(|n| all.get(n)).ok_or(Error::NotFound)?;
         let doing = match c.state {
             State::Ready => "running",
             State::Reading { .. } => "waiting for you",
-            State::Sleeping { .. } => "sleeping",
+            State::Sleeping => "sleeping",
             State::Waiting { .. } => "waiting for an app",
-            State::Sending(_) => "sending a message",
+            State::Asking { .. } => "waiting for an answer",
             State::Receiving { .. } => "waiting for work",
             State::Ended(_) => "ended",
         };

@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "heap", "hal", "kernel", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -40,6 +40,8 @@ def crate(name):
     check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
 @part
 def heap(): crate("heap")
+@part
+def lines(): crate("lines")
 @part
 def zstd(): crate("zstd")
 
@@ -73,7 +75,7 @@ def services():
     out = vm.run("note " + "x" * 190); check("a long note works", "Noted" in out and "x" * 50 in vm.run("note"), out)
     out = vm.run("pest", "y", limit=60); check("a badly behaved client does no harm", "coped with everything" in out, out)
     check("notes survive it", re.search(r"1 +Call Mum\n +2 +x+$", vm.run("note").replace("\nxxx", "xxx")), vm.run("note"))
-    out = vm.run("breakout channel", "y"); check("attack 'channel' fools nothing", "fooled 0 times" in out, out)
+    out = vm.run("breakout lines", "y"); check("attack 'lines' fools nothing", "fooled 0 times" in out, out)
     check("the service still answers", re.search(r"1 +Call Mum", vm.run("note")))
     out = vm.run("stop notebook", "y"); check("a service can be stopped", "notebook was stopped" in out, out)
     check("and starts again, empty", "You have no notes" in vm.run("note")); vm.close()
@@ -84,7 +86,7 @@ def attacks():
     ends = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
             "stack": "may not change", "null": "isn't its own", "port": "control the computer", "halt": "control the computer",
             "sse": "instruction that isn't allowed", "syscall": "instruction that isn't allowed",
-            "sysenter": "was stopped because it", "memory": "because of a problem"}
+            "sysenter": "was stopped because it", "edition": "another edition", "memory": "because of a problem"}
     for attack, reason in ends.items():
         out = vm.run(f"breakout {attack}", limit=40)
         check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
@@ -94,6 +96,21 @@ def attacks():
     check("an app finds nothing in the processor from the one before", "I found [0, 0, 0, 0]" in out, out); vm.close()
     vm = VM(syscall=True); out = vm.run("breakout syscall", "y")
     check("an app can't use `syscall`, even if the firmware left it on", "isn't allowed" in out and "Hello!" in vm.run("hello"), out); vm.close()
+
+@part
+def family():
+    vm = VM(); vm.run("family", "y"); before = numbers(vm); out = vm.run("family", limit=60)
+    check("apps can't cheat each other", "12 of 12 cheats were caught" in out, out)
+    after = numbers(vm); check("and leave nothing behind", before == after, (before, after)); vm.close()
+
+@part
+def turns():
+    vm = VM(); vm.run("breakout read", "y"); vm.run("start busy")
+    out = vm.run("breakout speed", limit=60); m = re.search(r"took (\d+) cycles", out)
+    check("a question to a service is quick beside a busy app", m and int(m[1]) < 500_000, out)
+    out = vm.run("breakout turns", limit=30); m = re.search(r"I got (\d+)%", out)
+    check("an app that stops just before each tick gets no more than its share", m and int(m[1]) < 60, out)
+    vm.close()
 
 @part
 def limits():
@@ -109,13 +126,13 @@ def limits():
     def fill():
         "Start background apps until there is no room, then stop them all."
         for i in range(80):
-            out = vm.run("start busy")
+            out = vm.run("start busy asleep")
             if "room" in out: break
         answers = "running" in vm.run("status", limit=40)
         for _ in range(i): vm.run("stop busy", limit=40)
         return i, out, answers
     before = numbers(vm); i, out, answers = fill()
-    check("there is a limit on containers", 20 < i < 32 and "There isn't room" in out, (i, out))
+    check("there is a limit on containers", 50 < i < 64 and "There isn't room" in out, (i, out))
     check("the prompt still answers at the limit", answers)
     vm.run("pest", limit=60)
     # The first round leaves the kernel's lists with spare room. A second must add nothing.

@@ -4,20 +4,20 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec::Vec};
-use rt::{say, text::{ACCENT, DIM, PLAIN}, App, Channel, Screen};
+use rt::{say, text::{ACCENT, DIM, PLAIN}, App, Ask, Line, Screen};
 rt::app!(main);
 
-fn main(app: App) {
+fn main(mut app: App) {
     let Some(screen) = app.screen else { return };
-    let Some(disk) = app.channels.first() else {
+    let Some(disk) = app.line("disk") else {
         return say!(screen, "I wasn't allowed to use your disk, so there is nothing I can show.");
     };
-    if let Err(reason) = run(&screen, disk, &app.argument) {
+    if let Err(reason) = run(&screen, &disk, &app.argument) {
         say!(screen, "I can't read the drive: {reason}.");
     }
 }
 
-fn run(screen: &Screen, disk: &Channel, argument: &str) -> Result<(), String> {
+fn run(screen: &Screen, disk: &Line, argument: &str) -> Result<(), String> {
     let size = ask(disk, b"size")?;
     let blocks = u64::from_le_bytes(size.as_slice().try_into().map_err(|_| "the answer made no sense")?);
     match argument {
@@ -51,14 +51,14 @@ fn run(screen: &Screen, disk: &Channel, argument: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn read(disk: &Channel, block: u64) -> Result<Vec<u8>, String> {
+fn read(disk: &Line, block: u64) -> Result<Vec<u8>, String> {
     let mut request = [0; 12];
     request[..4].copy_from_slice(b"read");
     request[4..].copy_from_slice(&block.to_le_bytes());
     ask(disk, &request).and_then(|data| if data.len() == 4096 { Ok(data) } else { Err("the answer made no sense".into()) })
 }
-fn ask(disk: &Channel, request: &[u8]) -> Result<Vec<u8>, String> {
-    let mut answer = disk.call(request).map_err(|_| String::from("its driver has stopped"))?;
+fn ask(disk: &Line, request: &[u8]) -> Result<Vec<u8>, String> {
+    let mut answer = disk.ask(request).map_err(|_| String::from("its driver has stopped"))?;
     match answer.first() {
         Some(0) => {
             answer.remove(0);

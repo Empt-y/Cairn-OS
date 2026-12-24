@@ -26,8 +26,8 @@ impl Context {
         Context { rip: start, rsp: stack, cs: USER_CODE | 3, ss: USER_DATA | 3, rflags: 0x202, ..Default::default() }
     }
     /// The answer to a request.
-    pub fn set_result(&mut self, value: u64) {
-        self.rax = value;
+    pub fn set_answer(&mut self, parts: [u64; 4]) {
+        [self.rax, self.rdi, self.rsi, self.rdx] = parts;
     }
 }
 
@@ -36,7 +36,7 @@ pub enum Fault { Read(u64), Write(u64), Execute(u64), Privileged, BadInstruction
 pub enum Trap {
     /// The app's turn is over.
     Timer,
-    Call { number: u64, args: [u64; 4] },
+    Call { number: u64, args: [u64; 6] },
     Fault(Fault),
 }
 
@@ -57,7 +57,7 @@ pub fn run(context: &mut Context, space: &Space) -> Trap {
             on_timer();
             Trap::Timer
         }
-        CALL => Trap::Call { number: context.rax, args: [context.rdi, context.rsi, context.rdx, context.r10] },
+        CALL => Trap::Call { number: context.rax, args: [context.rdi, context.rsi, context.rdx, context.r10, context.r8, context.r9] },
         SPURIOUS => Trap::Timer,
         14 => {
             let at: u64;

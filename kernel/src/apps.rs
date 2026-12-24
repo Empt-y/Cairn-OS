@@ -3,7 +3,8 @@
 use abi::Kind;
 
 pub struct App { pub name: &'static str, pub about: &'static str, pub wants: &'static [Kind],
-                 /// The service it runs for other apps, and those it would like to use.
+                 /// The service it runs for other apps, and those it would like to use, which are also
+                 /// the names that it gets its lines by.
                  pub offers: &'static str, pub uses: &'static [&'static str], pub file: &'static [u8] }
 
 macro_rules! app {
@@ -20,6 +21,7 @@ macro_rules! app {
     };
 }
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
+const FAMILY: App = app!("family", "", [Screen]);
 pub const APPS: &[App] = &[
     app!("hello", "Says hello and shows what its container holds", [Screen]),
     app!("clock", "Shows the date and time", [Screen, Clock]),
@@ -31,5 +33,7 @@ pub const APPS: &[App] = &[
     app!("busy", "Uses all the processor time it can get", [Screen]),
     app!("breakout", "Tries to escape its container", [Screen], "", ["notes"]),
     app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),
+    app!("family", "Runs apps that cheat each other, to check that they can't", [Screen, Launcher]),
+    App { name: "cousin", about: "One of those, for family to start", uses: &["left", "right"], ..FAMILY },
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
 ];

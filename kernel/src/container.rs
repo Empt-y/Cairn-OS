@@ -1,88 +1,72 @@
 //! A container: one running app, and everything it can reach.
 use crate::elf::{self, LoadError};
-use abi::{Ending, Error, Kind, SLOTS};
+use abi::{Ending, Error, Kind, NAME};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use hal::{Access, AttachError, Device, Context, Frame, MapError, Space, PAGE, USER_START};
+use lines::Thing;
 
 /// 4 MiB each, for now.
 pub const MEMORY_LIMIT: usize = 1024;
 const STACK_PAGES: u64 = 16;
 
-pub type Id = u64;
-
-/// Something a container may use. An app has no other way to name anything
-/// outside itself, so what isn't in its slots doesn't exist for it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Thing { Console { keyboard: bool }, Clock, Launcher, Monitor, Power, Container(Id), Channel(End), Disk(Device) }
-/// One end of a channel. A channel is nothing but its number: it holds no
-/// messages, and is gone when no slot names it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct End { pub channel: u64, pub second: bool }
-impl End {
-    pub fn other(self) -> End {
-        End { second: !self.second, ..self }
-    }
-}
-impl Thing {
-    pub fn kind(self) -> Kind {
-        match self {
-            Thing::Console { keyboard: false } => Kind::Screen,
-            Thing::Console { keyboard: true } => Kind::Keyboard,
-            Thing::Clock => Kind::Clock,
-            Thing::Launcher => Kind::Launcher,
-            Thing::Monitor => Kind::Monitor,
-            Thing::Power => Kind::Power,
-            Thing::Container(_) => Kind::Container,
-            Thing::Channel(_) => Kind::Channel,
-            Thing::Disk(_) => Kind::Disk,
-        }
-    }
+/// Which Kind of thing a slot holds, as apps know it.
+pub fn kind(thing: Thing) -> Option<Kind> {
+    Some(match thing {
+        Thing::Empty => return None,
+        Thing::Cut | Thing::Line { .. } => Kind::Line,
+        Thing::Child { .. } => Kind::Container,
+        Thing::Screen => Kind::Screen,
+        Thing::Keyboard => Kind::Keyboard,
+        Thing::Clock => Kind::Clock,
+        Thing::Launcher => Kind::Launcher,
+        Thing::Monitor => Kind::Monitor,
+        Thing::Power => Kind::Power,
+        Thing::Disk { .. } => Kind::Disk,
+    })
 }
 
+#[derive(Clone, Copy)]
 pub enum State {
     Ready,
     /// Waiting for keys, to put at this address.
     Reading { at: u64, length: usize },
-    Sleeping { since: u64, ticks: u64 },
-    Waiting { slot: usize, id: Id },
-    Sending(Message),
-    /// Waiting for a message on any of these slots (a bit for each).
-    Receiving { slots: u64, at: u64, room: usize },
+    Sleeping,
+    /// Waiting for the child in this slot to end.
+    Waiting { slot: usize, child: usize },
+    /// Its question waits in its own memory until it is taken, and the answer goes to the
+    /// same place. Who it asks is in `Lines`.
+    Asking { at: u64, length: usize, room: usize },
+    /// Waiting for a question, to put at this address.
+    Receiving { at: u64, room: usize },
     /// Over. It keeps no memory; only the ending is left for its parent.
     Ended(Ending),
 }
 
-/// A message that waits in its sender's memory until someone takes it.
-#[derive(Clone, Copy)]
-pub struct Message {
-    pub through: End,
-    pub at: u64,
-    pub length: usize,
-    pub lend: Option<End>,
-    /// Give up if nobody takes it at once.
-    pub now: bool,
-    /// For a CALL: where to receive the answer.
-    pub answer: Option<(usize, usize)>,
-    /// Lower was sent earlier.
-    pub order: u64,
-}
-
+/// A container is known by its place in the kernel's list, which is also its place in
+/// `Lines`, where all that it holds is.
 pub struct Container {
-    pub id: Id,
-    pub parent: Id,
+    /// Never used twice, so it also says who came first.
+    pub id: u64,
+    /// The place of whoever started it. The shell has none.
+    pub parent: Option<usize>,
     pub name: &'static str,
     pub argument: String,
+    /// The names of what it was given at the start, by slot.
+    pub names: Vec<[u8; NAME]>,
     pub state: State,
-    pub slots: Vec<Option<Thing>>,
+    /// When to stop waiting, in ticks.
+    pub until: Option<u64>,
     pub turns: u64,
+    /// Whose question it answered last.
+    pub answered: Option<usize>,
     /// None once it has ended.
     pub body: Option<Body>,
 }
 pub struct Body { pub context: Box<Context>, pub space: Space, next_page: u64 }
 
 impl Container {
-    pub fn new(id: Id, parent: Id, name: &'static str, file: &[u8], argument: String,
-               things: Vec<Thing>) -> Result<Container, Error> {
+    pub fn new(id: u64, parent: Option<usize>, name: &'static str, file: &[u8], argument: String,
+               names: Vec<[u8; NAME]>) -> Result<Container, Error> {
         let mut space = Space::new().ok_or(Error::LimitReached)?;
         // Three areas far apart, each at a random place. Whatever lies between
         // them is unmapped, so running off either end of the stack faults.
@@ -98,71 +82,57 @@ impl Container {
         }
         let context = Box::new(Context::new(start, stack + STACK_PAGES * PAGE as u64));
         Ok(Container {
-            id, parent, name, argument, state: State::Ready, turns: 0,
-            slots: things.into_iter().map(Some).collect(),
+            id, parent, name, argument, names, state: State::Ready, until: None, turns: 0, answered: None,
             body: Some(Body { context, space, next_page: place(1) }),
         })
-    }
-    pub fn thing(&self, slot: u64) -> Option<Thing> {
-        self.slots.get(usize::try_from(slot).ok()?).copied().flatten()
-    }
-    /// A slot for a new thing, if there is room for one more.
-    pub fn free_slot(&mut self) -> Option<usize> {
-        if let Some(i) = self.slots.iter().position(Option::is_none) {
-            return Some(i);
-        }
-        (self.slots.len() < SLOTS).then(|| {
-            self.slots.push(None);
-            self.slots.len() - 1
-        })
-    }
-    pub fn has_free_slot(&self) -> bool {
-        self.slots.len() < SLOTS || self.slots.contains(&None)
     }
     pub fn pages(&self) -> usize {
         self.body.as_ref().map_or(0, |b| b.space.size())
     }
     /// Finish the request it is waiting for.
-    pub fn answer(&mut self, result: Result<u64, Error>) {
+    pub fn answer(&mut self, result: Result<[u64; 4], Error>) {
         self.state = State::Ready;
+        self.until = None;
         if let Some(body) = &mut self.body {
-            body.context.set_result(match result {
-                Ok(value) => value,
-                Err(error) => error as i64 as u64,
-            });
+            body.context.set_answer(result.unwrap_or_else(|error| [error as i64 as u64, 0, 0, 0]));
         }
     }
 }
 
+/// An answer with a single part.
+pub fn one(value: u64) -> [u64; 4] {
+    [value, 0, 0, 0]
+}
+
 impl Body {
     /// The DEVICE requests.
-    pub fn device(&mut self, device: Device, what: u64, value: u64) -> Result<u64, Error> {
+    pub fn device(&mut self, device: Device, what: u64, value: u64) -> Result<[u64; 4], Error> {
         let refuse = |e| match e {
             AttachError::NoMemory => Error::LimitReached,
             AttachError::InUse => Error::Busy,
             AttachError::NoProtection => Error::Unprotected,
         };
         if what == abi::device::OPEN {
-            return self.space.attach(device).map(|_| 0).map_err(refuse);
+            return self.space.attach(device).map(|_| [0; 4]).map_err(refuse);
         }
         if self.space.device() != Some(device) {
             return Err(Error::NotAllowed);
         }
-        match what {
-            abi::device::CONFIG => u8::try_from(value).map(|v| device.config(v) as u64).map_err(|_| Error::BadRequest),
+        Ok(match what {
+            abi::device::CONFIG => one(device.config(u8::try_from(value).map_err(|_| Error::BadRequest)?) as u64),
             abi::device::REGISTERS => {
                 let number = u8::try_from(value).map_err(|_| Error::BadRequest)?;
                 let at = self.next_page;
-                let pages = self.space.map_registers(at, number, self.room()).map_err(|e| match e {
+                let length = self.space.map_registers(at, number, self.room()).map_err(|e| match e {
                     MapError::NoMemory => Error::LimitReached,
                     MapError::BadAddress => Error::BadRequest,
-                })? / PAGE as u64;
-                self.next_page += pages * PAGE as u64;
-                Ok(pages << 48 | at - USER_START)
+                })?;
+                self.next_page += length;
+                [at, length, 0, 0]
             }
-            abi::device::SHARE => self.space.share(value).map_err(refuse),
-            _ => Err(Error::BadRequest),
-        }
+            abi::device::SHARE => one(self.space.share(value).map_err(refuse)?),
+            _ => return Err(Error::BadRequest),
+        })
     }
     /// How many more pages it may have.
     fn room(&self) -> usize {

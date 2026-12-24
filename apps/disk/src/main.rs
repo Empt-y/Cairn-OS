@@ -9,15 +9,12 @@ use rt::{alloc::vec::Vec, App};
 use virtio::{Drive, BLOCK};
 rt::app!(main);
 
-fn main(mut app: App) {
-    if app.channels.is_empty() {
-        return;
-    }
+fn main(app: App) {
     let mut drive = match app.disk {
         Some(disk) => Drive::open(disk),
         None => Err("I found no disk drive that I can use".into()),
     };
-    rt::serve(app.channels.remove(0), |request| {
+    rt::serve(|request| {
         let result = match &mut drive {
             Ok(drive) => answer(drive, request),
             Err(reason) => Err(reason.as_str()),

@@ -1,0 +1,181 @@
+//! Runs random steps, and checks the rules after each one against a much simpler model.
+use lines::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+struct World { seats: Vec<Seat>, slots: Vec<[Thing; SLOTS]>, entries: Vec<[Entry; LINES]> }
+impl World {
+    fn new() -> World {
+        let mut w = World { seats: vec![Seat::EMPTY; PLACES], slots: vec![[Thing::Empty; SLOTS]; PLACES], entries: vec![[Entry::Free; LINES]; PLACES] };
+        (0..6).for_each(|p| w.lines().enter(p));
+        w
+    }
+    fn lines(&mut self) -> Lines<'_> {
+        Lines { seats: &mut self.seats, slots: &mut self.slots, entries: &mut self.entries }
+    }
+}
+
+#[test]
+fn an_answer_reaches_its_asker_only() {
+    let mut w = World::new();
+    let mut l = w.lines();
+    let slot = l.make(0, 7).unwrap();
+    for client in [1, 2] {
+        assert_eq!(l.put(client, l.thing(0, slot)), Some(0));
+        assert_eq!(l.ask(client, 0, None, client as u64), Ok(0));
+    }
+    assert_eq!(l.next(0), Some(1));
+    assert_eq!(l.take(2, 1), Err(Refusal::NotWaiting)); // it was for another
+    let taken = l.take(0, 1).unwrap();
+    assert_eq!(taken, Taken { number: 7, serial: 1, lent: None });
+    assert_eq!(l.answer(2, 1, 1, None), Err(Refusal::NotWaiting)); // it holds the same line
+    assert_eq!(l.answer(0, 2, 1, None), Err(Refusal::NotWaiting)); // not taken yet
+    assert_eq!(l.answer(0, 1, 2, None), Err(Refusal::NotWaiting));
+    let screen = l.put(0, Thing::Screen);
+    assert_eq!(l.answer(0, 1, 1, screen), Err(Refusal::NotAllowed)); // only lines travel
+    assert_eq!(l.answer(0, 1, 1, None), Ok(None));
+    assert_eq!(l.answer(0, 1, 1, None), Err(Refusal::NotWaiting)); // once is enough
+    // The asker ends, another moves in and asks. The answer to the first can't reach it.
+    let old = l.take(0, 2).unwrap().serial;
+    l.leave(2);
+    l.enter(2);
+    let again = l.put(2, l.thing(0, slot)).unwrap();
+    l.ask(2, again, None, 9).unwrap();
+    l.take(0, 2).unwrap();
+    assert_eq!(l.answer(0, 2, old, None), Err(Refusal::NotWaiting));
+}
+
+#[test]
+fn a_cut_line_is_cut_for_all() {
+    let mut w = World::new();
+    let mut l = w.lines();
+    let (a, b) = (l.make(0, 1).unwrap(), l.make(0, 2).unwrap());
+    for client in 1..5 {
+        l.put(client, l.thing(0, a));
+        l.put(client, l.thing(0, b));
+    }
+    l.ask(1, 0, None, 1).unwrap();
+    l.ask(2, 1, None, 2).unwrap();
+    l.ask(3, 0, None, 3).unwrap();
+    l.take(0, 3).unwrap();
+    l.cut(0, 1).unwrap();
+    assert_eq!(l.wait(1), Wait::Closed);
+    assert_eq!(l.next(0), Some(2));
+    assert_eq!(l.answer(0, 3, 1, None), Ok(None)); // taken before the cut
+    for client in 1..5 {
+        assert_eq!(l.thing(client, 0), Thing::Cut);
+        assert!(matches!(l.thing(client, 1), Thing::Line { .. }));
+    }
+    l.stop_waiting(1);
+    assert_eq!(l.ask(1, 0, None, 4), Err(Refusal::Closed));
+}
+
+#[test]
+fn the_last_copy_is_noticed() {
+    let mut w = World::new();
+    let mut l = w.lines();
+    let slot = l.make(0, 5).unwrap();
+    l.put(1, l.thing(0, slot));
+    l.close(0, slot);
+    assert_eq!(l.dropped(0), None);
+    l.leave(1);
+    assert_eq!(l.dropped(0), Some(5));
+    assert_eq!(l.dropped(0), None);
+    // A number that is made again before it was told of isn't dropped any more.
+    let slot = l.make(0, 5).unwrap();
+    l.close(0, slot);
+    l.make(0, 5).unwrap();
+    assert_eq!(l.dropped(0), None);
+}
+
+#[test]
+fn nobody_waits_in_a_circle() {
+    let mut w = World::new();
+    let mut l = w.lines();
+    let own: Vec<_> = (0..3).map(|p| l.make(p, 1).unwrap()).collect();
+    for p in 0..3 {
+        l.put(p, l.thing((p + 1) % 3, own[(p + 1) % 3]));
+    }
+    assert_eq!(l.ask(0, 0, None, 1), Err(Refusal::Circle));
+    assert_eq!(l.ask(0, 1, None, 1), Ok(1));
+    assert_eq!(l.ask(1, 1, None, 2), Ok(2));
+    assert_eq!(l.ask(2, 1, None, 3), Err(Refusal::Circle));
+}
+
+/// Checks every rule on millions of random states.
+#[test]
+fn random_steps_keep_the_rules() {
+    let mut seed = 1u64;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    for round in 0..300 {
+        let mut w = World::new();
+        // Who may hold which line, by (service, number), as given by the steps themselves.
+        let mut given: BTreeMap<(usize, u64), BTreeSet<usize>> = BTreeMap::new();
+        for step in 0..400u64 {
+            let (who, other, slot, number) = (random(6), random(6), random(5), random(4) as u64);
+            let named = |w: &World, who: usize, slot: usize| match w.slots[who][slot] {
+                Thing::Line { to, entry } => match w.entries[to][entry] {
+                    Entry::Held { number } => Some((to, number)),
+                    e => panic!("a line to {e:?}"),
+                },
+                _ => None,
+            };
+            let holds_before = named(&w, who, slot);
+            let mut l = w.lines();
+            match random(10) {
+                0 if l.make(who, number).is_ok() => { given.entry((who, number)).or_default().insert(who); }
+                1 if l.cut(who, number).is_ok() => { given.remove(&(who, number)); }
+                2 => l.close(who, slot),
+                3 | 4 if l.wait(who) == Wait::Nothing => { let _ = l.ask(who, slot, (random(2) == 0).then(|| random(5)), step); }
+                5 | 6 => if let Some(asker) = l.next(who) {
+                    if let Wait::Asking { lend, .. } = l.wait(asker) {
+                        let lent = lend.and_then(|s| named(&w, asker, s));
+                        if let Ok(taken) = w.lines().take(who, asker) {
+                            assert_eq!(taken.lent.is_some(), lent.is_some());
+                            if let Some(line) = lent { given.get_mut(&line).unwrap().insert(who); }
+                        }
+                    }
+                },
+                7 | 8 => {
+                    let serial = l.seats[other].asked;
+                    let owed = l.wait(other) == Wait::Asked { by: who };
+                    let got = l.answer(who, other, serial, Some(slot));
+                    assert!(owed || got == Err(Refusal::NotWaiting));
+                    if let Ok(Some(_)) = got { given.get_mut(&holds_before.unwrap()).unwrap().insert(other); }
+                }
+                9 if random(6) == 0 => {
+                    l.leave(who);
+                    l.enter(who);
+                    given.retain(|line, _| line.0 != who);
+                    given.values_mut().for_each(|holders| { holders.remove(&who); });
+                }
+                _ => { l.dropped(who); if l.wait(who) == Wait::Closed { l.stop_waiting(who) } }
+            }
+            // Nobody has a line that nobody gave, and each leads to a row that is in use.
+            let mut held = BTreeSet::new();
+            for p in 0..PLACES {
+                for s in 0..SLOTS {
+                    if let Some(line) = named(&w, p, s) {
+                        assert!(given.get(&line).is_some_and(|h| h.contains(&p)), "round {round}, step {step}: {p} has {line:?}");
+                        held.insert(line);
+                    }
+                }
+                for e in w.entries[p] {
+                    if let Entry::Held { number } = e { assert!(held.contains(&(p, number)) || (0..PLACES).any(|q| (0..SLOTS).any(|s| named(&w, q, s) == Some((p, number))))); }
+                }
+                // Whoever waits, waits for someone who is there, and not for itself.
+                let (mut at, mut steps) = (p, 0);
+                while let Wait::Asking { to, .. } | Wait::Asked { by: to } = w.seats[at].wait {
+                    assert!(w.seats[to].open && to != p, "round {round}, step {step}");
+                    at = to;
+                    steps += 1;
+                    assert!(steps <= PLACES);
+                }
+            }
+        }
+    }
+}

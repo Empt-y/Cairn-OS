@@ -3,12 +3,12 @@
 #![no_main]
 
 use rt::alloc::{format, string::String};
-use rt::{say, text::{ACCENT, PLAIN}, App, Channel, Error};
+use rt::{say, text::{ACCENT, PLAIN}, App, Ask, Error, Line};
 rt::app!(main);
 
-fn main(app: App) {
+fn main(mut app: App) {
     let Some(screen) = app.screen else { return };
-    let Some(notes) = app.channels.first() else {
+    let Some(notes) = app.line("notes") else {
         say!(screen, "I wasn't allowed to use your notes, so there is nothing I can do.");
         return;
     };
@@ -16,7 +16,7 @@ fn main(app: App) {
     let result = match (verb, rest.trim()) {
         ("", _) => {
             let mut n = 0;
-            while let Ok(note) = ask(notes, &format!("get {}", n + 1)) {
+            while let Ok(note) = ask(&notes, &format!("get {}", n + 1)) {
                 n += 1;
                 say!(screen, "  {ACCENT}{n:>3}{PLAIN}  {note}");
             }
@@ -25,8 +25,8 @@ fn main(app: App) {
             }
             return;
         }
-        ("remove", n) if n.parse::<usize>().is_ok() => ask(notes, &format!("remove {n}")).map(|note| format!("Removed: {note}")),
-        _ => ask(notes, &format!("add {}", app.argument)).map(|_| "Noted.".into()),
+        ("remove", n) if n.parse::<usize>().is_ok() => ask(&notes, &format!("remove {n}")).map(|note| format!("Removed: {note}")),
+        _ => ask(&notes, &format!("add {}", app.argument)).map(|_| "Noted.".into()),
     };
     match result {
         Ok(message) => say!(screen, "{message}"),
@@ -34,8 +34,8 @@ fn main(app: App) {
     }
 }
 
-fn ask(notes: &Channel, request: &str) -> Result<String, String> {
-    let answer = notes.call(request.as_bytes()).map_err(|e| match e {
+fn ask(notes: &Line, request: &str) -> Result<String, String> {
+    let answer = notes.ask(request.as_bytes()).map_err(|e| match e {
         Error::Closed => String::from("the notebook has stopped"),
         _ => String::from("the notebook didn't answer"),
     })?;

@@ -3,46 +3,41 @@
 #![no_main]
 
 use rt::alloc::{format, vec};
-use rt::{say, App, Channel, Error};
+use rt::{say, App, Ask, Error, Line, MAX_MESSAGE};
 rt::app!(main);
 
 fn main(mut app: App) {
     let Some(screen) = app.screen else { return };
-    if app.channels.is_empty() {
-        return;
-    }
-    let notes = app.channels.remove(0);
+    let Some(notes) = app.line("notes") else { return };
     // Its own rubbish goes after your notes, so that it can clear up without touching them.
-    let first = (1..).find(|n| !notes.call(format!("get {n}").as_bytes()).is_ok_and(|a| a.starts_with(b"ok"))).unwrap_or(1);
+    let first = (1..).find(|n| !notes.ask(format!("get {n}").as_bytes()).is_ok_and(|a| a.starts_with(b"ok"))).unwrap_or(1);
     let mut wrong = 0;
     let mut expect = |ok: bool| if !ok { wrong += 1 };
-    // Ask without ever listening for the answers.
+    // Ask without room for the answers.
     for _ in 0..200 {
-        expect(notes.send(b"add spam").is_ok());
+        expect(notes.question(b"add spam").room(0).send().is_err_and(|e| e == Error::TooBig));
     }
     for _ in 0..200 {
-        expect(notes.call(format!("remove {first}").as_bytes()) == Ok(b"ok spam".to_vec()));
+        expect(notes.ask(format!("remove {first}").as_bytes()) == Ok(b"ok spam".to_vec()));
     }
     // Nonsense, nothing at all, and the longest message.
-    expect(notes.call(&[0xFF; 100]).is_ok_and(|a| a.starts_with(b"no")));
-    expect(notes.call(b"").is_ok_and(|a| a.starts_with(b"no")));
-    expect(notes.call(&vec![b'x'; 4160]).is_ok_and(|a| a.starts_with(b"no")));
-    expect(notes.call(&vec![b'x'; 4161]) == Err(Error::BadRequest));
-    // Push channels at it that it never asked for.
-    if let Ok((a, _b)) = Channel::pair() {
-        for _ in 0..100 {
-            expect(notes.send_with(b"get 1", &a).is_ok());
+    expect(notes.ask(&[0xFF; 100]).is_ok_and(|a| a.starts_with(b"no")));
+    expect(notes.ask(b"").is_ok_and(|a| a.starts_with(b"no")));
+    expect(notes.ask(&vec![b'x'; MAX_MESSAGE]).is_ok_and(|a| a.starts_with(b"no")));
+    expect(notes.ask(&vec![b'x'; MAX_MESSAGE + 1]) == Err(Error::TooBig));
+    // Push lines at it that it never asked for.
+    if let Ok(line) = Line::new(1) {
+        for _ in 0..200 {
+            expect(notes.question(b"get 1").lend(&line).send().is_ok());
         }
-        // Nobody else holds the other end, so waiting would be for ever.
-        expect(a.send(b"anyone?") == Err(Error::Closed));
     }
-    // Use up every slot with channels, and get them all back.
+    // Use up every slot with lines, and get them all back.
     for _ in 0..3 {
         let mut hoard = vec![];
-        while let Ok(pair) = Channel::pair() {
-            hoard.push(pair);
+        while let Ok(line) = Line::new(1) {
+            hoard.push(line);
         }
-        expect(hoard.len() >= 14);
+        expect(hoard.len() >= 60);
     }
     say!(screen, "{}", if wrong == 0 { "The service coped with everything." } else { "Something went wrong." });
 }

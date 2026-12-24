@@ -1,30 +1,36 @@
 //! The contract between apps and the kernel: every request an app can make.
 #![no_std]
 
-/// Request numbers. An app puts one in RAX, arguments in RDI, RSI, RDX, R10,
-/// and executes `int 0x80`. The answer comes back in RAX; negative is an Error.
+/// Which edition of this contract an app was built for. Every request says it, so a kernel
+/// can serve apps of several editions, and refuses what it doesn't know.
+pub const EDITION: u64 = 2;
+
+/// Request numbers. An app puts EDITION << 16 | one of these in RAX, arguments in RDI, RSI,
+/// RDX, R10, R8 and R9, and executes `int 0x80`. RAX comes back as the first part of the
+/// answer, or as an Error if negative. RDI, RSI and RDX have the other parts, or zero.
 pub mod call {
     /// (code) End this container.
     pub const EXIT: u64 = 0;
     /// (console, address, length)
     pub const WRITE: u64 = 1;
-    /// (console, address, length) Waits for at least one key; returns the count.
+    /// (console, address, length) Waits for at least one key; answers with the count.
     pub const READ: u64 = 2;
-    /// (milliseconds)
+    /// (milliseconds) With 0, only lets others have a turn.
     pub const SLEEP: u64 = 3;
-    /// (pages) More memory, zeroed; returns its address.
+    /// (pages) More memory, zeroed; answers with its address.
     pub const GROW: u64 = 4;
     /// (clock, address of 7 bytes): year low, year high, month, day, hour, minute, second
     pub const TIME: u64 = 5;
-    /// (launcher, address, length, slots) Start the app named by the first word;
-    /// the rest is its argument. `slots` has a bit for each of the caller's own
-    /// slots to share. Returns a slot for the new container.
+    /// (launcher, address, length, gifts, count) Start the app named by the first word; the
+    /// rest is its argument. `gifts` is the address of a list of Gift: what it gets of ours.
+    /// Answers with a slot for the new container, through which it can be asked things.
     pub const LAUNCH: u64 = 6;
-    /// (container) Waits until it ends, then returns an Ending and frees the slot.
+    /// (container) Waits until it ends, then answers with an Ending and frees the slot.
     pub const WAIT: u64 = 7;
     /// (container)
     pub const STOP: u64 = 8;
-    /// (slot) Which Kind of thing the slot holds.
+    /// (slot, address of NAME bytes, or 0) Which Kind of thing the slot holds. If it was
+    /// given at the start, its name is put at the address.
     pub const DESCRIBE: u64 = 9;
     /// (monitor, index, address, length) A line about the nth running container.
     pub const CONTAINER: u64 = 10;
@@ -36,66 +42,51 @@ pub mod call {
     pub const POWER: u64 = 13;
     /// (monitor, 0 = free or 1 = total) Memory in KiB.
     pub const MEMORY: u64 = 14;
-    /// () Make a channel. Returns the slots of its two ends: first | second << 8.
-    pub const CHANNEL: u64 = 15;
-    /// (channel, address, length, options) Waits until the other end takes it.
-    /// Options: 0, or 1 + a slot whose channel to pass along, plus NOW.
-    pub const SEND: u64 = 16;
-    /// (slots, address, room) Wait for a message on any of the channels whose
-    /// bits are set. Returns a Received.
+    /// (number) Make a line that leads here. The number comes with every question that is
+    /// asked through it, and can't be 0. Answers with its slot.
+    pub const LINE: u64 = 15;
+    /// (line or container, address, length, room, slot + 1 of a line to lend or 0,
+    /// milliseconds or 0) Ask, and wait for the answer, which goes to the same address.
+    /// Without a time limit, it waits for as long as the other one lives.
+    /// Answers with (length, slot + 1 of a line that came along or 0).
+    pub const ASK: u64 = 16;
+    /// (address, room, milliseconds or 0) Wait for a question. Answers with (length, the
+    /// line's number, who asks, slot + 1 of a line that came along or 0). Number 0 is from
+    /// whoever started this container. If nobody asks (0), then nobody holds the line with
+    /// this number any more.
     pub const RECEIVE: u64 = 17;
-    /// (channel, address, length, room) Send, then wait for the answer in the same
-    /// place. As one step, so that whoever answers never has to wait.
-    pub const CALL: u64 = 18;
+    /// (who asks, address, length, slot + 1 of a line to lend or 0) Answer a question that
+    /// was received. If this fails, whoever asked is told, and doesn't wait any longer.
+    pub const ANSWER: u64 = 18;
     /// (slot) Give up what the slot holds.
     pub const CLOSE: u64 = 19;
     /// (disk, what, value) For drivers. Taking hold of the device comes first.
     pub const DEVICE: u64 = 20;
+    /// (number) Cut a line that leads here, for everyone who has it.
+    pub const CUT: u64 = 21;
 }
+/// Something that a new app gets from whoever starts it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Gift {
+    pub slot: u64,
+    /// For a line: the service that the app knows it as. Zeros fill it up.
+    pub name: [u8; NAME],
+}
+pub const NAME: usize = 16;
 /// What DEVICE can do.
 pub mod device {
     /// Take hold of the device. Fails if another driver has it.
     pub const OPEN: u64 = 0;
     /// (offset) Read one of the numbers that describe it.
     pub const CONFIG: u64 = 1;
-    /// (group) Map a group of its registers; returns size << 48 | address - USER_START,
-    /// with the size in pages.
+    /// (group) Map a group of its registers. Answers with (address, length).
     pub const REGISTERS: u64 = 2;
     /// (address) Let it use this page of ours; returns the device's address for it.
     pub const SHARE: u64 = 3;
 }
-/// Where containers' memory begins.
-pub const USER_START: u64 = 0x4000_0000_0000;
-/// For SEND: fail with Busy if the other end isn't waiting right now.
-pub const NOW: u64 = 1 << 8;
-/// The longest message: a page, and some room to say what it is.
-pub const MAX_MESSAGE: usize = 4096 + 64;
-
-/// What RECEIVE and CALL answer with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Received {
-    /// The slot of the channel that it came through.
-    pub from: usize,
-    pub length: usize,
-    /// The slot of a channel that came with it.
-    pub channel: Option<usize>,
-    /// Not a message: nobody is left at the other end.
-    pub closed: bool,
-}
-impl Received {
-    pub fn encode(self) -> u64 {
-        self.length as u64 | (self.from as u64) << 16 | (self.channel.map_or(0, |c| c as u64 + 1)) << 24
-            | (self.closed as u64) << 32
-    }
-    pub fn decode(value: u64) -> Received {
-        Received {
-            from: (value >> 16 & 0xFF) as usize,
-            length: (value & 0xFFFF) as usize,
-            channel: (value >> 24 & 0xFF).checked_sub(1).map(|c| c as usize),
-            closed: value >> 32 & 1 == 1,
-        }
-    }
-}
+/// The longest question or answer.
+pub const MAX_MESSAGE: usize = 60 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
@@ -110,12 +101,18 @@ pub enum Error {
     /// Ctrl+C was pressed while waiting.
     Interrupted = -5,
     BadRequest = -6,
-    /// Nobody is left at the channel's other end.
+    /// The line was cut, or whoever was at the other end has ended.
     Closed = -7,
-    /// The other end isn't waiting for a message.
+    /// Another driver has the device.
     Busy = -8,
     /// This computer can't keep a device within bounds.
     Unprotected = -9,
+    /// The message is longer than there is room for. An answer like that is lost.
+    TooBig = -10,
+    /// The time limit passed.
+    TimedOut = -11,
+    /// The one asked is itself waiting for us.
+    Circle = -12,
 }
 impl Error {
     pub fn from_code(code: i64) -> Error {
@@ -128,6 +125,9 @@ impl Error {
             -7 => Error::Closed,
             -8 => Error::Busy,
             -9 => Error::Unprotected,
+            -10 => Error::TooBig,
+            -11 => Error::TimedOut,
+            -12 => Error::Circle,
             _ => Error::BadRequest,
         }
     }
@@ -150,8 +150,8 @@ pub enum Kind {
     Power = 32,
     /// A container this one started.
     Container = 64,
-    /// One end of a channel to another container.
-    Channel = 128,
+    /// Leads to another container.
+    Line = 128,
     /// A disk drive, for its driver.
     Disk = 256,
 }
@@ -166,7 +166,7 @@ impl Kind {
         (Kind::Disk, "control the disk drive"),
     ];
 }
-pub const SLOTS: usize = 32;
+pub const SLOTS: usize = 64;
 
 /// Why a container ended. Encoded as reason << 32 | exit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +181,8 @@ pub enum Ending {
     OtherFault,
     /// It aimed its device at memory that isn't its own.
     DeviceOutside,
+    /// It was built for another edition of the requests.
+    OtherEdition,
 }
 impl Ending {
     pub fn encode(self) -> u64 {
@@ -194,6 +196,7 @@ impl Ending {
             Ending::BadInstruction => 6 << 32,
             Ending::OtherFault => 7 << 32,
             Ending::DeviceOutside => 8 << 32,
+            Ending::OtherEdition => 9 << 32,
         }
     }
     pub fn decode(value: u64) -> Ending {
@@ -206,6 +209,7 @@ impl Ending {
             5 => Ending::Privileged,
             6 => Ending::BadInstruction,
             8 => Ending::DeviceOutside,
+            9 => Ending::OtherEdition,
             _ => Ending::OtherFault,
         }
     }

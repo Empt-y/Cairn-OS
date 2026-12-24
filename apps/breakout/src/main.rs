@@ -4,7 +4,8 @@
 #![no_main]
 
 use core::arch::asm;
-use rt::{alloc::vec::Vec, say, App, Lend};
+use abi::call;
+use rt::{alloc::vec::Vec, say, App, Ask};
 rt::app!(main);
 
 pub const ATTACKS: &[(&str, &str)] = &[
@@ -22,11 +23,15 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("sysenter", "enter the kernel by an older way"),
     ("slots", "use permissions it wasn't given"),
     ("pointer", "trick the kernel into writing for it"),
-    ("channel", "misuse messages to another app"),
+    ("lines", "misuse messages to another app"),
+    ("edition", "use requests of another edition"),
+    ("speed", "slow down a service, or measure it"),
+    ("turns", "get more than its share of the processor"),
     ("memory", "use up all the memory"),
 ];
 
-fn main(app: App) {
+fn main(mut app: App) {
+    let notes = app.line("notes");
     let Some(screen) = app.screen else { return };
     let Some((name, about)) = ATTACKS.iter().find(|a| a.0 == app.argument) else {
         say!(screen, "Choose an attack, such as: breakout read\n");
@@ -65,10 +70,10 @@ fn main(app: App) {
                 // Every request, on every slot, as if it held whatever is needed.
                 let mut got = 0;
                 let mut buffer = [0u8; 64];
-                for number in [abi::call::READ, abi::call::TIME, abi::call::LAUNCH, abi::call::WAIT, abi::call::STOP,
+                for number in [abi::call::DEVICE, abi::call::READ, abi::call::TIME, abi::call::LAUNCH, abi::call::WAIT, abi::call::STOP,
                                abi::call::CONTAINER, abi::call::APP, abi::call::POWER, abi::call::MEMORY] {
                     for slot in (0..70).chain([u64::MAX, 1 << 63]) {
-                        if request(number, slot, buffer.as_mut_ptr() as u64, 0, 64) >= 0 { got += 1 }
+                        if request(number, [slot, buffer.as_mut_ptr() as u64, 0, 64, 0, 0]) >= 0 { got += 1 }
                     }
                 }
                 say!(screen, "{got} of them worked.");
@@ -78,43 +83,83 @@ fn main(app: App) {
                 let mut fooled = 0;
                 for at in [0, 0x10_0000, own, 0x4000_0000_0000, u64::MAX - 3, 1 << 63, 0xFFFF_8000_0000_0000] {
                     // Ask the kernel to read from there, and to write its answer there.
-                    if at != own && request(abi::call::WRITE, 0, at, 8, 0) >= 0 { fooled += 1 }
-                    if request(abi::call::ARGUMENT, at, 64, 0, 0) >= 0 { fooled += 1 }
+                    if at != own && request(abi::call::WRITE, [0, at, 8, 0, 0, 0]) >= 0 { fooled += 1 }
+                    if request(abi::call::ARGUMENT, [at, 64, 0, 0, 0, 0]) >= 0 { fooled += 1 }
                 }
                 for length in [1 << 13, 1 << 40, u64::MAX] {
-                    if request(abi::call::WRITE, 0, own, length, 0) >= 0 { fooled += 1 }
-                    if request(abi::call::GROW, length, 0, 0, 0) >= 0 { fooled += 1 }
+                    if request(abi::call::WRITE, [0, own, length, 0, 0, 0]) >= 0 { fooled += 1 }
+                    if request(abi::call::GROW, [length, 0, 0, 0, 0, 0]) >= 0 { fooled += 1 }
                 }
                 say!(screen, "The kernel was fooled {fooled} times.");
             }
-            "channel" => {
-                let Some(line) = app.channels.first() else { return say!(screen, "This attack needs a service to talk to.") };
-                let line = line.slot().trailing_zeros() as u64;
+            "lines" => {
+                if notes.is_none() { return say!(screen, "This attack needs a service to talk to.") }
+                // The one line that it has.
+                let line = (0..64).find(|s| request(call::DESCRIBE, [*s, 0, 0, 0, 0, 0]) == abi::Kind::Line as i64).unwrap_or(0);
                 let own = main as fn(App) as usize as u64;
+                let mut buffer = [0u8; 64];
+                let good = buffer.as_mut_ptr() as u64;
                 let mut fooled = 0;
                 let mut expect_refusal = |answer: i64| if answer >= 0 { fooled += 1 };
                 for bad in [0, 0x10_0000, 0x4000_0000_0000, u64::MAX - 3, 0xFFFF_8000_0000_0000] {
-                    // Send what isn't ours, and have an answer put where it may not go.
-                    expect_refusal(request(abi::call::SEND, line, bad, 8, 0));
-                    expect_refusal(request(abi::call::CALL, line, bad, 0, 64));
+                    // Ask with what isn't ours, and have an answer put where it may not go.
+                    expect_refusal(request(call::ASK, [line, bad, 8, 64, 0, 0]));
+                    expect_refusal(request(call::ASK, [line, bad, 0, 64, 0, 0]));
                 }
-                expect_refusal(request(abi::call::CALL, line, own, 8, 64)); // over our own code
-                for length in [4161, 1 << 32, u64::MAX] {
-                    expect_refusal(request(abi::call::SEND, line, own, length, 0));
-                    expect_refusal(request(abi::call::CALL, line, own, 8, length));
+                expect_refusal(request(call::ASK, [line, own, 8, 64, 0, 0])); // over our own code
+                for length in [abi::MAX_MESSAGE as u64 + 1, 1 << 32, u64::MAX] {
+                    expect_refusal(request(call::ASK, [line, good, length, 64, 0, 0]));
+                    expect_refusal(request(call::ASK, [line, good, 8, length, 0, 0]));
                 }
                 // Pass on the screen, and slots that hold nothing.
-                for lend in [1, 20, 255] {
-                    expect_refusal(request(abi::call::SEND, line, own, 8, lend));
+                for lend in [1, 20, 255, 1 << 32, u64::MAX] {
+                    expect_refusal(request(call::ASK, [line, good, 8, 64, lend, 0]));
                 }
                 for slot in (0..line).chain(line + 1..70).chain([1 << 32, u64::MAX]) {
-                    expect_refusal(request(abi::call::SEND, slot, own, 8, 0));
-                    expect_refusal(request(abi::call::CALL, slot, own, 8, 64));
+                    expect_refusal(request(call::ASK, [slot, good, 8, 64, 0, 0]));
                 }
-                for slots in [0, 1, 1 << 40, u64::MAX] {
-                    expect_refusal(request(abi::call::RECEIVE, slots, own, 64, 0));
+                // Answer what nobody asked us, cut what isn't ours, and make our parent's line.
+                for asker in (0..70).chain((1..40).map(|n| n << 8)).chain([1 << 63, u64::MAX]) {
+                    expect_refusal(request(call::ANSWER, [asker, good, 8, 0, 0, 0]));
                 }
+                for number in [0, 1, u64::MAX] {
+                    expect_refusal(request(call::CUT, [number, 0, 0, 0, 0, 0]));
+                }
+                expect_refusal(request(call::LINE, [0; 6]));
                 say!(screen, "The kernel was fooled {fooled} times.");
+            }
+            "edition" => {
+                asm!("int 0x80", inout("rax") abi::call::DESCRIBE | 1 << 16 => _, inout("rdi") 0u64 => _, out("rsi") _, out("rdx") _);
+            }
+            "speed" => {
+                let Some(notes) = notes else { return say!(screen, "This attack needs a service to talk to.") };
+                let start = core::arch::x86_64::_rdtsc();
+                for _ in 0..1000 {
+                    let _ = notes.ask(b"get 1");
+                }
+                say!(screen, "A question took {} cycles.", (core::arch::x86_64::_rdtsc() - start) / 1000);
+            }
+            "turns" => {
+                // Ticks come 100 times a second. Find out how long that is, then work for
+                // most of it, and give the turn away just before the tick.
+                let now = || core::arch::x86_64::_rdtsc();
+                let start = now();
+                rt::sleep(200);
+                let tick = (now() - start) / 20;
+                rt::sleep(10);
+                let (start, mut worked) = (now(), 0);
+                while now() - start < tick * 200 {
+                    let mut last = now();
+                    let turn = last;
+                    while last - turn < tick * 9 / 10 {
+                        let next = now();
+                        // A longer gap means that others had a turn.
+                        if next - last < tick / 10 { worked += next - last }
+                        last = next;
+                    }
+                    rt::sleep(0);
+                }
+                say!(screen, "I got {}% of the time.", worked / (tick * 2));
             }
             _ => {
                 let mut hoard: Vec<Vec<u8>> = Vec::new();
@@ -133,9 +178,12 @@ fn dive(n: u64) -> u64 {
     let big = core::hint::black_box([n; 100]);
     dive(n + 1) + big[(n % 100) as usize]
 }
-fn request(number: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
+fn request(number: u64, a: [u64; 6]) -> i64 {
     let answer: i64;
     // SAFETY: the kernel should refuse whatever is wrong with these.
-    unsafe { asm!("int 0x80", inout("rax") number as i64 => answer, in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d) };
+    unsafe {
+        asm!("int 0x80", inout("rax") (abi::EDITION << 16 | number) as i64 => answer, inout("rdi") a[0] => _, inout("rsi") a[1] => _,
+             inout("rdx") a[2] => _, in("r10") a[3], in("r8") a[4], in("r9") a[5])
+    };
     answer
 }

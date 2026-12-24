@@ -33,6 +33,8 @@ impl Access {
 pub enum MapError { NoMemory, BadAddress }
 #[derive(Debug)]
 pub struct OutsideContainer;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wrong { From, To }
 
 fn index(address: u64, level: u32) -> usize {
     (address >> (12 + 9 * level)) as usize & 511
@@ -146,6 +148,21 @@ impl Space {
             let (frame, _) = self.pages.get(&(here - offset as u64)).ok_or(OutsideContainer)?;
             let n = (PAGE - offset).min(out.len() - done);
             out[done..done + n].copy_from_slice(&frame.bytes()[offset..offset + n]);
+            done += n;
+        }
+        Ok(())
+    }
+    /// Copy from one container straight into another. Says which of the two was wrong.
+    pub fn copy(from: &Space, at: u64, to: &mut Space, put: u64, length: usize) -> Result<(), Wrong> {
+        let mut done = 0;
+        while done < length {
+            let here = at.checked_add(done as u64).ok_or(Wrong::From)?;
+            // Up to the end of the page that it comes from.
+            let offset = here as usize % PAGE;
+            let (frame, _) = from.pages.get(&(here - offset as u64)).ok_or(Wrong::From)?;
+            let n = (PAGE - offset).min(length - done);
+            let put = put.checked_add(done as u64).ok_or(Wrong::To)?;
+            to.write(put, &frame.bytes()[offset..offset + n]).map_err(|_| Wrong::To)?;
             done += n;
         }
         Ok(())

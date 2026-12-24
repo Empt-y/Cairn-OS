@@ -11,12 +11,9 @@ rt::app!(main);
 
 const MOST: usize = 500;
 
-fn main(mut app: App) {
-    if app.channels.is_empty() {
-        return;
-    }
+fn main(_: App) {
     let mut notes: Vec<String> = Vec::new();
-    rt::serve(app.channels.remove(0), |request| answer(&mut notes, request).into_bytes());
+    rt::serve(|request| answer(&mut notes, request).into_bytes());
 }
 
 fn answer(notes: &mut Vec<String>, request: &[u8]) -> String {

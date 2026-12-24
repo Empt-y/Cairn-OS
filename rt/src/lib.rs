@@ -4,23 +4,30 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub extern crate alloc;
-pub use abi::{key, text, Ending, Error, Kind};
+pub use abi::{key, text, Ending, Error, Gift, Kind, MAX_MESSAGE};
 
-use abi::{call, device, Received, MAX_MESSAGE, NOW, SLOTS};
+use abi::{call, device, EDITION, NAME, SLOTS};
 use alloc::{string::String, vec, vec::Vec};
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 
-fn request(number: u64, a: u64, b: u64, c: u64, d: u64) -> Result<u64, Error> {
-    let answer: i64;
+type Parts = [u64; 4];
+fn request(number: u64, a: [u64; 6]) -> Result<Parts, Error> {
+    let (mut first, mut more) = ((EDITION << 16 | number) as i64, [a[0], a[1], a[2]]);
     // SAFETY: the kernel only writes to memory that the callers below lend it,
-    // and keeps every register but RAX.
+    // and to these four registers.
     unsafe {
-        core::arch::asm!("int 0x80", inout("rax") number as i64 => answer,
-                         in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d, options(nostack))
+        core::arch::asm!("int 0x80", inout("rax") first, inout("rdi") more[0], inout("rsi") more[1], inout("rdx") more[2],
+                         in("r10") a[3], in("r8") a[4], in("r9") a[5], options(nostack))
     };
-    if answer < 0 { Err(Error::from_code(answer)) } else { Ok(answer as u64) }
+    if first < 0 { Err(Error::from_code(first)) } else { Ok([first as u64, more[0], more[1], more[2]]) }
+}
+/// For requests with fewer arguments, and one thing to answer.
+fn ask_kernel<const N: usize>(number: u64, arguments: [u64; N]) -> Result<u64, Error> {
+    let mut a = [0; 6];
+    a[..N].copy_from_slice(&arguments);
+    request(number, a).map(|parts| parts[0])
 }
 /// For requests that answer with text: ask, and ask again if it didn't fit.
 fn request_text(number: u64, before: [u64; 2], uses: usize) -> Result<String, Error> {
@@ -28,8 +35,8 @@ fn request_text(number: u64, before: [u64; 2], uses: usize) -> Result<String, Er
     loop {
         let (at, room) = (buffer.as_mut_ptr() as u64, buffer.len() as u64);
         let n = match uses {
-            0 => request(number, at, room, 0, 0)?,
-            _ => request(number, before[0], before[1], at, room)?,
+            0 => ask_kernel(number, [at, room])?,
+            _ => ask_kernel(number, [before[0], before[1], at, room])?,
         } as usize;
         if n <= buffer.len() {
             buffer.truncate(n);
@@ -64,11 +71,11 @@ extern "C" fn run() -> ! {
     exit(0)
 }
 pub fn exit(code: u32) -> ! {
-    let _ = request(call::EXIT, code as u64, 0, 0, 0);
+    let _ = ask_kernel(call::EXIT, [code as u64]);
     unreachable!()
 }
 pub fn sleep(milliseconds: u64) {
-    let _ = request(call::SLEEP, milliseconds, 0, 0, 0);
+    let _ = ask_kernel(call::SLEEP, [milliseconds]);
 }
 
 /// What this app was given when it started. Anything it wasn't is None.
@@ -80,9 +87,8 @@ pub struct App {
     pub monitor: Option<Monitor>,
     pub power: Option<Power>,
     pub disk: Option<Disk>,
-    /// Channels, in the order they were given: a service's line to whoever started
-    /// it, or a line to each service that this app uses.
-    pub channels: Vec<Channel>,
+    /// A line to each service that it uses, by name. `line` takes one.
+    pub lines: Vec<(String, Line)>,
     pub argument: String,
 }
 #[derive(Clone, Copy)]
@@ -103,7 +109,7 @@ pub struct Running(u64);
 impl App {
     #[doc(hidden)]
     pub fn new() -> App {
-        let find = |kind: Kind| (0..SLOTS as u64).find(|&s| request(call::DESCRIBE, s, 0, 0, 0) == Ok(kind as u64));
+        let find = |kind: Kind| (0..SLOTS as u64).find(|&s| ask_kernel(call::DESCRIBE, [s]) == Ok(kind as u64));
         let keyboard = find(Kind::Keyboard);
         App {
             screen: find(Kind::Screen).or(keyboard).map(Screen),
@@ -113,10 +119,19 @@ impl App {
             monitor: find(Kind::Monitor).map(Monitor),
             power: find(Kind::Power).map(Power),
             disk: find(Kind::Disk).map(Disk),
-            channels: (0..SLOTS as u64)
-                .filter(|&s| request(call::DESCRIBE, s, 0, 0, 0) == Ok(Kind::Channel as u64)).map(Channel).collect(),
+            lines: (0..SLOTS as u64).filter_map(|slot| {
+                let mut name = [0u8; NAME];
+                let kind = ask_kernel(call::DESCRIBE, [slot, name.as_mut_ptr() as u64]).ok()?;
+                let name = name.split(|b| *b == 0).next()?;
+                (kind == Kind::Line as u64).then(|| (String::from_utf8_lossy(name).into(), Line(slot)))
+            }).collect(),
             argument: request_text(call::ARGUMENT, [0; 2], 0).unwrap_or_default(),
         }
+    }
+    /// Take the line to a service.
+    pub fn line(&mut self, service: &str) -> Option<Line> {
+        let i = self.lines.iter().position(|(name, _)| name == service)?;
+        Some(self.lines.swap_remove(i).1)
     }
     /// The kinds of thing it holds.
     pub fn holds(&self) -> Vec<&'static str> {
@@ -132,22 +147,22 @@ pub struct Disk(u64);
 impl Disk {
     /// Take hold of it. This comes before everything else.
     pub fn open(&self) -> Result<(), Error> {
-        request(call::DEVICE, self.0, device::OPEN, 0, 0).map(|_| ())
+        ask_kernel(call::DEVICE, [self.0, device::OPEN]).map(|_| ())
     }
     /// One of the numbers that describe it.
     pub fn config(&self, offset: u8) -> Result<u32, Error> {
-        request(call::DEVICE, self.0, device::CONFIG, offset as u64, 0).map(|v| v as u32)
+        ask_kernel(call::DEVICE, [self.0, device::CONFIG, offset as u64]).map(|v| v as u32)
     }
     pub fn registers(&self, group: u8) -> Result<Registers, Error> {
-        let answer = request(call::DEVICE, self.0, device::REGISTERS, group as u64, 0)?;
-        Ok(Registers { base: abi::USER_START + (answer & 0xFFFF_FFFF_FFFF), length: (answer >> 48) as usize * 4096 })
+        let [base, length, ..] = request(call::DEVICE, [self.0, device::REGISTERS, group as u64, 0, 0, 0])?;
+        Ok(Registers { base, length: length as usize })
     }
     /// Zeroed memory that the device can use too.
     pub fn share(&self, pages: usize) -> Result<Shared, Error> {
-        let base = request(call::GROW, pages as u64, 0, 0, 0)?;
+        let base = ask_kernel(call::GROW, [pages as u64])?;
         let mut first = None;
         for i in 0..pages as u64 {
-            let at = request(call::DEVICE, self.0, device::SHARE, base + i * 4096, 0)?;
+            let at = ask_kernel(call::DEVICE, [self.0, device::SHARE, base + i * 4096])?;
             if at != *first.get_or_insert(at) + i * 4096 {
                 return Err(Error::BadRequest);
             }
@@ -203,69 +218,132 @@ impl Shared {
     }
 }
 
-/// One end of a channel. Dropping it closes this end.
-pub struct Channel(u64);
-impl Channel {
-    /// A new channel's two ends.
-    pub fn pair() -> Result<(Channel, Channel), Error> {
-        request(call::CHANNEL, 0, 0, 0, 0).map(|s| (Channel(s & 0xFF), Channel(s >> 8)))
+/// Leads to another container, which answers what is asked through it. Dropping it gives it
+/// up. Whoever has a line can pass it on, and the other end can cut it.
+pub struct Line(u64);
+/// Something that can be asked: a line, or an app that we started.
+pub trait Ask {
+    #[doc(hidden)]
+    fn number(&self) -> u64;
+    /// Prepare a question. `send` asks it.
+    fn question<'a>(&self, message: &'a [u8]) -> Question<'a> {
+        Question { slot: self.number(), message, room: 4096 + 64, lend: 0, limit: 0 }
     }
-    /// Send, and wait until it has been taken.
-    pub fn send(&self, message: &[u8]) -> Result<(), Error> {
-        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, 0).map(|_| ())
-    }
-    /// Send a message with a channel. We keep our copy of it until it is dropped.
-    pub fn send_with(&self, message: &[u8], channel: &Channel) -> Result<(), Error> {
-        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, channel.0 + 1).map(|_| ())
-    }
-    /// Answer someone who is waiting. If they aren't, don't wait for them.
-    pub fn answer(&self, message: &[u8]) -> Result<(), Error> {
-        request(call::SEND, self.0, message.as_ptr() as u64, message.len() as u64, NOW).map(|_| ())
-    }
-    /// Ask something and wait for the answer.
-    pub fn call(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        if message.len() > MAX_MESSAGE {
-            return Err(Error::BadRequest);
-        }
-        let mut buffer = vec![0u8; MAX_MESSAGE];
-        buffer[..message.len()].copy_from_slice(message);
-        let answer = request(call::CALL, self.0, buffer.as_mut_ptr() as u64, message.len() as u64, MAX_MESSAGE as u64)?;
-        let r = Received::decode(answer);
-        if r.closed {
-            return Err(Error::Closed);
-        }
-        buffer.truncate(r.length);
-        Ok(buffer)
+    /// Ask, and wait for the answer, for as long as the other one lives.
+    fn ask(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        self.question(message).send().map(|a| a.message)
     }
 }
-impl Drop for Channel {
+impl Ask for Line {
+    fn number(&self) -> u64 {
+        self.0
+    }
+}
+impl Ask for Running {
+    fn number(&self) -> u64 {
+        self.0
+    }
+}
+pub struct Question<'a> { slot: u64, message: &'a [u8], room: usize, lend: u64, limit: u64 }
+pub struct Answer {
+    pub message: Vec<u8>,
+    /// A line that came along.
+    pub line: Option<Line>,
+}
+impl<'a> Question<'a> {
+    /// The longest answer that we take, if it can be over 4 KB. At most `abi::MAX_MESSAGE`.
+    pub fn room(self, room: usize) -> Self {
+        Question { room, ..self }
+    }
+    /// Send a copy of a line with it.
+    pub fn lend(self, line: &Line) -> Self {
+        Question { lend: line.0 + 1, ..self }
+    }
+    /// Give up after this many milliseconds.
+    pub fn limit(self, milliseconds: u64) -> Self {
+        Question { limit: milliseconds, ..self }
+    }
+    pub fn send(self) -> Result<Answer, Error> {
+        let mut message = vec![0u8; self.room.max(self.message.len())];
+        message[..self.message.len()].copy_from_slice(self.message);
+        let (at, length) = (message.as_mut_ptr() as u64, self.message.len() as u64);
+        let [length, line, ..] = request(call::ASK, [self.slot, at, length, self.room as u64, self.lend, self.limit])?;
+        message.truncate(length as usize);
+        Ok(Answer { message, line: line.checked_sub(1).map(Line) })
+    }
+}
+impl Line {
+    /// A line that leads to us, with a number that comes with each question asked through it.
+    /// It can't be 0, which is for whoever started us.
+    pub fn new(number: u64) -> Result<Line, Error> {
+        ask_kernel(call::LINE, [number]).map(Line)
+    }
+    /// Cut the line to us that has this number, whoever holds it by now.
+    pub fn cut(number: u64) -> Result<(), Error> {
+        ask_kernel(call::CUT, [number]).map(|_| ())
+    }
+    /// For a new app, which will know it by the name of the service.
+    pub fn named(&self, name: &str) -> Gift {
+        let mut gift = Gift { slot: self.0, name: [0; NAME] };
+        gift.name.iter_mut().zip(name.bytes()).for_each(|(to, from)| *to = from);
+        gift
+    }
+}
+impl Drop for Line {
     fn drop(&mut self) {
-        let _ = request(call::CLOSE, self.0, 0, 0, 0);
+        let _ = ask_kernel(call::CLOSE, [self.0]);
     }
 }
 
-/// Run a service. New clients arrive as channels on `control`, which is held by
-/// whoever started us. `reply` turns each request into its answer. Ends when
-/// `control` closes.
-pub fn serve(control: Channel, mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
-    let mut clients: Vec<Channel> = Vec::new();
+/// Someone who waits for our answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Asker(pub u64);
+impl Asker {
+    pub fn answer(self, message: &[u8]) -> Result<(), Error> {
+        ask_kernel(call::ANSWER, [self.0, message.as_ptr() as u64, message.len() as u64]).map(|_| ())
+    }
+    /// Answer with a line. We keep our copy until it is dropped.
+    pub fn answer_with(self, message: &[u8], line: &Line) -> Result<(), Error> {
+        ask_kernel(call::ANSWER, [self.0, message.as_ptr() as u64, message.len() as u64, line.0 + 1]).map(|_| ())
+    }
+}
+/// What `receive` waits for.
+pub enum Event {
+    /// A question, which came through the line with this number and is `length` bytes long.
+    Question { number: u64, from: Asker, length: usize, line: Option<Line> },
+    /// Nobody holds the line with this number any more.
+    Dropped(u64),
+}
+/// Wait for a question, for some milliseconds or (0) for as long as it takes.
+pub fn receive(buffer: &mut [u8], limit: u64) -> Result<Event, Error> {
+    let [length, number, asker, line] = request(call::RECEIVE, [buffer.as_mut_ptr() as u64, buffer.len() as u64, limit, 0, 0, 0])?;
+    Ok(match asker {
+        0 => Event::Dropped(number),
+        _ => Event::Question { number, from: Asker(asker), length: length as usize, line: line.checked_sub(1).map(Line) },
+    })
+}
+
+/// Run a service. Whoever started us gets a new line for each client that they ask for, and
+/// `reply` turns each question into its answer. It ends when whoever started us does.
+pub fn serve(mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
     let mut buffer = vec![0u8; MAX_MESSAGE];
+    let mut clients = 0;
     loop {
-        let slots = clients.iter().fold(1 << control.0, |all, c| all | 1 << c.0);
-        let Ok(answer) = request(call::RECEIVE, slots, buffer.as_mut_ptr() as u64, MAX_MESSAGE as u64, 0) else { return };
-        let r = Received::decode(answer);
-        let channel = r.channel.map(|slot| Channel(slot as u64));
-        if r.from as u64 == control.0 {
-            if r.closed {
-                return;
+        match receive(&mut buffer, 0) {
+            Ok(Event::Question { number: 0, from, .. }) => {
+                clients += 1;
+                let _ = match Line::new(clients) {
+                    Ok(line) => from.answer_with(b"", &line),
+                    Err(_) => from.answer(b""),
+                };
             }
-            clients.extend(channel);
-        } else if r.closed {
-            clients.retain(|c| c.0 != r.from as u64);
-        } else if let Some(client) = clients.iter().find(|c| c.0 == r.from as u64) {
-            // A client that asked with `call` is waiting. If one isn't, or has gone,
-            // that's its own loss. A channel that it sent is dropped, unused.
-            let _ = client.answer(&reply(&buffer[..r.length]));
+            // If the answer is no use to them, that is their own loss. A line that came
+            // along is dropped, unused.
+            Ok(Event::Question { from, length, .. }) => {
+                let _ = from.answer(&reply(&buffer[..length]));
+            }
+            Ok(Event::Dropped(_)) => {}
+            Err(_) => return,
         }
     }
 }
@@ -273,7 +351,7 @@ pub fn serve(control: Channel, mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
 impl core::fmt::Write for Screen {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         for part in s.as_bytes().chunks(4096) {
-            request(call::WRITE, self.0, part.as_ptr() as u64, part.len() as u64, 0).map_err(|_| core::fmt::Error)?;
+            ask_kernel(call::WRITE, [self.0, part.as_ptr() as u64, part.len() as u64]).map_err(|_| core::fmt::Error)?;
         }
         Ok(())
     }
@@ -294,7 +372,7 @@ impl Keyboard {
     /// Wait for a key: a character, or one of `key`.
     pub fn key(&self) -> Result<u8, Error> {
         let mut byte = 0u8;
-        request(call::READ, self.0, &raw mut byte as u64, 1, 0)?;
+        ask_kernel(call::READ, [self.0, &raw mut byte as u64, 1])?;
         Ok(byte)
     }
     /// Read a line, with backspace and Up and Down for earlier lines.
@@ -332,7 +410,7 @@ pub struct Time { pub year: u16, pub month: u8, pub day: u8, pub hour: u8, pub m
 impl Clock {
     pub fn now(&self) -> Result<Time, Error> {
         let mut b = [0u8; 7];
-        request(call::TIME, self.0, b.as_mut_ptr() as u64, 0, 0)?;
+        ask_kernel(call::TIME, [self.0, b.as_mut_ptr() as u64])?;
         Ok(Time { year: u16::from_le_bytes([b[0], b[1]]), month: b[2], day: b[3], hour: b[4], minute: b[5], second: b[6] })
     }
 }
@@ -361,23 +439,24 @@ impl Launcher {
             Some(Available { name, wants, about, offers, uses: uses.split(',').filter(|u| !u.is_empty()).map(String::from).collect() })
         }).collect()
     }
-    /// Start an app and lend it some of what we hold, as numbers from `Lend`.
-    pub fn start(&self, line: &str, lend: u64) -> Result<Running, Error> {
-        request(call::LAUNCH, self.0, line.as_ptr() as u64, line.len() as u64, lend).map(Running)
+    /// Start an app and give it some of what we hold.
+    pub fn start(&self, line: &str, gifts: &[Gift]) -> Result<Running, Error> {
+        let (at, count) = (gifts.as_ptr() as u64, gifts.len() as u64);
+        ask_kernel(call::LAUNCH, [self.0, line.as_ptr() as u64, line.len() as u64, at, count]).map(Running)
     }
 }
-/// Something that can be lent to an app being started.
-pub trait Lend { fn slot(&self) -> u64; }
-macro_rules! lend { ($($t:ty)*) => { $(impl Lend for $t { fn slot(&self) -> u64 { 1 << self.0 } })* } }
-lend!(Screen Keyboard Clock Launcher Monitor Power Channel Disk);
+/// Something that can be given to an app being started. We keep it too. For lines, see `Line::named`.
+pub trait Give { fn gift(&self) -> Gift; }
+macro_rules! give { ($($t:ty)*) => { $(impl Give for $t { fn gift(&self) -> Gift { Gift { slot: self.0, name: [0; NAME] } } })* } }
+give!(Screen Keyboard Clock Launcher Monitor Power Disk);
 
 impl Running {
     /// Wait for it to end. Err(Interrupted) means Ctrl+C was pressed, and it still runs.
     pub fn wait(&self) -> Result<Ending, Error> {
-        request(call::WAIT, self.0, 0, 0, 0).map(Ending::decode)
+        ask_kernel(call::WAIT, [self.0]).map(Ending::decode)
     }
     pub fn stop(&self) -> Result<(), Error> {
-        request(call::STOP, self.0, 0, 0, 0).map(|_| ())
+        ask_kernel(call::STOP, [self.0]).map(|_| ())
     }
 }
 pub struct Status { pub id: u64, pub name: String, pub doing: String, pub kib: u64, pub ms: u64 }
@@ -391,15 +470,15 @@ impl Monitor {
     }
     /// KiB free, KiB in all, and bytes free in the kernel's own heap.
     pub fn memory(&self) -> [u64; 3] {
-        [0, 1, 2].map(|n| request(call::MEMORY, self.0, n, 0, 0).unwrap_or(0))
+        [0, 1, 2].map(|n| ask_kernel(call::MEMORY, [self.0, n]).unwrap_or(0))
     }
 }
 impl Power {
     pub fn off(&self) {
-        let _ = request(call::POWER, self.0, 0, 0, 0);
+        let _ = ask_kernel(call::POWER, [self.0]);
     }
     pub fn restart(&self) {
-        let _ = request(call::POWER, self.0, 1, 0, 0);
+        let _ = ask_kernel(call::POWER, [self.0, 1]);
     }
 }
 
@@ -417,7 +496,7 @@ unsafe impl GlobalAlloc for Allocator {
         }
         let Some(bytes) = layout.size().checked_add(layout.align()) else { return at };
         let pages = (bytes / 4096 + 1).max(8) as u64;
-        match request(call::GROW, pages, 0, 0, 0) {
+        match ask_kernel(call::GROW, [pages]) {
             // SAFETY: new pages that only we know of.
             Ok(start) => unsafe { heap.add(start as usize, pages as usize * 4096) },
             Err(_) => return at,
@@ -435,7 +514,7 @@ static ALLOCATOR: Allocator = Allocator(UnsafeCell::new(heap::Heap::new()));
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     if let Some(slot) = (0..SLOTS as u64).find(|&s| {
-        matches!(request(call::DESCRIBE, s, 0, 0, 0), Ok(k) if k == Kind::Screen as u64 || k == Kind::Keyboard as u64)
+        matches!(ask_kernel(call::DESCRIBE, [s]), Ok(k) if k == Kind::Screen as u64 || k == Kind::Keyboard as u64)
     }) {
         // Without allocating, since running out of memory is one way to get here.
         let _ = core::fmt::Write::write_fmt(&mut Screen(slot), format_args!("{}\n", info.message()));

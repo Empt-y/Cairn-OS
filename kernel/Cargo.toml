@@ -9,3 +9,4 @@ workspace = true
 [dependencies]
 abi.workspace = true
 hal.workspace = true
+lines.workspace = true

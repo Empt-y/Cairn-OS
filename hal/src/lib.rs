@@ -23,7 +23,7 @@ pub use devices::{clock, keyboard_scancode, serial_receive, serial_send, DateTim
 pub use iommu::{device_fault, AttachError};
 pub use memory::{free_frames, heap_free, total_frames, Frame, PAGE};
 pub use pci::{find_disks, Device};
-pub use space::{Access, MapError, OutsideContainer, Space, USER_END, USER_START};
+pub use space::{Access, MapError, OutsideContainer, Space, Wrong, USER_END, USER_START};
 
 use core::cell::{Cell, UnsafeCell};
 

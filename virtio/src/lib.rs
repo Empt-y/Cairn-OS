@@ -143,7 +143,7 @@ impl Drive {
         self.queue.registers.write16(self.queue.offset, 0);
 
         // Give others a turn while it works, and give up after some seconds.
-        for tries in 0..2500 {
+        for tries in 0..22_500 {
             let mut done = [0; 2];
             self.memory.read(USED + 2, &mut done);
             if u16::from_le_bytes(done) == self.sent {
@@ -151,7 +151,12 @@ impl Drive {
                 self.memory.read(STATUS, &mut status);
                 return if status[0] == 0 { Ok(()) } else { Err("the drive reported an error") };
             }
-            sleep(if tries < 2000 { 0 } else { 10 });
+            // Most answers come soon, and after a pause it may be long until our next turn.
+            match tries {
+                0..20_000 => core::hint::spin_loop(),
+                20_000..22_000 => sleep(0),
+                _ => sleep(10),
+            }
         }
         Err("the drive didn't answer")
     }
