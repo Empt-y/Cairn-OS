@@ -44,7 +44,8 @@ impl Shell {
                     again = false;
                     continue;
                 }
-                Err(Trouble::Interrupted) => return none(say!(screen, "I stopped looking.")),
+                Err(Trouble::Interrupted) => return none(say!(screen, "I stopped looking. {}", self.start_afresh())),
+                Err(Trouble::Slow) => return none(say!(screen, "{BAD}I can't look for it: {}.{PLAIN} {}", why(Trouble::Slow), self.start_afresh())),
                 Err(trouble) => return none(say!(screen, "{BAD}I can't look for it: {}.{PLAIN}", why(trouble))),
             };
             let name = typed;
@@ -80,13 +81,8 @@ impl Shell {
                 if starts > 2 {
                     return Err(Trouble::Gone);
                 }
-                let disk = if app.uses.iter().any(|u| u == "disk") {
-                    Some(self.connect("disk", apps)?.0)
-                } else {
-                    None
-                };
                 self.told = State::Fine;
-                self.start_service(app, disk.as_ref())?;
+                self.start_service(app, apps)?;
                 continue;
             };
             match self.services[i].running.question(b"line").limit(patience).send() {
@@ -97,6 +93,7 @@ impl Shell {
                         say!(screen, "{}", state.meaning());
                         // Look again next time: it may be another disk by then.
                         self.end_service("files");
+                        self.end_service("tree");
                         if matches!(state, State::NoDrive(_)) {
                             self.end_service("disk");
                         }
@@ -108,7 +105,7 @@ impl Shell {
                             say!(screen, "{DIM}{meaning}{PLAIN}");
                         }
                         if state == State::Unread {
-                            say!(screen, "{DIM}It may have been for a moment only. To try again: {ACCENT}stop {}{PLAIN}", self.services[i].name);
+                            say!(screen, "{DIM}It may have been for a moment only. To try again: {ACCENT}stop {}{PLAIN}", self.reader());
                         }
                     }
                     self.told = state;
@@ -116,13 +113,13 @@ impl Shell {
                     return answer.line.map(|line| Some(line.into())).ok_or(Trouble::NoRoom);
                 }
                 Err(Error::TimedOut) => {
-                    let what = if self.services[i].ready { "Other apps are using your files, so this takes a moment" } else { "I'm getting your files ready" };
+                    let what = if self.services[i].ready { "Your files are busy, so this takes a moment" } else { "I'm getting your files ready" };
                     say!(screen, "{DIM}{what}. Ctrl+C stops waiting.{PLAIN}");
                     patience = 0; // as long as it takes
                 }
                 Err(Error::Interrupted) if self.services[i].ready => return Err(Trouble::Interrupted),
                 Err(Error::Interrupted) => {
-                    say!(screen, "It goes on in the background. To give up: {ACCENT}stop {}{PLAIN}", self.services[i].name);
+                    say!(screen, "It goes on in the background. To give up: {ACCENT}stop {}{PLAIN}", self.reader());
                     return Ok(None);
                 }
                 Err(Error::Closed) => self.has_ended(i),
@@ -131,7 +128,16 @@ impl Shell {
             }
         }
     }
-    fn end_service(&mut self, offers: &str) {
+    /// The name of the service that reads the disk. Without it, the desk ends too.
+    fn reader(&self) -> &str {
+        self.services.iter().find(|s| s.offers == "tree").map_or("desk", |s| &s.name)
+    }
+    /// The way out if it never answers again: whatever runs that is nearest to the disk.
+    pub fn start_afresh(&self) -> String {
+        let nearest = ["tree", "files", "disk"].into_iter().find_map(|offers| self.services.iter().find(|s| s.offers == offers));
+        nearest.map_or(String::new(), |s| format!("If your files stay stuck: {ACCENT}stop {}{PLAIN}", s.name))
+    }
+    pub fn end_service(&mut self, offers: &str) {
         if let Some(i) = self.services.iter().position(|s| s.offers == offers) {
             let service = self.services.remove(i);
             let _ = service.running.stop();

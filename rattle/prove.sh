@@ -17,7 +17,7 @@ if [[ ${3:-} != inside ]]; then
   systemd-run --unit=rattle-proof --wait --collect --quiet -p MemoryMax=14G -p MemorySwapMax=1G -p CPUQuota=800% -p Nice=15 \
     -p IOSchedulingClass=idle -p RuntimeMaxSec=${2:-600} -p PrivateNetwork=yes -p NoNewPrivileges=yes -p PrivateTmp=yes \
     -p PrivateDevices=yes -p ProtectSystem=strict -p ReadWritePaths=$P -p CapabilityBoundingSet= -p InaccessiblePaths=-/mnt \
-    -p StandardOutput=append:$L/log -p StandardError=append:$L/log bash $L/prove.sh $crate 0 inside || r=$?
+    -E PROOFS=$P -E PREBUILT=$R ${RATTLE:+-E RATTLE=$RATTLE} -p StandardOutput=append:$L/log -p StandardError=append:$L/log bash $L/prove.sh $crate 0 inside || r=$?
   cat $L/log; exit $r
 fi
 export LC_ALL=C TMPDIR=$P/tmp GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000

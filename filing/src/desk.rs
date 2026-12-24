@@ -1,38 +1,25 @@
-//! The rules of a file service.
-use crate::{messages::LONGEST, rights, About, Answer, Entry, Kind, Listing, Problem, Question, Tree, MOST_ENTRIES, ROOM};
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+//! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
+//! what is up to the crate `permits`.
+use crate::{tree, About, Answer, Kind, Listing, Problem, Question, ROOM};
+use alloc::{boxed::Box, vec, vec::Vec};
+use permits::{Act, Permits, Refusal, Row, ROWS};
 
-/// How many lines an account may have at once. With many apps it is less: an account that has
-/// more than is left of `FOR_APPS` gets no more.
-pub const PER_ACCOUNT: usize = 40;
-pub const FOR_APPS: usize = 160;
-/// How many there may be in all before you can't start another app with a file. The kernel
-/// allows a service 256, and the shell needs some of them for finding what you name.
-pub const IN_ALL: usize = 210;
-/// The account of whoever started the service.
-const FIRST: u64 = 0;
-
-/// Where a line leads, and what its holder may do there.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Row {
-    id: u64,
-    kind: Kind,
-    rights: u8,
-    /// Whoever has a line can open more, and pass them on. All of them are in one account, so
-    /// that there is a limit to them, and that they can be taken back together.
-    account: u64,
-}
 /// What to do about a question.
 #[derive(PartialEq, Eq, Debug)]
 pub enum Reply {
     /// Answer with this.
     Say(Vec<u8>),
-    /// Make a line, call `add` with its number, and answer with this and the line.
-    Line(Vec<u8>, Row),
+    /// Make a line with this number, and answer with this and the line. If there is none to be
+    /// had, the number has to be `dropped`.
+    Line(Vec<u8>, u64),
 }
 
 /// Knows where each line leads.
-pub struct Desk { rows: BTreeMap<u64, Row>, next_account: u64 }
+pub struct Desk {
+    rows: Box<[Row; ROWS]>,
+    next_account: u64,
+    last: u64,
+}
 
 impl Default for Desk {
     fn default() -> Self {
@@ -41,143 +28,91 @@ impl Default for Desk {
 }
 impl Desk {
     pub fn new() -> Desk {
-        Desk { rows: BTreeMap::new(), next_account: FIRST + 1 }
+        Desk { rows: Box::new([Row::Free; ROWS]), next_account: permits::FIRST + 1, last: 0 }
+    }
+    fn permits(&mut self) -> Permits<'_> {
+        Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last }
     }
     /// For whoever started the service: a line to everything.
-    pub fn top(&self, tree: &impl Tree) -> Row {
-        Row { id: tree.top(), kind: Kind::Folder, rights: rights::ALL, account: FIRST }
-    }
-    /// A line was made. Its number must be new.
-    pub fn add(&mut self, number: u64, row: Row) {
-        self.rows.insert(number, row);
+    pub fn top(&mut self, id: u64) -> Result<u64, Problem> {
+        Ok(self.permits().start(id)?)
     }
     /// Nobody holds this line any more.
     pub fn dropped(&mut self, number: u64) {
-        self.rows.remove(&number);
+        self.permits().close(number);
     }
     /// How many lines there are.
     pub fn open(&self) -> usize {
-        self.rows.len()
+        self.rows.iter().filter(|row| **row != Row::Free).count()
     }
-
     /// Take back everything in an account: whoever started the service says that an app has
     /// ended. These are the lines to cut, which the desk has forgotten.
     pub fn end(&mut self, account: u64) -> Vec<u64> {
-        if account == FIRST {
-            return Vec::new();
-        }
-        let gone: Vec<u64> = self.rows.iter().filter(|(_, r)| r.account == account).map(|(number, _)| *number).collect();
-        gone.iter().for_each(|number| self.dropped(*number));
-        gone
+        core::iter::from_fn(|| self.permits().end(account)).collect()
     }
 
-    /// Is there room for one more?
-    fn room(&self, account: u64) -> Result<(), Problem> {
-        let count = |which: &dyn Fn(u64) -> bool| self.rows.values().filter(|r| which(r.account)).count();
-        let (own, apps) = (count(&|a| a == account), count(&|a| a != FIRST));
-        // However many files apps have open, there is room for the one that you name next.
-        let full = own >= PER_ACCOUNT || account != FIRST && if own == 0 { apps >= IN_ALL } else { apps + own >= FOR_APPS };
-        if full { Err(Problem::TooMany) } else { Ok(()) }
+    /// What to do about a question that came through the line with this number. `reader` is
+    /// asked for what is on the disk, in the way that `tree::answer` answers.
+    pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, question: &[u8]) -> Reply {
+        self.try_to(reader, number, question).unwrap_or_else(|problem| Reply::Say(Answer::problem(problem)))
     }
-
-    /// What to do about a question that came through the line with this number.
-    pub fn ask(&mut self, tree: &mut impl Tree, number: u64, question: &[u8]) -> Reply {
-        tree.begin();
-        self.try_to(tree, number, question).unwrap_or_else(|problem| Reply::Say(Answer::problem(problem)))
-    }
-    fn try_to(&mut self, tree: &mut impl Tree, number: u64, question: &[u8]) -> Result<Reply, Problem> {
-        let row = *self.rows.get(&number).ok_or(Problem::NotAllowed)?;
-        let may = |right: u8| if row.rights & right == right { Ok(()) } else { Err(Problem::NotAllowed) };
-        let folder = || if row.kind == Kind::Folder { Ok(()) } else { Err(Problem::NotAFolder) };
-        let mut out = vec![0];
-        Ok(match Question::parse(question).ok_or(Problem::BadQuestion)? {
-            Question::About => {
-                tree.about(row.id)?.write(&mut out);
-                if row.kind == Kind::Link {
-                    out.extend(tree.target(row.id)?.bytes().take(ROOM / 2));
-                }
-                Reply::Say(out)
-            }
-            Question::List { after, sizes } => {
-                may(rights::LIST)?;
-                folder()?;
-                list(tree, row.id, after, sizes)?.write(&mut out);
-                Reply::Say(out)
-            }
-            Question::Open(name) => {
-                may(rights::OPEN)?;
-                folder()?;
-                // Nothing has such a name, whatever the disk says.
-                if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
-                    return Err(Problem::NotFound);
-                }
-                self.room(row.account)?;
-                let id = tree.find(row.id, name)?;
-                let about = tree.about(id)?;
-                about.write(&mut out);
-                Reply::Line(out, Row { id, kind: about.kind, ..row })
-            }
-            Question::Read { offset, length } => {
-                may(rights::READ)?;
-                if row.kind != Kind::File {
-                    return Err(Problem::NotAFile);
-                }
-                let length = length.min(ROOM - 1);
-                out.resize(1 + length, 0);
-                let got = tree.read(row.id, offset, &mut out[1..])?;
-                out.truncate(1 + got.min(length));
-                Reply::Say(out)
-            }
+    fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, question: &[u8]) -> Result<Reply, Problem> {
+        let what = Question::parse(question).ok_or(Problem::BadQuestion)?;
+        let act = match what {
+            Question::About => Act::About,
+            Question::List { .. } => Act::List,
+            Question::Open(_) => Act::Open,
+            Question::Read { .. } => Act::Read,
             Question::Hand { rights } => {
-                if rights & !row.rights != 0 {
-                    return Err(Problem::NotAllowed);
-                }
-                let account = if row.account == FIRST { self.next_account } else { row.account };
-                self.room(account)?;
-                self.next_account += (row.account == FIRST) as u64;
-                out.extend(account.to_le_bytes());
-                Reply::Line(out, Row { rights, account, ..row })
+                let rights = crate::rights::parse(rights).ok_or(Problem::NotAllowed)?;
+                let new = self.permits().hand(number, rights)?;
+                return Ok(Reply::Line([&[0], &new.account.to_le_bytes()[..]].concat(), new.line));
             }
-        })
+        };
+        let id = self.permits().may(number, act)?;
+        // Nothing has such a name, whatever the disk says.
+        if matches!(what, Question::Open(name) if matches!(name, "" | "." | "..") || name.contains(['/', '\0'])) {
+            return Err(Problem::NotFound);
+        }
+        let answer = reader(&tree::about(id, &what));
+        let known = Answer::split(&answer)?;
+        // What comes back is passed on only if it is what was asked for.
+        let is_right = answer.len() <= ROOM && match what {
+            Question::About => About::parse(known).is_some(),
+            // Names in order, all behind the last one: otherwise a list could go on for ever.
+            Question::List { after, .. } => Listing::parse(known).is_some_and(|list| {
+                let mut last = after;
+                list.entries.iter().all(|entry| core::mem::replace(&mut last, &entry.name) < entry.name.as_str())
+            }),
+            Question::Read { length, .. } => known.len() <= length,
+            _ => true,
+        };
+        if !is_right {
+            return Err(Problem::Damaged);
+        }
+        if act != Act::Open {
+            return Ok(Reply::Say(answer));
+        }
+        let (id, known) = known.split_first_chunk().ok_or(Problem::Damaged)?;
+        let (about, _) = About::parse(known).ok_or(Problem::Damaged)?;
+        let kind = match about.kind {
+            Kind::File => permits::Kind::File,
+            Kind::Folder => permits::Kind::Folder,
+            _ => permits::Kind::Other,
+        };
+        let new = self.permits().open(number, u64::from_le_bytes(*id), kind)?;
+        let mut out = vec![0];
+        about.write(&mut out);
+        Ok(Reply::Line(out, new))
     }
 }
-
-/// One answer's worth of what is in a folder.
-fn list(tree: &mut impl Tree, folder: u64, after: &str, sizes: bool) -> Result<Listing, Problem> {
-    let (mut entries, mut ids, mut more, mut length) = (Vec::new(), Vec::new(), false, 6);
-    // How many were left out before each entry, and since the last one.
-    let (mut before, mut since) = (Vec::new(), 0);
-    tree.list(folder, after, &mut |name, kind, id| {
-        if name.len() > LONGEST {
-            since += 1;
-            return true;
-        }
-        let entry = Entry { name: name.into(), kind, about: None, problem: None };
-        length += entry.length();
-        more = entries.len() == MOST_ENTRIES || length > ROOM;
-        if !more {
-            entries.push(entry);
-            ids.push(id);
-            before.push(core::mem::take(&mut since));
-        }
-        !more
-    })?;
-    if sizes {
-        for i in 0..entries.len() {
-            // Whatever is wrong with one of them, the others can be seen.
-            match tree.about(ids[i]) {
-                Ok(about) => entries[i].about = Some(About { kind: entries[i].kind, ..about }),
-                Err(problem) => entries[i].problem = Some(problem),
-            }
-            // The rest comes with the next answer, so that others get theirs in between.
-            if tree.spent() && i + 1 < entries.len() {
-                entries.truncate(i + 1);
-                more = true;
-                break;
-            }
+impl From<Refusal> for Problem {
+    fn from(refusal: Refusal) -> Problem {
+        match refusal {
+            Refusal::NotAllowed => Problem::NotAllowed,
+            Refusal::NotAFolder => Problem::NotAFolder,
+            Refusal::NotAFile => Problem::NotAFile,
+            Refusal::Full => Problem::TooMany,
         }
     }
-    // The next answer counts those behind the last entry.
-    let left_out = before[..entries.len()].iter().sum::<u32>() + if more { 0 } else { since };
-    Ok(Listing { entries, more, left_out })
 }

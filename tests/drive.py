@@ -6,17 +6,20 @@ FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $"):
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False):
         """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out.
         `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
+        `stick` starts it from a USB stick instead of a disk.
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
         self.dir = tempfile.mkdtemp()
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
+        start = f"format=raw,file=fat:rw:{self.dir}/esp"
+        if stick: start = f"if=none,id=stick,{start}"; extra = [*extra, "-device", "qemu-xhci", "-device", "usb-storage,drive=stick,bootindex=0"]
         self.process = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,accel=" + (accel + ",kernel-irqchip=split" if accel == "kvm" else accel) + machine, "-cpu", cpu, "-m", str(memory),
-            "-bios", FIRMWARE, "-drive", f"format=raw,file=fat:rw:{self.dir}/esp", "-display", "none", "-net", "none",
+            "-bios", FIRMWARE, "-drive", start, "-display", "none", "-net", "none",
             "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
         atexit.register(self.close) # also when a test ends early
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")

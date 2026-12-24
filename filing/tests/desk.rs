@@ -60,28 +60,31 @@ fn sample() -> Sample {
 struct Service { desk: Desk, tree: Sample, next: u64 }
 impl Service {
     fn new() -> (Self, u64) {
-        let (desk, tree) = (Desk::new(), sample());
-        let top = desk.top(&tree);
-        let mut s = Service { desk, tree, next: 1 };
-        let line = s.line(top);
+        Service::with(sample())
+    }
+    fn with(tree: Sample) -> (Self, u64) {
+        let mut s = Service { desk: Desk::new(), tree, next: 0 };
+        s.next = s.desk.top(s.tree.top()).unwrap();
+        let line = s.next;
         (s, line)
     }
-    fn line(&mut self, row: Row) -> u64 {
-        self.next += 1;
-        self.desk.add(self.next, row);
-        self.next
+    fn say(&mut self, line: u64, q: &[u8]) -> Reply {
+        let tree = &mut self.tree;
+        let reply = self.desk.ask(&mut |q| tree::answer(tree, q), line, q);
+        if let Reply::Line(_, new) = &reply { self.next = *new }
+        reply
     }
     fn ask(&mut self, line: u64, q: Question) -> Result<(Vec<u8>, u64), Problem> {
         let q2 = q.write();
         assert_eq!(Question::parse(&q2), Some(q));
-        match self.desk.ask(&mut self.tree, line, &q2) {
+        match self.say(line, &q2) {
             Reply::Say(a) => Answer::split(&a).map(|a| (a.to_vec(), 0)),
-            Reply::Line(a, row) => { let line = self.line(row); Ok((Answer::split(&a).unwrap().to_vec(), line)) }
+            Reply::Line(a, line) => Ok((Answer::split(&a).unwrap().to_vec(), line)),
         }
     }
     fn end(&mut self, account: u64) -> usize {
         let lines = self.desk.end(account);
-        assert!(lines.iter().all(|l| self.desk.ask(&mut self.tree, *l, &[1]) == Reply::Say(vec![Problem::NotAllowed as u8])));
+        assert!(lines.iter().all(|l| self.say(*l, &[1]) == Reply::Say(vec![Problem::NotAllowed as u8])));
         lines.len()
     }
     fn open(&mut self, line: u64, name: &str) -> Result<u64, Problem> { self.ask(line, Question::Open(name)).map(|a| a.1) }
@@ -119,6 +122,38 @@ fn a_line_does_what_its_rights_say() {
             if r & !takes.rights() == 0 { let last = s.next; s.desk.dropped(last) }
         }
     }
+    // What is opened in a folder has the folder's rights, and not all.
+    let (f, _) = s.hand(photos, LIST | OPEN).unwrap();
+    let c = s.open(f, "cat").unwrap();
+    assert!(s.ask(c, Question::About).is_ok());
+    assert_eq!((s.read(c), s.hand(c, READ)), (Err(Problem::NotAllowed), Err(Problem::NotAllowed)));
+}
+
+/// An old number never means something new, whatever was closed or ended meanwhile.
+#[test]
+fn no_number_comes_twice() {
+    let (mut s, top) = Service::new();
+    let (mut lines, mut accounts) = (vec![top], vec![0]);
+    for round in 0..200 {
+        let (f, account) = s.hand(top, ALL).unwrap();
+        assert!(f > *lines.last().unwrap() && account > *accounts.last().unwrap());
+        let photos = s.open(f, "Photos").unwrap();
+        lines.extend([f, photos]);
+        accounts.push(account);
+        if round % 2 == 0 { s.desk.dropped(photos); s.desk.dropped(f) } else { s.end(account); }
+    }
+    assert!(lines.is_sorted_by(|a, b| a < b) && s.desk.open() == 1);
+}
+
+/// Names that a prepared disk may have, but that nobody can have meant.
+#[test]
+fn odd_names_are_not_even_looked_for() {
+    let mut desk = Desk::new();
+    let top = desk.top(0).unwrap();
+    for name in ["", ".", "..", "/", "up/down", "cat\0", "\0"] {
+        let reply = desk.ask(&mut |_| panic!("asked for {name:?}"), top, &[&[3][..], name.as_bytes()].concat());
+        assert_eq!(reply, Reply::Say(vec![Problem::NotFound as u8]), "{name:?}");
+    }
 }
 
 #[test]
@@ -134,7 +169,7 @@ fn there_is_no_way_out_of_a_folder() {
     assert_eq!((s.read(link), s.names(link).map(|_| ())), (Err(Problem::NotAFile), Err(Problem::NotAFolder)));
     assert_eq!(s.open(f, "broken"), Err(Problem::Damaged));
     // Numbers that lead nowhere.
-    for number in [0, 1, s.next + 1, u64::MAX] { assert_eq!(s.read(number), Err(Problem::NotAllowed)) }
+    for number in [0, s.next + 1, u64::MAX] { assert_eq!(s.read(number), Err(Problem::NotAllowed)) }
 }
 
 #[test]
@@ -178,6 +213,11 @@ fn lists_come_in_pieces_and_whole() {
     assert!(names.iter().enumerate().all(|(i, e)| e.about.unwrap().size == i as u64 && e.problem.is_none()));
     let first = s.ask(many, Question::List { after: "", sizes: false }).unwrap().0;
     assert!(first.len() < ROOM && Listing::parse(&first).unwrap().entries.len() == 64);
+    // With sizes it takes the reader longer, so it stops sooner, each time anew.
+    for after in ["", "050"] {
+        let part = Listing::parse(&s.ask(many, Question::List { after, sizes: true }).unwrap().0).unwrap();
+        assert!(part.more && part.entries.len() == 10, "{}", part.entries.len());
+    }
     let photos = s.open(top, "Photos").unwrap();
     let broken = s.names(photos).unwrap().into_iter().find(|e| e.name == "broken").unwrap();
     assert!(broken.problem == Some(Problem::Damaged) && broken.about.is_none());
@@ -195,9 +235,7 @@ fn names_that_are_too_long_are_counted() {
     let longest = "n".repeat(LONGEST);
     names.insert(longest.clone(), 2);
     tree.nodes[1] = Node::Folder(names);
-    let mut s = Service { desk: Desk::new(), tree, next: 1 };
-    let top = s.desk.top(&s.tree);
-    let top = s.line(top);
+    let (mut s, top) = Service::with(tree);
     let photos = s.open(top, "Photos").unwrap();
     for sizes in [false, true] {
         let (mut after, mut seen, mut left_out) = (String::new(), 0, 0);
@@ -231,11 +269,121 @@ fn any_bytes_are_dealt_with() {
         // Lines of the app only: they never lead to anything outside of Photos.
         let lines: Vec<u64> = (0..=s.next).filter(|n| *n > photos).collect();
         let line = lines[(random() % lines.len() as u64) as usize];
-        match s.desk.ask(&mut s.tree, line, &q) {
+        match s.say(line, &q) {
             Reply::Say(a) => { assert!(!a.is_empty() && a.len() <= ROOM && !a.windows(6).any(|w| w == b"secret")); let _ = (Listing::parse(&a[1..]), About::parse(&a[1..])); }
-            Reply::Line(_, row) => { let l = s.line(row); if s.next > 400 { s.desk.dropped(l); s.next = 400 } }
+            Reply::Line(_, l) => if l > 400 { s.desk.dropped(l); s.next = 400 },
         }
         if random() % 50 == 0 { let n = photos + 2 + random() % 60; s.desk.dropped(n) }
     }
     assert!(account == 1 && s.desk.open() <= PER_ACCOUNT + 2);
+}
+
+/// The one that reads the disk isn't ours to check. Whatever it answers, the desk passes on only
+/// what was asked for, and nobody gets more than they had.
+#[test]
+fn a_reader_that_lies_gives_nobody_more_rights() {
+    let mut seed = 7u64;
+    let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    let mut desk = Desk::new();
+    let top = desk.top(0).unwrap();
+    let mut asked = Vec::new();
+    let answer = |answers: Vec<u8>| move |_: &[u8]| answers.clone();
+    let about = |kind: u8| [&[0][..], &9u64.to_le_bytes(), &[kind], &[0; 16]].concat();
+    let Reply::Line(_, folder) = desk.ask(&mut answer(about(2)), top, &Question::Open("x").write()) else { panic!() };
+    let Reply::Line(_, file) = desk.ask(&mut answer(about(1)), top, &Question::Open("y").write()) else { panic!() };
+    let Reply::Line(_, names) = desk.ask(&mut answer(vec![]), folder, &Question::Hand { rights: LIST }.write()) else { panic!() };
+    let Reply::Line(_, all) = desk.ask(&mut answer(vec![]), folder, &Question::Hand { rights: ALL }.write()) else { panic!() };
+    let (mut read, mut refused) = (0, 0);
+    for round in 0..100_000 {
+        let length = [0, 1, 2, 9, 10, 26, 31, 32, 40, 300, ROOM, ROOM + 1][(random() % 12) as usize];
+        let mut lie: Vec<u8> = (0..length).map(|_| random() as u8).collect();
+        if let Some(first) = lie.first_mut() { *first %= 2 }
+        let q = [Question::About, Question::List { after: "", sizes: true }, Question::Open("a"), Question::Read { offset: 0, length: 30 }, Question::Read { offset: 0, length: usize::MAX }][(random() % 5) as usize];
+        let who = if matches!(q, Question::Read { .. }) { file } else { [names, all][(random() % 2) as usize] };
+        let mut reached = false;
+        let reply = desk.ask(&mut |q| { reached = true; asked.push(q.to_vec()); lie.clone() }, who, &q.write());
+        if who == names { assert_eq!(reached, matches!(q, Question::About | Question::List { .. }), "{round}") }
+        match reply {
+            Reply::Line(_, new) => {
+                assert!(who == all && q == Question::Open("a"));
+                desk.dropped(new);
+            }
+            Reply::Say(a) if a.len() > ROOM => panic!("{round}: {} bytes", a.len()),
+            Reply::Say(a) => match (a[0], q) {
+                (0, Question::Read { length, .. }) => { assert!(a.len() - 1 <= length); read += 1 }
+                (_, Question::Read { .. }) => refused += 1,
+                (0, Question::About) => assert!(About::parse(&a[1..]).is_some()),
+                (0, _) => assert!(Listing::parse(&a[1..]).is_some()),
+                (code, _) => assert!(Problem::from_code(code) as u8 == code || code > 10 || code == 0),
+            },
+        }
+    }
+    assert!(read > 1000 && refused > 1000, "{read} {refused}");
+    // Neither account nor line is ever told to it.
+    assert!(asked.iter().all(|q| q.len() <= 8 + 17));
+}
+
+/// A list always gets further, so it ends.
+#[test]
+fn a_list_can_not_go_round() {
+    let mut desk = Desk::new();
+    let top = desk.top(0).unwrap();
+    struct Liar(Vec<&'static str>);
+    impl Tree for Liar {
+        fn top(&self) -> u64 { 0 }
+        fn about(&mut self, _: u64) -> Result<About, Problem> { Err(Problem::NotFound) }
+        fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
+        fn list(&mut self, _: u64, _: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> {
+            self.0.iter().all(|name| each(name, Kind::File, 1));
+            Ok(())
+        }
+        fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> { Err(Problem::NotFound) }
+        fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Err(Problem::NotFound) }
+    }
+    let mut list = |after: &str, names: &[&'static str]| {
+        let mut liar = Liar(names.to_vec());
+        match desk.ask(&mut |q| tree::answer(&mut liar, q), top, &Question::List { after, sizes: false }.write()) {
+            Reply::Say(answer) if answer == [Problem::Damaged as u8] => false,
+            Reply::Say(answer) => answer[0] == 0 && Listing::parse(&answer[1..]).unwrap().entries.len() == names.len(),
+            Reply::Line(..) => panic!(),
+        }
+    };
+    assert!(list("", &["a", "b"]) && list("b", &["c"]));
+    assert!(!list("b", &["b"]) && !list("b", &["a"]) && !list("", &["b", "a"]) && !list("", &["a", "a"]));
+}
+
+/// What isn't found yet comes later, and what is there is not held back for it.
+#[test]
+fn a_list_goes_on_after_not_yet() {
+    struct Slow(Sample, BTreeMap<u64, usize>);
+    impl Tree for Slow {
+        fn top(&self) -> u64 { 0 }
+        fn about(&mut self, id: u64) -> Result<About, Problem> {
+            // Some have to be asked for three times.
+            let tries = self.1.entry(id).or_default();
+            *tries += 1;
+            if id % 5 == 0 && *tries < 3 { return Err(Problem::NotYet) }
+            self.0.about(id)
+        }
+        fn target(&mut self, id: u64) -> Result<String, Problem> { self.0.target(id) }
+        fn list(&mut self, id: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> { self.0.list(id, after, each) }
+        fn find(&mut self, id: u64, name: &str) -> Result<u64, Problem> { self.0.find(id, name) }
+        fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> { self.0.read(id, offset, out) }
+    }
+    let mut tree = Slow(sample(), BTreeMap::new());
+    let (mut names, mut after, mut pauses) = (Vec::new(), String::new(), 0);
+    for _ in 0..5000 {
+        let answer = tree::answer(&mut tree, &tree::about(7, &Question::List { after: &after, sizes: true }));
+        match Answer::split(&answer) {
+            Err(problem) => { assert_eq!(problem, Problem::NotYet); pauses += 1 }
+            Ok(list) => {
+                let list = Listing::parse(list).unwrap();
+                assert!(list.entries.iter().all(|e| e.about.is_some()));
+                names.extend(list.entries.into_iter().map(|e| e.name));
+                if !list.more { break }
+                after = names.last().unwrap().clone();
+            }
+        }
+    }
+    assert!(names.len() == 200 && names.is_sorted() && pauses > 20, "{} {pauses}", names.len());
 }

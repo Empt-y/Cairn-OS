@@ -1,0 +1,96 @@
+-- What the prover needs to know of the words in `specs/`, proved once.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.permits.crate.proofs.Progress use OverBefore, UnknownBefore
+from Rattle.permits.specs use Adds, IsOver, Rows, Sound, Unknown, row_at
+from Rattle.permits.types use Permit, Refusal, Row
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-none, length, set
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+pub row_is : (rows : Rows) (at : ℕ) {row : Row} → get_elem? rows at ≡ Some row → row_at rows at ≡ row
+unfolding row_at
+row_is _ _ found = rw found refl
+pub row_past : (rows : Rows) (at : ℕ) → length rows ≤ at → row_at rows at ≡ Row.Free
+unfolding row_at
+row_past rows at beyond = rw (get_elem?-eq-none rows beyond) refl
+
+pub sets_row : (rows : Rows) (at : ℕ) (new : Row) {row : Row} → get_elem? rows at ≡ Some row
+    → (i : ℕ) → (row_at (set rows at new) i ≡ row_at rows i) ⊎ ((i ≡ at) × (row_at (set rows at new) i ≡ new))
+unfolding row_at
+sets_row rows at new found i = elim (same_or_not i at) [
+  | inr differs ↦ inl (rw (at_set_other rows at i new differs) refl)
+  | inl same ↦ inr (same, rw (same, at_set_same rows at new (at_bound rows at found)) refl)
+]
+pub row_there : (rows : Rows) (at : ℕ) (new : Row) → at < length rows → row_at (set rows at new) at ≡ new
+unfolding row_at
+row_there rows at new below = rw (at_set_same rows at new below) refl
+
+pub unknown_all : (rows : Rows) (number at : ℕ) → length rows ≡ 256 → 256 ≤ at → UnknownBefore rows number at → Unknown rows number
+unknown_all rows number at size done before i permit is = elim (dec_lt i at) [
+  | yes below ↦ before i permit below is
+  | no beyond ↦ grind only (row_past rows i (omega only (size, done, beyond)), is)
+]
+pub over_all : (rows : Rows) (account at : ℕ) → length rows ≡ 256 → 256 ≤ at → OverBefore rows account at → IsOver rows account
+over_all rows account at size done before i number permit is = elim (dec_lt i at) [
+  | yes below ↦ before i number permit below is
+  | no beyond ↦ absurd (grind only (row_past rows i (omega only (size, done, beyond)), is))
+]
+
+pub set_back : {A : Type 0} (row : List A) (k : ℕ) {it : A} → get_elem? row k ≡ Some it → set row k it ≡ row
+set_back [] _ _ = refl
+set_back (_ ∷ _) zero found = grind only found
+set_back (x ∷ row) (suc k) found = ap (λ it. x ∷ it) (set_back row k found)
+
+-- A new line keeps all that is always so, if its account isn't one of the future.
+pub sound_more : (old new : Rows) (number next after last : ℕ) (permit : Permit) → Sound old next last → Adds old new number permit
+    → last < number → permit.account < after → next ≤ after → Sound new after number
+sound_more old new number next after last permit sound adds above known later = record {
+  unique = λ a b n p q first second. elim (adds.1.3 a) [
+    | inl a_old ↦ elim (adds.1.3 b) [
+      | inl b_old ↦ sound.unique a b n p q (grind only (a_old, first)) (grind only (b_old, second))
+      | inr b_new ↦ absurd (adds.0 a p (grind only (a_old, first, b_new, second, there)))
+    ]
+    | inr a_new ↦ elim (adds.1.3 b) [
+      | inl b_old ↦ absurd (adds.0 b q (grind only (b_old, second, a_new, first, there)))
+      | inr b_new ↦ grind only (a_new, b_new)
+    ]
+  ];
+  nonzero = λ at p is. elim (adds.1.3 at) [
+    | inl same ↦ sound.nonzero at p (grind only (same, is))
+    | inr here ↦ let it : number ≡ 0 = grind only (here, is, there) in absurd (omega only (it, above))
+  ];
+  given = λ at n p is. elim (adds.1.3 at) [
+    | inl same ↦ let it = sound.given at n p (grind only (same, is)) in omega only (it, above)
+    | inr here ↦ let it : n ≡ number = grind only (here, is, there) in omega only (it)
+  ];
+  fresh = λ at n p is. elim (adds.1.3 at) [
+    | inl same ↦ let it = sound.fresh at n p (grind only (same, is)) in omega only (it, later)
+    | inr here ↦ let it : p ≡ permit = grind only (here, is, there) in rw it known
+  ];
+  later = let it = sound.later in omega only (it, later);
+}
+  where
+  there : row_at new adds.1.0 ≡ Row.Line number permit
+  there = adds.1.2
+
+-- The same, for whoever tried to add a line and may have been refused.
+pub sound_after : (old new : Rows) (next last now : ℕ) (permit : Permit) (result : Result ℕ Refusal) → Sound old next last
+    → ((number : ℕ) → result ≡ Ok number → Adds old new number permit × (last < number) × (now ≡ number))
+    → ((why : Refusal) → result ≡ Err why → (new ≡ old) × (now ≡ last)) → permit.account < next → Sound new next now
+sound_after old new next last now permit (Ok number) sound added _ known
+    = let it = added number refl in rw it.2 (sound_more old new number next next last permit sound it.0 it.1 known (omega))
+sound_after old new next last now permit (Err why) sound _ refused _ = let it = refused why refl in rw (it.0, it.1) sound
+
+-- How `desk` begins: with free rows only, 1 as the next account, and no line yet.
+pub sound_at_first : (rows : Rows) → ((at : ℕ) → row_at rows at ≡ Row.Free) → Sound rows 1 0
+sound_at_first rows free = record {
+  unique = λ a _ _ _ _ is _. absurd (grind only (free a, is));
+  nonzero = λ at _ is. grind only (free at, is);
+  given = λ at _ _ is. absurd (grind only (free at, is));
+  fresh = λ at _ _ is. absurd (grind only (free at, is));
+  later = omega;
+}

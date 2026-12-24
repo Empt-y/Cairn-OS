@@ -5,7 +5,7 @@ kernel, the drivers and the apps. It aims to be safe by construction and easy to
 without a manual.
 
 It is an early hobby project. Today it boots to a shell in QEMU and Hyper-V, on 64-bit PCs with
-UEFI. It has never run on a real PC.
+UEFI. It has never run on a real PC; [here is how to try](docs/REAL_PC.md).
 
 ## How it is designed
 
@@ -25,7 +25,8 @@ there are no third-party crates. Parts are also being written in
 [Rattle](https://github.com/anthropics/rattle), a language whose code can be proved
 correct, which is to replace Rust wherever it can. The rules for messages between apps are
 the first part that is proved: an answer reaches only the app that asked, a line that is cut
-is cut for everyone, and no app gets one that nobody gave it.
+is cut for everyone, and no app gets one that nobody gave it. So are the rules for who may do
+what with which file.
 
 **Drivers are apps too.** The PC's IOMMU limits each device to the memory that its driver
 shares with it. If a driver or its device reaches for more, it is stopped, and
@@ -88,7 +89,8 @@ To give it a disk to read, add a copy of any raw image:
 | `kernel/` | Containers, requests, app loading, screen and keyboard. Safe Rust |
 | `lines/` | Who may ask whom, and who gets the answer. Safe Rust, proved with Rattle |
 | `abi/` | Every request that an app can make |
-| `filing/` | Who may do what with which file, and how names are shown. Safe Rust |
+| `permits/` | Who may do what with which file. Safe Rust, proved with Rattle |
+| `filing/` | What apps, `desk` and the reader say to each other, and how names are shown. Safe Rust |
 | `virtio/` | The disk driver's workings. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
 | `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |

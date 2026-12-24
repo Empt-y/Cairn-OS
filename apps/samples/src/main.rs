@@ -4,10 +4,12 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::{files::{serve, About, Kind, Problem, State, Tree}, App};
+use rt::{files::{serve_tree, About, Kind, Problem, State, Tree}, App};
 rt::app!(main);
 
-enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u64), Link(&'static str), Damaged }
+enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u64), Link(&'static str), Damaged,
+    /// It is found only after so many questions, like something behind damage on a disk.
+    Hidden(&'static str, u32) }
 struct Samples(Vec<Node>);
 
 const WELCOME: &str = "Welcome to Cairn!
@@ -43,6 +45,7 @@ fn main(_: App) {
     s.add(photos, "best", Node::Link("../Letters/hello.txt"));
     let odd = s.add(0, "Odd", Node::Folder(Vec::new()));
     s.add(odd, "broken.txt", Node::Damaged);
+    s.add(odd, "hidden.txt", Node::Hidden("It took a while to find this.\n", 0));
     s.add(odd, "empty.txt", Node::Text(""));
     s.add(odd, "empty folder", Node::Folder(Vec::new()));
     // Names that would mislead if they were shown as they are.
@@ -63,7 +66,7 @@ fn main(_: App) {
     // As on a disk that somebody prepared.
     let round = s.add(odd, "round", Node::Folder(Vec::new()));
     s.link(round, "again", round);
-    serve(Some(s), State::Samples);
+    serve_tree(|| (Some(s), State::Samples));
 }
 
 impl Samples {
@@ -97,7 +100,7 @@ impl Tree for Samples {
     }
     fn about(&mut self, id: u64) -> Result<About, Problem> {
         let size = match self.node(id)? {
-            Node::Text(text) => text.len() as u64,
+            Node::Text(text) | Node::Hidden(text, _) => text.len() as u64,
             Node::Lines(n) => n * LINE,
             Node::Bytes(n) => *n,
             Node::Folder(_) | Node::Link(_) => 0,
@@ -119,13 +122,19 @@ impl Tree for Samples {
         entries.iter().find(|(n, _)| n == name).map(|(_, id)| *id).ok_or(Problem::NotFound)
     }
     fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> {
+        if let Some(Node::Hidden(_, asked)) = self.0.get_mut(id as usize) {
+            *asked += 1;
+            if *asked % 5 != 0 {
+                return Err(Problem::NotYet);
+            }
+        }
         let size = self.about(id)?.size;
         let length = size.saturating_sub(offset).min(out.len() as u64) as usize;
         let node = self.node(id)?;
         for (i, byte) in out[..length].iter_mut().enumerate() {
             let at = offset + i as u64;
             *byte = match node {
-                Node::Text(text) => text.as_bytes()[at as usize],
+                Node::Text(text) | Node::Hidden(text, _) => text.as_bytes()[at as usize],
                 Node::Lines(_) => match (at % LINE, at / LINE + 1) {
                     (39, _) => b'\n',
                     (n @ 0..=4, line) => b'0' + (line / 10u64.pow(4 - n as u32) % 10) as u8,

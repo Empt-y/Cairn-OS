@@ -346,6 +346,41 @@ impl KernelMap {
             unsafe { self.page(at).write(if bits == 0 { 0 } else { at | bits }) };
         }
     }
+    /// Make the tables that `wake_firmware` needs, as there may be no memory left for them then.
+    pub fn prepare_firmware(&mut self) {
+        for at in (0..4u64 << 30).step_by(1 << 30) {
+            let mut table = self.0.address();
+            for level in [3, 2] {
+                // SAFETY: our own table, index below 512.
+                table = Self::table(unsafe { &mut *(table as *mut u64).add(index(at, level)) });
+            }
+        }
+    }
+    /// Map all below 4 GB that isn't mapped yet, but for null pointers, as devices. To switch the
+    /// computer off, firmware uses the chipset's registers there, and need not list them.
+    pub fn wake_firmware(&mut self) {
+        for at in (0..4u64 << 30).step_by(HUGE_PAGE as usize) {
+            let mut table = self.0.address();
+            for level in [3, 2] {
+                // SAFETY: our own table, index below 512.
+                table = Self::table(unsafe { &mut *(table as *mut u64).add(index(at, level)) });
+            }
+            // SAFETY: as above.
+            let entry = unsafe { &mut *(table as *mut u64).add(index(at, 1)) };
+            if *entry & PRESENT == 0 {
+                *entry = at | PRESENT | HUGE | WRITE | NO_EXECUTE | UNCACHED;
+            } else if *entry & HUGE == 0 {
+                for i in 0..512 {
+                    // SAFETY: as above, one level down.
+                    let small = unsafe { &mut *((*entry & ADDRESS) as *mut u64).add(i) };
+                    let page = at + (i * PAGE) as u64;
+                    if *small & PRESENT == 0 && page != 0 {
+                        *small = page | PRESENT | WRITE | NO_EXECUTE | UNCACHED;
+                    }
+                }
+            }
+        }
+    }
     /// From now on, containers have this map and nothing else of the kernel's.
     pub fn finish_gate(self) {
         GATE_ROOT.with(|k| *k = Some(self.0));

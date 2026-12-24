@@ -1,6 +1,6 @@
 //! From the firmware to the kernel. The kernel is itself a UEFI program: it
 //! asks for what it needs, dismisses the firmware, and carries on alone.
-use crate::{cpu, devices, iommu, memory, space::{KernelAccess, KernelMap}, Framebuffer, Global};
+use crate::{cpu, devices, iommu, memory, pci, space::{KernelAccess, KernelMap}, Framebuffer, Global};
 use core::{ffi::c_void, sync::atomic::{AtomicU64, Ordering::Relaxed}};
 
 /// What the kernel starts with.
@@ -8,6 +8,8 @@ pub struct Machine { pub screen: Option<Framebuffer> }
 
 const STACK_BYTES: u64 = 128 << 10;
 const MAP_BYTES: usize = 64 << 10;
+/// In pages: 512 MB. With this much, the firmware's own memory isn't missed.
+const PLENTY: usize = 128 << 10;
 
 #[repr(C, align(4096))]
 struct KernelStack([u8; STACK_BYTES as usize + 4096]);
@@ -36,6 +38,17 @@ pub fn screen_for_last_words() -> Option<Framebuffer> {
     // `Framebuffer` for them can exist, but they are only written to, and one CPU does that.
     unsafe { Framebuffer::new(screens().map(|s| (s.base, s.width as usize, s.height as usize, s.stride as usize, s.format == 1))) }
 }
+
+/// A small block at the top left for each step of the start that was reached. Until the kernel
+/// can say what went wrong, this is all there is to see how far it got.
+fn mark(step: usize, color: u32) {
+    if let Some(mut screen) = screen_for_last_words() {
+        (8..24).for_each(|y| screen.draw(8 + step * 24, y, &[color; 16]));
+        screen.flush();
+    }
+}
+const REACHED: u32 = 0xF2C46D;
+const FAILED: u32 = 0xE05050;
 
 unsafe extern "C" {
     static __ImageBase: u8;
@@ -113,6 +126,7 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
             }
         }
         cpu::check();
+        mark(0, REACHED);
         // 8868e871-e4f1-11d3-bc22-0080c73c8881: the ACPI tables
         const ACPI: [u8; 16] =
             [0x71, 0xe8, 0x68, 0x88, 0xf1, 0xe4, 0xd3, 0x11, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81];
@@ -137,9 +151,12 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
             get_map(&mut bytes, buffer, &mut key, &mut stride, &mut version) == 0 && exit(image, key) == 0
         });
         if !left {
-            return 1;
+            // Part of the firmware may be gone by now, so there is no way back either.
+            mark(1, FAILED);
+            cpu::halt();
         }
         core::arch::asm!("cli");
+        mark(1, REACHED);
         start(core::slice::from_raw_parts(buffer, bytes), stride, apic)
     }
 }
@@ -196,15 +213,20 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     gate.finish_gate();
     let stack = STACK.with(|s| s as *mut _ as u64);
     tables.protect(stack, stack + 4096, KernelAccess::None); // overflow faults
+    tables.prepare_firmware();
     cpu::enable_no_execute();
     cpu::allow_write_combining();
+    cpu::leave_shadow_stack();
     // SAFETY: the new tables map all RAM at the same addresses, this code and
     // the current stack included.
     unsafe { cpu::write_cr3(tables.finish()) };
+    mark(2, REACHED);
     // SAFETY: once, on the final tables, interrupts off. The stack is unused.
     unsafe {
         devices::init();
+        mark(3, REACHED);
         cpu::init();
+        mark(4, REACHED);
         cpu::switch_stack(stack + 4096 + STACK_BYTES, enter_kernel)
     }
 }
@@ -218,20 +240,26 @@ pub(crate) fn wake_firmware() {
         for r in regions(&m.0[..bytes], stride).filter(|r| r.kind == 5) {
             tables.protect(r.start, r.end, KernelAccess::Firmware);
         }
+        tables.wake_firmware();
     }));
 }
 
 extern "sysv64" fn enter_kernel() -> ! {
-    // Nothing uses the firmware's own memory now: we left its stack and tables.
-    let (bytes, stride) = LAYOUT.with(|l| *l);
-    MAP.with(|m| {
-        let old = regions(&m.0[..bytes], stride).filter(|r| matches!(r.kind, 3 | 4) && !r.runtime && r.start >= 1 << 20);
-        // SAFETY: UEFI 2.10, table 7.6: boot services memory is free after ExitBootServices.
-        unsafe { memory::reclaim(old.map(|r| (r.start, r.end))) }
-    });
-    if let Some(found) = IOMMU.with(|i| i.take()) {
-        // SAFETY: mapped as device memory above, and `take` makes it happen once.
-        unsafe { iommu::init(found) };
+    // The IOMMU cuts off every device, and on a real PC that includes what the firmware still
+    // uses, perhaps the chip that shows the picture. So without a drive for us, leave it alone.
+    let found = IOMMU.with(|i| i.take()).filter(|_| !pci::find_disks().is_empty());
+    // SAFETY: mapped as device memory above, and `take` makes it happen once.
+    let confined = found.is_some_and(|found| unsafe { iommu::init(found) });
+    // The firmware's own memory is unused now: we left its stack and tables. But it should have
+    // stopped all of its devices, and not every firmware does. So while they can still reach
+    // memory, use that only if there is little else.
+    if confined || memory::free_frames() < PLENTY {
+        let (bytes, stride) = LAYOUT.with(|l| *l);
+        MAP.with(|m| {
+            let old = regions(&m.0[..bytes], stride).filter(|r| matches!(r.kind, 3 | 4) && !r.runtime && r.start >= 1 << 20);
+            // SAFETY: UEFI 2.10, table 7.6: boot services memory is free after ExitBootServices.
+            unsafe { memory::reclaim(old.map(|r| (r.start, r.end))) }
+        });
     }
     kernel_main(Machine { screen: screen_for_last_words() })
 }

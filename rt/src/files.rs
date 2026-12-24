@@ -52,8 +52,16 @@ impl Place {
         &self.0
     }
     fn ask(&self, question: Question, room: usize) -> Result<(Vec<u8>, Option<Line>), Trouble> {
-        let mut answer = self.0.question(&question.write()).room(room).send()?;
-        Answer::split(&answer.message).map_err(Trouble::Problem)?;
+        let question = question.write();
+        let mut answer = loop {
+            let answer = self.0.question(&question).room(room).send()?;
+            match Answer::split(&answer.message) {
+                Ok(_) => break answer,
+                // Now all others who wait come first.
+                Err(Problem::NotYet) => {}
+                Err(problem) => return Err(Trouble::Problem(problem)),
+            }
+        };
         answer.message.remove(0);
         Ok((answer.message, answer.line))
     }
@@ -100,13 +108,18 @@ impl Place {
     }
 }
 
-/// Run a file service. Whoever started us gets a line to the top, and ends accounts.
-/// Without a tree, it only says why there is none.
-pub fn serve<T: Tree>(mut tree: Option<T>, state: State) {
+/// Run a file service for apps. `tree` leads to whoever has the files, and only this service
+/// uses it. Whoever started us gets a line to the top, and ends accounts.
+pub fn serve(tree: &Line) {
     let mut desk = Desk::new();
     let mut buffer = vec![0u8; LONGEST + 256];
-    // Never used twice, so that nothing old can be taken for something new.
-    let mut last = 0;
+    // Without files there is nothing to do here. The next desk gets another line to them.
+    let mut reader = |question: &[u8]| match tree.question(question).room(ROOM).send() {
+        Ok(answer) => answer.message,
+        Err(Error::Closed) => crate::exit(0),
+        // It is there, but what it says is more than anybody asked for.
+        Err(_) => Answer::problem(Problem::Damaged),
+    };
     loop {
         let (number, from, question) = match receive(&mut buffer, 0) {
             Ok(Event::Question { number, from, length, .. }) => (number, from, &buffer[..length]),
@@ -116,42 +129,55 @@ pub fn serve<T: Tree>(mut tree: Option<T>, state: State) {
             }
             Err(_) => return,
         };
-        // Whether an answer arrives is up to whoever asked. If it doesn't, nobody holds the
-        // line that came with it, and we are told so like for any other.
-        let mut answer_with = |desk: &mut Desk, message: &[u8], row| {
-            last += 1;
-            match Line::new(last) {
-                Ok(line) => {
-                    desk.add(last, row);
-                    let _ = from.answer_with(message, &line);
-                }
-                Err(_) => {
-                    let _ = from.answer(if number == 0 { b"" } else { &[Problem::TooMany as u8] });
-                }
-            }
-        };
-        let Some(tree) = &mut tree else {
-            let _ = from.answer(&state.write());
-            continue;
-        };
-        if let (0, Some(account)) = (number, crate::to_end(question)) {
+        let (reply, no_room) = if number != 0 {
+            (desk.ask(&mut reader, number, question), &[Problem::TooMany as u8][..])
+        } else if let Some(account) = crate::to_end(question) {
             for number in desk.end(account) {
                 let _ = Line::cut(number);
             }
-            let _ = from.answer(b"");
-            continue;
-        }
-        if number == 0 {
-            tree.still_there();
-            let top = desk.top(tree);
-            answer_with(&mut desk, &state.write(), top);
-            continue;
-        }
-        match desk.ask(tree, number, question) {
-            Reply::Say(message) => {
-                let _ = from.answer(&message);
-            }
-            Reply::Line(message, row) => answer_with(&mut desk, &message, row),
-        }
+            (Reply::Say(Vec::new()), &[][..])
+        } else {
+            let (top, state) = tree::parse_beginning(&reader(b"")).unwrap_or((0, State::Unreadable));
+            let reply = match state.usable().then(|| desk.top(top)) {
+                None => Reply::Say(state.write()),
+                Some(Ok(line)) => Reply::Line(state.write(), line),
+                Some(Err(_)) => Reply::Say(Vec::new()),
+            };
+            (reply, &[][..])
+        };
+        // Whether an answer arrives is up to whoever asked. If it doesn't, nobody holds the
+        // line that came with it, and we are told so like for any other.
+        let _ = match reply {
+            Reply::Say(message) => from.answer(&message),
+            Reply::Line(message, number) => match Line::new(number) {
+                Ok(line) => from.answer_with(&message, &line),
+                Err(_) => {
+                    desk.dropped(number);
+                    from.answer(no_room)
+                }
+            },
+        };
     }
+}
+
+/// Have the files, and answer the desk. `open` finds them, at the first question: that can take
+/// long, and until then whoever started us has got a line. Without a tree, there is only the
+/// reason.
+pub fn serve_tree<T: Tree>(open: impl FnOnce() -> (Option<T>, State)) {
+    let mut open = Some(open);
+    let mut have = (None, State::Unreadable);
+    crate::serve(|question| {
+        if let Some(open) = open.take() {
+            have = open();
+        }
+        match (&mut have.0, question) {
+            (Some(tree), []) => {
+                tree.still_there();
+                tree::beginning(tree.top(), &have.1)
+            }
+            (None, []) => tree::beginning(0, &have.1),
+            (Some(tree), question) => tree::answer(tree, question),
+            (None, _) => Answer::problem(Problem::NotFound),
+        }
+    });
 }

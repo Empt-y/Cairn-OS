@@ -19,41 +19,46 @@ and all the rest was right. Without that service, `samples` has a few files to t
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
 
-**The rules for messages are proved** with Rattle, from the source that Cairn is built from:
-`rattle/prove.sh lines`. `rattle/README.md` says what that covers and what it doesn't. The
+**The rules for messages and for files are proved** with Rattle, from the source that Cairn is
+built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. `rattle/README.md` says what that covers and what it doesn't. The
 memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
 Rust ones, without proofs.
 
 ## Next
 
 1. Writing files.
-2. A first start on a real PC, then an NVMe driver.
-3. Rattle: prove the rules in `filing`, then `heap` and `elf`, in the same way as `lines`.
+2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
+   real PCs, with the memory that the firmware says its devices still need.
+3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
 
 ## Known gaps
 
-- Never run on a real PC. It needs Secure Boot off, and a keyboard that the
-  firmware presents as PS/2; there is no USB driver.
+- Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off, and a
+  keyboard that the firmware presents as PS/2; there is no USB driver.
 - One processor.
 - Nothing is saved: the disk can only be read.
 - **A rogue driver can reset the machine under QEMU 8.2**, by having its device send an
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
   this QEMU ignores the setting. Not yet confirmed on real hardware. Try a newer QEMU.
 - Only Intel's IOMMU is supported, not AMD's, and only one unit of it.
-- On a real PC, cutting off devices at start may stop what the firmware does behind
-  the scenes, such as making a USB keyboard look like PS/2.
+- Without a drive that Cairn can use, devices aren't held back from memory at all.
+- A fault in the first moments of the start, before Cairn has its own handlers, still hangs or
+  restarts the PC. Only the marks at the top left show how far it got.
 - Apps come built into the kernel, unsigned.
-- **The file service is trusted with all files.** It can't write, and has no line to anything but
-  the disk service. But it could give one app the contents of another file, and nobody outside
-  can check its source.
-- It answers one question at a time. On a damaged or prepared disk one can take a moment, and
-  everybody else waits for that long.
+- **The closed reader could give the contents of another file** than the one asked for, and nobody
+  outside can check its source. It can't write, has no line to anything but the disk service,
+  answers only `desk`, isn't told who asks, and can give nobody more rights.
+- It answers one question at a time. On a prepared disk, others waited for up to 0.2 seconds.
+  It can take longer if somebody prepares a disk with very large tables of files, since it reads one
+  of those without a pause.
+- That `desk` uses the proved rules rightly, and passes on from the reader only what was asked
+  for, is tested, not proved, and so are the limits on how many lines an app may have.
 - What an app in the background was handed is taken back at your next command after it ended,
   not at once. The same goes for any app if the service is busy at that moment.
 - An app that was given a folder can keep what it read, and pass on the contents. While it runs,
   whatever it passed a line to can use that line as well.
-- A disk is opened by reading all that is written on it, which takes seconds or, for a large
-  one, minutes. More than 4 GB in use, or about 50,000 files, are too much. It says so then.
+- A disk is opened by going through all that is on it: 2 seconds for 200 MB in small files, 45
+  for 13 GB. About 400,000 files, or 2 million pieces, are too much. It says so then.
 - Text files are taken for UTF-8, and what isn't plain English shows as `?`.
 - An app that sets no time limit waits for as long as a service takes. The apps here set
   none for `notes` and `disk`. Ctrl+C ends the wait.

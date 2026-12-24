@@ -1,0 +1,39 @@
+-- The functions that read or change one row.
+from RattleGenerated.Prelude use ThisTarget
+mod Small ⦃this_target : ThisTarget⦄ where
+use Rattle.permits.crate.needs as needs
+from Rattle.permits.crate.proofs.Lemmas use row_past, row_there, set_back, sets_row, sound_after, sound_more
+from native.List use get_elem?-eq-none
+from Rattle.permits.specs use row_at
+from Rattle.permits.types use Permit
+from std.Path use refl
+from RattleGenerated.Prelude use ◌≡◌
+
+pub impl-Permits-row-returns {𝓁} : needs.impl-Permits-row-returns-goal {𝓁}
+unfolding row_at
+impl-Permits-row-returns known = grind (get_elem?-eq-none)
+
+pub impl-Permits-set-returns-clause-rows {𝓁} : needs.impl-Permits-set-returns-clause-rows-goal {𝓁}
+impl-Permits-set-returns-clause-rows known = grind (sets_row, set_back)
+pub impl-Permits-set-returns-clause-there {𝓁} : needs.impl-Permits-set-returns-clause-there-goal {𝓁}
+impl-Permits-set-returns-clause-there known = grind (row_there, set_back)
+pub impl-Permits-find-returns-clause-none {𝓁} : needs.impl-Permits-find-returns-clause-none-goal {𝓁}
+impl-Permits-find-returns-clause-none known = grind (row_past)
+pub impl-Permits-end-returns-clause-over {𝓁} : needs.impl-Permits-end-returns-clause-over-goal {𝓁}
+impl-Permits-end-returns-clause-over known = grind (row_past)
+
+pub impl-Permits-start-returns-clause-sound {𝓁} : needs.impl-Permits-start-returns-clause-sound-goal {𝓁}
+impl-Permits-start-returns-clause-sound known = λ sound.
+    rw known.add.ensures.next (sound_after _ _ _ _ _ _ known.add.result sound known.add.ensures.added
+      (λ why is. let it = known.add.ensures.refused why is in (it.0, it.2)) sound.later)
+pub impl-Permits-hand-returns-clause-added {𝓁} : needs.impl-Permits-hand-returns-clause-added-goal {𝓁}
+impl-Permits-hand-returns-clause-added known = λ new is.
+    let from = known.in-Some.field-0 in
+    let permit : Permit = record { id = from.id; kind = from.kind; rights = known.args.rights; account = known.if-account-eq0.account } in
+    let has = known.permit-permit.ensures.value from (grind) in
+    let added = known.add-line.ensures.added known.in_ok-line.field-0 (grind) in
+    let same : known.args.self.new.rows.old ≡ known.borrow-add.new.rows.old = grind in
+    let last : known.args.self.new.last.old ≡ known.borrow-add.new.last.old = grind in
+    let line : new.line ≡ known.in_ok-line.field-0 = grind in
+    let less = known.within.ensures.value (grind) in
+    (rw line added.1, grind, (from, permit, has, rw (same, line) added.0, refl, refl, refl, less, grind))

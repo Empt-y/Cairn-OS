@@ -94,10 +94,12 @@ can't look around: it has the one line that it was given, and no request takes a
 - **What an app takes is in its listing:** a `file`, a `folder` with all that is in it, the
   `names` in a folder without their contents, or only what something is (`about`). `apps` shows
   this in words. The shell holds the only line to all files, and gives that to nobody.
-- **Four rules** are in the crate `filing`, which knows neither lines nor disks: each line has
-  its rights (read, list, open); whoever passes it on can give fewer but never more; a folder
-  leads down and never up or across, and links aren't followed; and all that was opened from
-  what an app was given is one account.
+- **Three rules are proved** (see `rattle/README.md`). They are in the crate `permits`, which knows
+  neither names nor disks: each line has its rights (read, list, open); whoever passes it on can
+  give fewer but never more; and all that was opened from what an app was given is one account.
+- **A folder leads down**, never up or across, and links aren't followed. `desk` lets no name
+  through that could lead elsewhere, which is tested and not proved. That the reader then gives
+  what has this name in this folder, and says so if it is a link, is up to the reader.
 - **It ends with the app.** Then the shell has the whole account cut, whoever has the lines by
   then. The same goes for a line to any other service, such as the one that reads the disk. An
   account has at most 40 lines, and fewer when there are many, so that there is room for what
@@ -108,9 +110,16 @@ can't look around: it has the one line that it was given, and no request takes a
 - **Damage is said, and never passed on.** Something that can't be read is an error. A folder
   is shown with whatever can be seen of it. What is damaged, what is too large and what the
   drive failed to read are different things, and so are the words for them.
-- **There are two such services.** `library` reads LCHFS disks. It is a closed part that holds a
-  line to the disk service and nothing else, and all the rules above are outside of it, in the
-  open. `samples` has a few files built in, and takes its place where it is missing.
+- **Whoever keeps the permissions can't read the disk, and whoever reads it knows of no
+  permissions.** Apps only ever talk to `desk`, which is open. It decides, and asks the reader for
+  the file with a certain number. The reader is never told who wants it or who may have it, and
+  no app can get a line to it. `library` reads LCHFS disks. It is a closed part that holds a line
+  to the disk service and nothing else. `samples` has a few files built in, and takes its place
+  where that is missing. A reader that lies can still give the contents of another file, but no more
+  rights.
+- **Nobody waits long for somebody else's trouble.** Searching a damaged disk goes in small steps.
+  The reader answers *not yet* in between, others get their turn, and the app asks again, which
+  `rt::files::Place` does by itself.
 
 ## Turns
 
@@ -137,7 +146,9 @@ A turn lasts for 10 ms. The rules are in `kernel/src/turns.rs`.
 A device can read and write memory by itself, so whoever controls one could control
 everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of their own.
 
-- From the start, no device it covers may touch any memory or raise any interrupt.
+- With a drive that Cairn can use, no device it covers may touch any memory or raise any
+  interrupt from the start. Without one, the IOMMU stays as the firmware left it: on a real PC,
+  the chip that shows the picture or the firmware's USB keyboard may rest on it.
 - A driver is a container that holds the device in a slot. It can use its registers,
   and can share its own pages with it. The device sees those pages and nothing else.
 - If a device reaches further, its driver is stopped, like an app that did the same.
@@ -182,7 +193,7 @@ only one hypervisor can be in charge.
 
 ## Memory safety
 
-Four crates may use `unsafe`. `lines`, `kernel` and the rest can't:
+Four crates may use `unsafe`. `lines`, `permits`, `kernel` and the rest can't:
 
 | Crate | Why |
 |---|---|

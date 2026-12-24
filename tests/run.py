@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -212,7 +212,7 @@ def files():
                           "show Photos/best": "doesn't follow links", "about Photos/best": "leads to ../Letters/hello.txt", "show Photos/best/x": "is a link", "show Welcome.txt/x": "isn't a folder",
                           "files photos": "Did you mean .*Photos", "files nothing": "There is no nothing at the top", "show ../Welcome.txt": "whole path from the top", 'show "a" b': 'There is no "a" b at the top', "show Photos\\cat.jpg": "Did you mean .*Photos/cat.jpg", "files Odd/empty foldr": "Did you mean .*Odd/empty folder", "show 'Welcome.txt'": "don't need quotes",
                           "files Photos": "0 folders, 2 files, 1 link",
-                          "show Odd/broken.txt": "damaged on the disk", "show Odd/empty.txt": "is empty", "files Odd/empty folder": "is empty", "start files": "needs the keyboard", "samples": "works for other apps"}.items():
+                          "show Odd/broken.txt": "damaged on the disk", "show Odd/hidden.txt": "It took a while to find this", "show Odd/empty.txt": "is empty", "files Odd/empty folder": "is empty", "start files": "needs the keyboard", "samples": "works for other apps"}.items():
         out = vm.run(command); check(f"'{command}' is explained", re.search(text, out), out)
     vm.send("files Odd\r"); out = vm.until()
     check("one damaged file doesn't hide the others", re.search(r"damaged.*broken.txt", out) and "empty.txt" in out and "1 of them can't be read" in out, out)
@@ -250,7 +250,9 @@ def folders():
     check("without room, files say so and nothing is stopped", "isn't room" in full and "isn't room" in out and "had stopped" not in out, (full, out))
     for _ in range(3): vm.run("stop busy")
     out = vm.run("files"); check("and work again with some", "Welcome.txt" in out and "had stopped" not in out, out)
-    vm.run("stop samples", "y"); out = vm.run("show Welcome.txt"); check("the service starts again by itself", "Welcome to Cairn" in out, out)
+    for name in ("samples", "desk"):
+        vm.run(f"stop {name}", "y"); out = vm.run("show Welcome.txt"); check(f"after '{name}' was stopped, files come back by themselves", "Welcome to Cairn" in out, out)
+    vm.run("stop desk", "y"); out = vm.run("status"); check("whoever stops the desk stops the reader too", "samples" not in out and "desk" not in out, out)
     out = vm.run("apps"); check("nobody is offered all files", "use your files" not in out and "May: show text, read what you type, read the file that you name" in re.sub(r"\x1b?[\x10-\x14]", "", out), out[:900]); vm.close()
 
 @part
@@ -300,6 +302,23 @@ def machines():
     vm = VM(accel="tcg"); state = vm.ask("info lapic"); check("switches to x2APIC by itself", re.search(r"LDR\s+0x0*1\b", state), state[:300]); vm.close()
     vm = VM(extra=["-device", "bochs-display,id=second"]); vm.run("hello"); seen = [vm.colours(s)[(0xE9, 0xE4, 0xDA)] for s in ("", "second")]
     check("shows the same on two screens", min(seen) > 300, seen); vm.close()
+
+@part
+def stick():
+    "The way to start it on a real PC: from a USB stick, beside drives that belong to somebody."
+    drives = [disk_image() for _ in range(2)]; extra = []
+    for i, (image, _, _) in enumerate(drives):
+        extra += ["-drive", f"if=none,id=own{i},format=raw,file={image.name}", "-device", ("nvme,serial=1,drive=own0", "ide-hd,drive=own1")[i]]
+    vm = VM(extra=extra, stick=True, memory=3072)
+    check("starts from a USB stick", "Hello!" in vm.run("hello"), vm.banner[-300:])
+    out = vm.run("drive", "y"); check("a PC's own drives aren't found", "no disk drive" in out, out)
+    # Its status register, where bit 31 says that it's on, as QEMU's own IOMMU has it.
+    out = vm.ask("xp /1wx 0xfed9001c"); state = re.search(r": 0x([0-9a-f]{8})", out)
+    check("without a drive for Cairn, the IOMMU is left alone", state and int(state[1], 16) >> 31 == 0, out)
+    vm.send("off\r"); out = vm.until(limit=10); check("and it switches off", out.endswith("<ENDED>"), out)
+    vm.close(); check("and nothing is written to them", all(open(i.name, "rb").read() == d for i, d, _ in drives))
+    vm = VM(disk=drives[0][0].name); state = re.search(r": 0x([0-9a-f]{8})", vm.ask("xp /1wx 0xfed9001c"))
+    check("with a drive for Cairn, the IOMMU is on", state and int(state[1], 16) >> 31 == 1, state and state[0]); vm.close()
 
 @part
 def stopping():

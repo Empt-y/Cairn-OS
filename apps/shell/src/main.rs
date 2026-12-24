@@ -37,7 +37,7 @@ struct Handed {
 /// What an app would like that isn't yours to name when you start it. Nobody gets a line to
 /// all files, whatever its listing says.
 fn uses(app: &Available) -> impl Iterator<Item = &String> {
-    app.uses.iter().filter(|u| *u != "files")
+    app.uses.iter().filter(|u| *u != "files" && *u != "tree")
 }
 const ALL_FILES: &str = "read everything on your disk, including all your files";
 /// Whoever can use the disk can read every file on it, so that has to be said, each time.
@@ -132,24 +132,28 @@ impl Shell {
     /// take long, and nobody should have to wait for that. What it doesn't get to now is asked
     /// again before the next command, with more patience each time. The error is Interrupted.
     fn take_back(&mut self) -> Result<(), Error> {
-        let (mut busy, mut result) = (Vec::new(), Ok(()));
+        let (mut busy, mut stuck, mut result) = (Vec::new(), false, Ok(()));
         self.ended.retain_mut(|handed| {
             if busy.contains(&handed.service) || result.is_err() {
                 return true;
             }
             // With the service, its lines are gone too.
             let Some(service) = self.services.iter().find(|s| s.id == handed.service) else { return false };
-            let answer = service.running.question(&rt::end(handed.number)).limit(300 << handed.tried.min(4)).send();
+            let answer = service.running.question(&rt::end(handed.number)).limit(300 << handed.tried.min(2)).send();
             match answer {
                 Ok(_) | Err(Error::Closed) => return false,
                 Err(Error::Interrupted) => result = Err(Error::Interrupted),
                 Err(_) => {
                     busy.push(handed.service);
                     handed.tried += 1;
+                    stuck |= handed.tried > 2 && service.offers == "files";
                 }
             }
             true
         });
+        if stuck {
+            say!(self.screen, "{DIM}Your files haven't answered for a while, and each command waits for them a little.{PLAIN} {}", self.start_afresh());
+        }
         result
     }
 
@@ -258,7 +262,7 @@ impl Shell {
                 }
             }
             let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted)).ok_or(Trouble::Gone)?;
-            self.start_service(app, None)?;
+            self.start_service(app, apps)?;
         }
         Err(Trouble::Gone)
     }
@@ -275,11 +279,16 @@ impl Shell {
             say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN}{}", service.name, if service.offers == "notes" { " What it held in memory is gone." } else { "" });
         }
     }
-    fn start_service(&mut self, app: &Available, disk: Option<&Line>) -> Result<(), Trouble> {
-        // A driver gets its device, the one that reads files a line to the driver, and other
-        // services nothing.
+    fn start_service(&mut self, app: &Available, apps: &[Available]) -> Result<(), Trouble> {
+        // A driver gets its device, whoever reads the disk a line to the driver, the desk one to
+        // the reader, and other services nothing.
+        let mut lines = Vec::new();
+        // Nobody else gets one of these, whatever its listing says.
+        for need in ["disk", "tree"].into_iter().filter(|n| app.uses.iter().any(|u| u == n) && matches!((*n, app.offers.as_deref()), ("disk", Some("tree")) | ("tree", Some("files")))) {
+            lines.push((self.connect(need, apps)?.0, need));
+        }
         let device = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
-        let gifts: Vec<_> = device.into_iter().chain(disk.map(|d| d.named("disk"))).collect();
+        let gifts: Vec<_> = device.into_iter().chain(lines.iter().map(|(line, need)| line.named(need))).collect();
         let running = self.launcher.start(&app.name, &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
         self.started += 1;
         self.services.push(Service { id: self.started, name: app.name.clone(), offers: app.offers.clone().unwrap_or_default(), running, ready: false });
@@ -320,12 +329,16 @@ impl Shell {
         if let Some(i) = self.services.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
             let question = match self.services[i].offers.as_str() {
                 "notes" => "notebook keeps your notes in memory, and stopping it loses them. Go ahead?".into(),
-                offers => format!("Apps can't use your {offers} until {} starts again. Stop it?", self.services[i].name),
+                offers => format!("Apps can't use your {} until {} starts again. Stop it?", if offers == "tree" { "files" } else { offers }, self.services[i].name),
             };
             if self.confirm(&question) {
                 let service = self.services.remove(i);
                 let _ = service.running.stop();
                 let _ = service.running.wait();
+                // Whoever stops the desk wants to start afresh, and only it uses the reader.
+                if service.offers == "files" {
+                    self.end_service("tree");
+                }
                 say!(self.screen, "{} was stopped.", service.name);
             }
             return;

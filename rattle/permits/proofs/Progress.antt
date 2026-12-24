@@ -1,0 +1,9 @@
+-- What the loops of `permits/src/lib.rs` have done so far. Nothing outside the proofs relies on these.
+from Rattle.permits.specs use Rows, row_at
+from Rattle.permits.types use Permit, Row
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌, ◌≢◌
+
+abbrev pub UnknownBefore : Rows → ℕ → ℕ → Type 0
+UnknownBefore rows number at = (i : ℕ) (permit : Permit) → i < at → row_at rows i ≢ Row.Line number permit
+abbrev pub OverBefore : Rows → ℕ → ℕ → Type 0
+OverBefore rows account at = (i number : ℕ) (permit : Permit) → i < at → row_at rows i ≡ Row.Line number permit → permit.account ≢ account

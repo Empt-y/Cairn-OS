@@ -159,7 +159,9 @@ pub fn random() -> u64 {
 const KERNEL_CODE: u64 = 0x08;
 const USER_DATA: u64 = 0x18;
 const USER_CODE: u64 = 0x20;
-const TIMER: u64 = 32;
+/// The highest but one. Interrupts with a higher number go first, so whatever the firmware
+/// left can't hold up the clock.
+const TIMER: u64 = 254;
 const CALL: u64 = 0x80;
 const SPURIOUS: u64 = 255;
 const STRAY: u64 = 33;
@@ -302,6 +304,19 @@ pub(crate) fn check() {
 pub(crate) fn allow_write_combining() {
     // SAFETY: every 64-bit processor has this register, and no page in use has entry 4.
     unsafe { asm!("rdmsr", "and edx, -256", "or edx, 1", "wrmsr", in("ecx") 0x277u32, out("eax") _, out("edx") _, options(nostack)) };
+}
+/// Newer firmware may keep a second stack that only holds where functions return to. It doesn't
+/// outlive the firmware's page tables.
+#[inline(always)]
+pub(crate) fn leave_shadow_stack() {
+    let cr4: u64;
+    // SAFETY: only takes back a protection that the firmware's own code had.
+    unsafe {
+        asm!("mov {}, cr4", out(reg) cr4);
+        if cr4 & 1 << 23 != 0 {
+            asm!("mov cr4, {}", in(reg) cr4 & !(1 << 23));
+        }
+    }
 }
 pub(crate) fn enable_no_execute() {
     assert!(core::arch::x86_64::__cpuid(0x8000_0001).edx & 1 << 20 != 0, "this CPU can't protect memory from execution");

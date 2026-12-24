@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "filing", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd", "apps/*"]
+members = ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "virtio", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ filing = { path = "filing" }
 heap = { path = "heap" }
 hal = { path = "hal" }
 lines = { path = "lines" }
+permits = { path = "permits" }
 rt = { path = "rt" }
 virtio = { path = "virtio" }
 
@@ -32,6 +33,10 @@ panic = "abort"
 
 # Its tests try every damaged bit, which takes far longer without this.
 [profile.dev.package.zstd]
+opt-level = 2
+[profile.dev.package.permits]
+opt-level = 2
+[profile.dev.package.filing]
 opt-level = 2
 [profile.dev.package.lines]
 opt-level = 2

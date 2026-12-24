@@ -157,24 +157,25 @@ fn stop_queue(base: u64) -> bool {
     !on || wait(|| read64(base, 0x80) & 0x7_FFF0 == read64(base, 0x88) & 0x7_FFF0) && command(base, 26, false)
 }
 
-/// Block every device that the unit covers from memory, and from raising interrupts.
+/// Block every device that the unit covers from memory, and from raising interrupts. False if
+/// it can't.
 /// # Safety
 /// `found.base` must be the unit's registers, mapped as device memory. Call once.
-pub(crate) unsafe fn init(found: Found) {
+pub(crate) unsafe fn init(found: Found) -> bool {
     let base = found.base;
     let (can, extra) = (read64(base, 8), read64(base, 0x10));
     let levels = match can >> 8 & 0x1F {
         l if l & 1 << 2 != 0 => 4,
         l if l & 1 << 1 != 0 => 3,
-        _ => return,
+        _ => return false,
     };
     // Both its caches' registers must lie in the page that we mapped, and it has
     // to handle interrupts: a device sends those by writing to memory.
     let in_page = (extra >> 8 & 0x3FF) * 16 + 16 <= PAGE as u64 && fault_records(base).end <= PAGE as u64;
     if extra >> 3 & 1 == 0 || !in_page {
-        return;
+        return false;
     }
-    let (Some(root), Some(interrupts)) = (Frame::new().map(clean), Frame::new().map(clean)) else { return };
+    let (Some(root), Some(interrupts)) = (Frame::new().map(clean), Frame::new().map(clean)) else { return false };
     let started = command(base, 31, false) && command(base, 25, false) && stop_queue(base) && {
         write64(base, 0x20, root.address());
         command(base, 30, true) && forget(base)
@@ -191,6 +192,7 @@ pub(crate) unsafe fn init(found: Found) {
         // The unit may still use these pages, so never give them out again.
         core::mem::forget((root, interrupts));
     }
+    started
 }
 
 /// Offsets of the fault records.

@@ -31,9 +31,9 @@ pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Cl
 const FAMILY: App = app!("family", "", [Screen]);
 /// Who has the files. LCHFS is a closed part, which build.sh adds if it is told where it is.
 #[cfg(feature = "lchfs")]
-const FILES: App = App { megabytes: 16, ..app!("library", "Reads files for other apps", [], "files", ["disk"]) };
+const FILES: App = App { megabytes: 96, ..app!("library", "Reads files for other apps", [], "tree", ["disk"]) };
 #[cfg(not(feature = "lchfs"))]
-const FILES: App = app!("samples", "Has a few files to try things with", [], "files", []);
+const FILES: App = app!("samples", "Has a few files to try things with", [], "tree", []);
 pub const APPS: &[App] = &[
     app!("hello", "Says hello and shows what its container holds", [Screen]),
     app!("clock", "Shows the date and time", [Screen, Clock]),
@@ -43,6 +43,7 @@ pub const APPS: &[App] = &[
     App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
     App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
     FILES,
+    app!("desk", "Lets apps have the files that you name, and no others", [], "files", ["tree"]),
     app!("note", "Keeps notes: note buy milk, note, note remove 1", [Screen], "", ["notes"]),
     app!("notebook", "Remembers notes for other apps", [], "notes", []),
     app!("drive", "Shows what is on the disk drive", [Screen], "", ["disk"]),
@@ -52,7 +53,7 @@ pub const APPS: &[App] = &[
     app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),
     app!("family", "Runs apps that cheat each other, to check that they can't", [Screen, Launcher]),
     App { name: "cousin", about: "One of those, for family to start", uses: &["left", "right"], ..FAMILY },
-    App { takes: "folder", ..app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "notes", "stash"]) },
-    app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", []),
+    App { takes: "folder", ..app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "tree", "notes", "stash"]) },
+    app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", ["tree"]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
 ];

@@ -1,0 +1,33 @@
+-- What holds on every turn of each loop of `permits/src/lib.rs`, and what shrinks, so that it is known to end.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ⊤, ◌≤◌, ◌≡◌
+from Rattle.permits.crate.proofs.Progress use OverBefore, UnknownBefore
+use Rattle.permits.crate.given {𝓁} as asked_for
+from Prim.Native.Nat use ◌-◌
+
+abbrev pub impl-Permits-find : asked_for.impl-Permits-find-given
+impl-Permits-find = record {
+  loop-at = λ now. (now.at ≤ 256) × UnknownBefore now.self.now.rows.old now.number now.at;
+  loop-at-measure = λ now. 256 - now.at;
+}
+
+abbrev pub impl-Permits-free : asked_for.impl-Permits-free-given
+impl-Permits-free = record {
+  loop-at = λ _. ⊤;
+  loop-at-measure = λ now. 256 - now.at;
+}
+
+abbrev pub impl-Permits-count : asked_for.impl-Permits-count-given
+impl-Permits-count = record {
+  loop-at = λ now. (now.at ≤ 256) × (now.own ≤ 256) × (now.apps ≤ 256);
+  loop-at-measure = λ now. 256 - now.at;
+}
+
+abbrev pub impl-Permits-end : asked_for.impl-Permits-end-given
+impl-Permits-end = record {
+  loop-at = λ now. (now.at ≤ 256) × (now.self.old.rows.old ≡ now.args.self.old.rows.old) × (now.self.old.next.old ≡ now.args.self.old.next.old)
+      × OverBefore now.self.old.rows.old now.account now.at;
+  loop-at-measure = λ now. 256 - now.at;
+}

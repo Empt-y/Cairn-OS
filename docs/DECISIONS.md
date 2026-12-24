@@ -57,6 +57,17 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-24 | The disk service ends when its drive doesn't answer, after saying why | A late answer could end up in a later question. The next one starts the drive afresh |
 | 2026-12-24 | The file service ends itself when the disk service or the drive is gone | Going on would make a sound disk look damaged |
 | 2026-12-24 | 16 MB for `library` | Its lists of all files and records have to fit |
+| 2026-12-24 | Permissions for files moved out of the closed service, into `desk` | Nobody outside can check the closed one. Now it never learns who asks |
+| 2026-12-24 | Those rules are a crate of their own, `permits` | Small and plain enough for Rattle to prove from the same source |
+| 2026-12-24 | `permits` also gives lines and accounts their numbers | Then it is proved too that none comes twice, which rested on `desk` before |
+| 2026-12-24 | `desk` refuses a part of a list whose names aren't in order, behind the last one | A reader that is wrong or hostile could keep a list going for ever |
+| 2026-12-24 | Stopping `desk` stops the reader as well, and the shell says so when files stay stuck | Whoever stops it wants to start afresh, and only `desk` uses the reader |
+| 2026-12-24 | Searching a damaged disk goes in small steps, and the asker asks again | One prepared file made everybody wait for most of a second |
+| 2026-12-24 | 96 MB for `library`, instead of 16 | With 16 it refused a disk with 13 GB in use. It takes only what the disk needs |
+| 2026-12-24 | The IOMMU stays off unless there is a drive for Cairn | Cutting off the graphics chip or the firmware's USB on a real PC could leave a black screen, and there is no driver to confine |
+| 2026-12-24 | Without the IOMMU, memory that the firmware used stays unused if there are 512 MB of other | Some firmware leaves devices running that still write there |
+| 2026-12-24 | The start leaves a mark on the screen at each step | Until the kernel can speak, a failed start looked the same wherever it failed |
+| 2026-12-24 | The clock's interrupt has the highest number | One left over from the firmware could come again and again, and always before it |
 
 ## Third-party crates
 

@@ -24,7 +24,22 @@ Proved, for every order of steps and with any numbers from any app:
 `specs/` has the words that the claims are written in. Read those and the `//@` comments in
 `lines/src/lib.rs` to see what is claimed; `proofs/` doesn't have to be trusted.
 
-Not proved, and so still to be trusted or tested:
+`permits/` proves the crate that decides who may do what with which file, in the same way
+(`rattle/prove.sh permits`, 4 seconds and 0.8 GB):
+
+- No function can panic or run for ever.
+- Nothing can be read, listed or opened without the right to, nor by a line that was closed.
+- Whoever passes a line on can give the same rights or fewer, and to the same file only.
+- What was opened in a folder has that folder's rights and account, never others.
+- No number of a line comes twice, also not after it was closed: each new one is above all that
+  were given before. It is the same with the numbers of accounts.
+- Ending an account leaves none of its lines.
+
+Not proved there: how many lines an account may have, that the kernel gives `desk` the right
+number with each question, that `desk` asks at every step and passes on only what it may, and that
+what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file.
+
+Not proved for `lines`, and so still to be trusted or tested:
 
 - That the kernel uses `lines` rightly. One claim rests on it: a container that lets go of a
   line isn't waiting for an answer at that moment.

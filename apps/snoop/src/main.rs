@@ -13,7 +13,7 @@ fn main(mut app: App) {
         wrong += 1;
         say!(screen, "{BAD}This failed:{PLAIN} {what}.");
     };
-    check("it isn't given all files, though it asks for them", app.line("files").is_none());
+    check("it isn't given all files, though it asks for them", app.line("files").is_none() && app.line("tree").is_none());
     let Some(folder) = app.line("folder").map(Place::from) else { return say!(screen, "I wasn't given a folder.") };
     let refused = |r: Result<(), Trouble>, why| r == Err(Trouble::Problem(why));
 

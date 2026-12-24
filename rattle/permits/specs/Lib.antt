@@ -1,0 +1,56 @@
+-- What the claims in `permits/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
+from Rattle.permits.types use Act, Kind, Permit, Rights, Row
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+
+abbrev pub Rows : Type 0
+Rows = List Row
+-- What stands at a place in the table. Past its end nothing does.
+abbrev pub or_free : Option Row → Row
+or_free None = Row.Free
+or_free (Some row) = row
+unfoldable pub row_at : Rows → ℕ → Row
+row_at rows at = or_free (get_elem? rows at)
+
+-- The line with this number has this permit.
+abbrev pub Has : Rows → ℕ → Permit → Type 0
+Has rows number permit = (at : ℕ) × (row_at rows at ≡ Row.Line number permit)
+-- There is no line with this number.
+abbrev pub Unknown : Rows → ℕ → Type 0
+Unknown rows number = (at : ℕ) (permit : Permit) → row_at rows at ≢ Row.Line number permit
+
+-- What each act takes. To see size and date, nothing.
+abbrev pub Allows : Act → Permit → Type 0
+Allows Act.About _ = ⊤
+Allows Act.List permit = (permit.rights.list ≡ true) × (permit.kind ≡ Kind.Folder)
+Allows Act.Open permit = (permit.rights.«open» ≡ true) × (permit.kind ≡ Kind.Folder)
+Allows Act.Read permit = (permit.rights.read ≡ true) × (permit.kind ≡ Kind.File)
+
+-- The first has nothing that the second hasn't.
+abbrev pub Within : Rights → Rights → Type 0
+Within some all = (some.read ≡ true → all.read ≡ true) × (some.list ≡ true → all.list ≡ true)
+    × (some.«open» ≡ true → all.«open» ≡ true)
+
+-- One line was added, in one row that was free, with a number that none has. All others are what they were.
+abbrev pub Adds : Rows → Rows → ℕ → Permit → Type 0
+Adds old new number permit = Unknown old number × ((here : ℕ) × (row_at old here ≡ Row.Free)
+    × (row_at new here ≡ Row.Line number permit) × ((at : ℕ) → (row_at new at ≡ row_at old at) ⊎ (at ≡ here)))
+-- At most this line was taken away. All others are what they were.
+abbrev pub Removes : Rows → Rows → ℕ → Type 0
+Removes old new number = (at : ℕ) → (row_at new at ≡ row_at old at)
+    ⊎ ((row_at new at ≡ Row.Free) × ((permit : Permit) × (row_at old at ≡ Row.Line number permit)))
+-- An account has no lines.
+abbrev pub IsOver : Rows → ℕ → Type 0
+IsOver rows account = (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → permit.account ≢ account
+
+-- What is always so.
+pub record Sound (rows : Rows) (next last : ℕ) : Type 0 where
+  -- A number names one line, and 0 none, since that stands for whoever started the desk.
+  pub unique : (a b number : ℕ) (p q : Permit) → row_at rows a ≡ Row.Line number p → row_at rows b ≡ Row.Line number q → a ≡ b
+  pub nonzero : (at : ℕ) (permit : Permit) → row_at rows at ≢ Row.Line 0 permit
+  -- No line has a number that is still to come, and no line's account is. That no number comes
+  -- twice follows with the claims `later` and `added`: `last` and `next` never fall, a new line's
+  -- number is above the old `last` and at most the new one, and it is the same with new accounts.
+  pub given : (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → number ≤ last
+  pub fresh : (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → permit.account < next
+  pub later : 0 < next

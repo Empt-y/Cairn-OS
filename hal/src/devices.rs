@@ -80,12 +80,21 @@ pub(crate) fn init() {
     }
     // Keyboard controller: translate to the classic codes, no interrupts, mouse off.
     let ready = || (0..100_000).any(|_| inb(0x64) & 2 == 0);
+    // Whatever it sent before. A broken one may never run out.
+    let empty = || (0..1000).take_while(|_| inb(0x64) & 1 != 0).for_each(|_| _ = inb(0x60));
     if inb(0x64) != 0xFF {
-        for (port, value) in [(0x64, 0xA7), (0x64, 0x60), (0x60, 0x64), (0x64, 0xAE)] {
+        empty();
+        for (port, value) in [(0x64, 0xA7), (0x64, 0x60), (0x60, 0x64), (0x64, 0xAE), (0x60, 0xF4)] {
             ready();
             outb(port, value);
         }
-        while keyboard_scancode().is_some() {}
+        // The last one tells the keyboard to send keys, since the firmware may have stopped it.
+        // It answers soon, or not at all.
+        let start = crate::cycles();
+        while inb(0x64) & 1 == 0 && crate::cycles().saturating_sub(start) < 50 * crate::cycles_per_ms() {
+            core::hint::spin_loop();
+        }
+        empty();
     }
 }
 /// Is there a keyboard, or what looks like one? Where there is no chip, all bits read as one.

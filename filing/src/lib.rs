@@ -1,9 +1,10 @@
-//! Files: what apps and a file service say to each other, and the rules of who may do what.
+//! Files: what apps and a file service say to each other, and who gets what.
 //!
 //! An open file or folder is a line to the service. Whoever holds the line may do what its
 //! rights say, and nothing here takes a path, so there is no way up and no way around.
-//! `Desk` has the rules. It knows nothing of lines, disks or the kernel: it gets the number
-//! that a question came through, and says what to do. Where the files are is up to a `Tree`.
+//! The crate `permits` has the rules, and `Desk` keeps to them. It knows nothing of lines, disks
+//! or the kernel: it gets the number that a question came through, and says what to do. Where the files are is up to a `Tree`,
+//! which is in another container and never hears who asks.
 #![no_std]
 extern crate alloc;
 
@@ -12,10 +13,12 @@ mod messages;
 mod names;
 mod plain;
 mod state;
+pub mod tree;
 
-pub use desk::{Desk, Reply, Row, FOR_APPS, IN_ALL, PER_ACCOUNT};
+pub use desk::{Desk, Reply};
 pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, ROOM};
 pub use names::{clean, labels, near, shown, Finder, Found, LONGEST_SHOWN};
+pub use permits::{FOR_APPS, IN_ALL, PER_ACCOUNT};
 pub use plain::{date, size};
 pub use state::State;
 
@@ -30,6 +33,10 @@ pub mod rights {
     /// Open what is in a folder. It has the same rights.
     pub const OPEN: u8 = 4;
     pub const ALL: u8 = READ | LIST | OPEN;
+    pub(crate) fn parse(rights: u8) -> Option<permits::Rights> {
+        let has = |right| rights & right != 0;
+        (rights & !ALL == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN) })
+    }
 }
 
 /// What an app takes: something that you name when you start it.
@@ -99,6 +106,9 @@ pub enum Problem {
     Drive = 8,
     /// The question made no sense.
     BadQuestion = 9,
+    /// Finding it takes long, and others get their turn in between. Whoever asks the same
+    /// again gets further. `rt::files::Place` does that by itself.
+    NotYet = 10,
 }
 impl Problem {
     pub fn from_code(code: u8) -> Problem {
@@ -111,6 +121,7 @@ impl Problem {
             6 => Problem::TooLarge,
             7 => Problem::TooMany,
             8 => Problem::Drive,
+            10 => Problem::NotYet,
             _ => Problem::BadQuestion,
         }
     }
@@ -126,12 +137,13 @@ impl Problem {
             Problem::TooMany => "too many files are open. Stopping an app closes its files",
             Problem::Drive => "the disk drive reported an error",
             Problem::BadQuestion => "the question made no sense",
+            Problem::NotYet => "it isn't found yet",
         }
     }
 }
 
-/// Where the files are. A `u64` stands for one file, folder or link. Whatever comes back is
-/// checked against nothing here, but the names that go in were checked.
+/// Where the files are. A `u64` stands for one file, folder or link. The names that
+/// go in were checked. Of what comes back, `Desk` checks the form, not whether it is true.
 pub trait Tree {
     /// The folder that everything is in.
     fn top(&self) -> u64;

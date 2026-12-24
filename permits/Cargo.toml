@@ -1,0 +1,7 @@
+[package]
+name = "permits"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
