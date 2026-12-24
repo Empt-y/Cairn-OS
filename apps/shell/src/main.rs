@@ -3,19 +3,58 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
+use rt::files::{self, clean, shown, Finder, Found, Place, Problem, State, Takes, Trouble};
 use rt::{ask, say, text, App, Ask, Available, Ending, Error, Give, Keyboard, Kind, Launcher, Line, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
 
-struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<(String, Running)>, services: Vec<Service>, allowed: Vec<String> }
+mod path;
+
+struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<Background>, services: Vec<Service>, started: u64, ended: Vec<Handed>, allowed: Vec<String>, told: State }
 
 /// A service that was started because an app wanted it.
-struct Service { name: String, offers: String, running: Running }
+struct Service {
+    id: u64,
+    name: String,
+    offers: String,
+    running: Running,
+    /// It has given somebody a line before.
+    ready: bool,
+}
+
+/// An app in the background, and what it was handed.
+struct Background { name: String, running: Running, handed: Vec<Handed> }
+
+/// A line that an app was given, to files or to another service. When the app ends, it is
+/// taken back, whoever has it by then, together with all that was opened from it.
+struct Handed {
+    service: u64,
+    number: u64,
+    /// How often the service was too busy to take it back.
+    tried: u32,
+}
+
+/// What an app would like that isn't yours to name when you start it. Nobody gets a line to
+/// all files, whatever its listing says.
+fn uses(app: &Available) -> impl Iterator<Item = &String> {
+    app.uses.iter().filter(|u| *u != "files")
+}
+const ALL_FILES: &str = "read everything on your disk, including all your files";
+/// Whoever can use the disk can read every file on it, so that has to be said, each time.
+fn needs_disk(app: &Available) -> bool {
+    app.wants().iter().any(|w| w.0 == Kind::Disk) || app.uses.iter().any(|u| u == "disk")
+}
+/// What it would like beyond text and typing, in words.
+fn wishes(app: &Available) -> Vec<String> {
+    let kinds = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard | Kind::Disk)).map(|w| w.1.into());
+    let services = uses(app).filter(|u| *u != "disk").map(|u| format!("use your {u}"));
+    kinds.chain(services).chain(needs_disk(app).then(|| ALL_FILES.into())).collect()
+}
 
 fn main(mut app: App) {
     let (Some(screen), Some(keyboard), Some(launcher), Some(monitor), Some(power)) =
         (app.screen.take(), app.keyboard.take(), app.launcher.take(), app.monitor.take(), app.power.take()) else { return };
-    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), services: Vec::new(), allowed: Vec::new() };
+    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), services: Vec::new(), started: 0, ended: Vec::new(), allowed: Vec::new(), told: State::Fine };
     let mut earlier: Vec<String> = Vec::new();
     loop {
         ask!(screen, "\n{ACCENT}>{PLAIN} ");
@@ -35,6 +74,10 @@ fn main(mut app: App) {
 impl Shell {
     fn run(&mut self, line: &str) {
         let screen = self.screen;
+        // Whoever pressed Ctrl+C meanwhile doesn't want this command any more.
+        if self.tidy() == Err(Error::Interrupted) {
+            return;
+        }
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let (word, rest) = (word.to_ascii_lowercase(), rest.trim());
         match word.as_str() {
@@ -42,6 +85,7 @@ impl Shell {
             "help" => {
                 for (command, about) in [
                     ("apps", "List the apps you can run"),
+                    ("files", "Show your files, and with a name, what is in that folder"),
                     ("status", "Show what is running and how much memory is free"),
                     ("start busy", "Run an app in the background"),
                     ("stop busy", "Stop an app in the background"),
@@ -54,8 +98,8 @@ impl Shell {
             }
             "apps" => {
                 for app in self.launcher.apps() {
-                    let mut wants: Vec<String> = app.wants().iter().map(|w| w.1.into()).collect();
-                    wants.extend(app.uses.iter().map(|u| format!("use your {u}")));
+                    let basic = app.wants().into_iter().filter(|w| matches!(w.0, Kind::Screen | Kind::Keyboard)).map(|w| w.1.into());
+                    let mut wants: Vec<String> = basic.chain(app.takes.map(|t| t.meaning().into())).chain(wishes(&app)).collect();
                     if app.offers.is_some() {
                         wants.push("work in the background".into());
                     }
@@ -72,7 +116,66 @@ impl Shell {
         }
     }
 
+    /// Look which apps in the background have ended, and take back what they were given.
+    fn tidy(&mut self) -> Result<(), Error> {
+        let (ended, running) = core::mem::take(&mut self.background).into_iter().map(|b| (b.running.ended(), b)).partition::<Vec<_>, _>(|(ending, _)| ending.is_some());
+        self.background = running.into_iter().map(|(_, b)| b).collect();
+        for (ending, b) in ended {
+            if let Some(ending) = ending {
+                self.explain(&b.name, ending);
+            }
+            self.ended.extend(b.handed);
+        }
+        self.take_back()
+    }
+    /// A service takes questions from here before all others, but the one that it is at can
+    /// take long, and nobody should have to wait for that. What it doesn't get to now is asked
+    /// again before the next command, with more patience each time. The error is Interrupted.
+    fn take_back(&mut self) -> Result<(), Error> {
+        let (mut busy, mut result) = (Vec::new(), Ok(()));
+        self.ended.retain_mut(|handed| {
+            if busy.contains(&handed.service) || result.is_err() {
+                return true;
+            }
+            // With the service, its lines are gone too.
+            let Some(service) = self.services.iter().find(|s| s.id == handed.service) else { return false };
+            let answer = service.running.question(&rt::end(handed.number)).limit(300 << handed.tried.min(4)).send();
+            match answer {
+                Ok(_) | Err(Error::Closed) => return false,
+                Err(Error::Interrupted) => result = Err(Error::Interrupted),
+                Err(_) => {
+                    busy.push(handed.service);
+                    handed.tried += 1;
+                }
+            }
+            true
+        });
+        result
+    }
+
     fn launch(&mut self, line: &str, background: bool) {
+        let mut handed = Vec::new();
+        if let Some((name, running)) = self.begin(line, background, &mut handed) {
+            if background {
+                self.background.push(Background { name, running, handed });
+                return;
+            }
+            loop {
+                match running.wait() {
+                    Ok(ending) => break self.explain(&name, ending),
+                    Err(Error::Interrupted) => {
+                        let _ = running.stop();
+                        say!(self.screen);
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        self.ended.append(&mut handed);
+        let _ = self.take_back();
+    }
+    /// Start an app. What it was given goes into `handed`, also if it comes to nothing.
+    fn begin(&mut self, line: &str, background: bool, handed: &mut Vec<Handed>) -> Option<(String, Running)> {
         let screen = self.screen;
         let name = line.split(' ').next().unwrap_or("").to_ascii_lowercase();
         let argument = line.get(name.len()..).unwrap_or("").trim();
@@ -82,89 +185,105 @@ impl Shell {
                 Some(guess) => say!(screen, "There is no app or command called {name}. Did you mean {ACCENT}{guess}{PLAIN}?"),
                 None => say!(screen, "There is no app or command called {name}. Type {ACCENT}help{PLAIN} or {ACCENT}apps{PLAIN}."),
             }
-            return;
+            return None;
         };
         if app.offers.is_some() {
-            return say!(screen, "{name} works for other apps. It starts by itself when one needs it.");
+            return none(say!(screen, "{name} works for other apps. It starts by itself when one needs it."));
         }
         if background && app.wants().iter().any(|w| w.0 == Kind::Keyboard) {
-            say!(screen, "{name} needs the keyboard, so it can't run in the background.");
-            return;
+            return none(say!(screen, "{name} needs the keyboard, so it can't run in the background."));
         }
-        // Text and typing are what running an app means. Ask about anything more.
-        let extra: Vec<_> = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard)).collect();
         let mut gifts = vec![self.screen.gift(), self.keyboard.gift()];
         let mut lines = Vec::new();
-        if !extra.is_empty() || !app.uses.is_empty() {
-            let mut wants: Vec<String> = extra.iter().map(|w| w.1.into()).collect();
-            wants.extend(app.uses.iter().map(|u| format!("use your {u}")));
+        // To name a file is to let the app have it, so there is no question about that.
+        let mut place = None;
+        if let Some(takes) = app.takes {
+            let place = place.insert(self.hand_over(&name, takes, argument, &apps, handed)?);
+            gifts.push(place.line().named(takes.name()));
+        }
+        // Text and typing are what running an app means. Ask about anything more.
+        let wants = wishes(app);
+        if !wants.is_empty() {
             if self.allowed.contains(&name) || self.confirm(&format!("{name} wants to {}. Allow it?", wants.join(", and "))) {
-                if !self.allowed.contains(&name) {
+                if !self.allowed.contains(&name) && !needs_disk(app) {
                     self.allowed.push(name.clone());
                 }
-                gifts.extend(extra.iter().filter_map(|w| match w.0 {
+                gifts.extend(app.wants().iter().filter_map(|w| match w.0 {
                     Kind::Clock => self.app.clock.map(|c| c.gift()),
                     Kind::Disk => self.app.disk.map(|d| d.gift()),
                     Kind::Launcher => Some(self.launcher.gift()),
                     Kind::Monitor => Some(self.monitor.gift()),
                     _ => None,
                 }));
-                for service in &app.uses {
+                for service in uses(app) {
                     match self.connect(service, &apps) {
-                        Some(line) => {
+                        Ok((line, back)) => {
                             gifts.push(line.named(service));
                             lines.push(line);
+                            handed.extend(back);
                         }
-                        None => return say!(screen, "{BAD}Your {service} can't be reached, so {name} wasn't started.{PLAIN}"),
+                        Err(Trouble::Interrupted) => return none(say!(screen, "{name} wasn't started.")),
+                        Err(trouble) => return none(say!(screen, "{BAD}{name} wasn't started, since your {service} can't be used: {}.{PLAIN}", why(trouble))),
                     }
                 }
             }
         }
         let running = match self.launcher.start(&format!("{name} {argument}"), &gifts) {
             Ok(running) => running,
-            Err(Error::LimitReached) => return say!(screen, "{BAD}There isn't room to start {name}.{PLAIN} Stop something first; {ACCENT}status{PLAIN} shows what is running."),
-            Err(_) => return say!(screen, "{BAD}{name} couldn't be started.{PLAIN}"),
+            Err(Error::LimitReached) => return none(say!(screen, "{BAD}There isn't room to start {name}.{PLAIN} Stop something first; {ACCENT}status{PLAIN} shows what is running.")),
+            Err(_) => return none(say!(screen, "{BAD}{name} couldn't be started.{PLAIN}")),
         };
-        drop(lines); // the app has them now
+        // It has its lines now, and ours can go.
         if background {
             say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
-            self.background.push((name, running));
-            return;
         }
-        loop {
-            match running.wait() {
-                Ok(ending) => return self.explain(&name, ending),
-                Err(Error::Interrupted) => {
-                    let _ = running.stop();
-                    say!(screen);
-                }
-                Err(_) => return,
-            }
-        }
+        Some((name, running))
     }
 
-    /// A line to a service for one app. Starts the service if need be.
-    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Option<Line> {
+    /// A line to a service for one app, and what it takes to get it back. Starts the service
+    /// if need be.
+    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Result<(Line, Option<Handed>), Trouble> {
         for _ in 0..2 {
             if let Some(i) = self.services.iter().position(|s| s.offers == wanted) {
                 // It may still be getting its device ready.
                 match self.services[i].running.question(b"line").limit(10_000).send() {
-                    Ok(answer) => return answer.line,
-                    Err(Error::Closed) => {
-                        let ended = self.services.remove(i);
-                        let _ = ended.running.wait();
-                        say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN} What it held in memory is gone.", ended.name);
+                    Ok(answer) => {
+                        let number = answer.message.try_into().ok().map(u64::from_le_bytes);
+                        let handed = number.map(|number| Handed { service: self.services[i].id, number, tried: 0 });
+                        return Ok((answer.line.ok_or(Trouble::Problem(Problem::TooMany))?, handed));
                     }
-                    Err(_) => return None,
+                    Err(Error::Closed) => self.has_ended(i),
+                    // It is still there, so there is no reason to start it again.
+                    Err(error) => return Err(error.into()),
                 }
             }
-            let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted))?;
-            // A driver gets its device, and other services nothing.
-            let disk = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
-            let running = self.launcher.start(&app.name, disk.as_slice()).ok()?;
-            self.services.push(Service { name: app.name.clone(), offers: wanted.into(), running });
+            let app = apps.iter().find(|a| a.offers.as_deref() == Some(wanted)).ok_or(Trouble::Gone)?;
+            self.start_service(app, None)?;
         }
-        None
+        Err(Trouble::Gone)
+    }
+    /// A service doesn't answer any more. One that ended without a mistake had its reasons,
+    /// and whoever used it was told.
+    fn has_ended(&mut self, i: usize) {
+        let service = self.services.remove(i);
+        let ending = service.running.ended();
+        if ending.is_none() {
+            let _ = service.running.stop();
+            let _ = service.running.wait();
+        }
+        if !matches!(ending, Some(Ending::Exited(0))) {
+            say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN}{}", service.name, if service.offers == "notes" { " What it held in memory is gone." } else { "" });
+        }
+    }
+    fn start_service(&mut self, app: &Available, disk: Option<&Line>) -> Result<(), Trouble> {
+        // A driver gets its device, the one that reads files a line to the driver, and other
+        // services nothing.
+        let device = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
+        let gifts: Vec<_> = device.into_iter().chain(disk.map(|d| d.named("disk"))).collect();
+        let running = self.launcher.start(&app.name, &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
+        self.started += 1;
+        self.services.push(Service { id: self.started, name: app.name.clone(), offers: app.offers.clone().unwrap_or_default(), running, ready: false });
+        Ok(())
     }
 
     fn explain(&self, name: &str, ending: Ending) {
@@ -211,16 +330,18 @@ impl Shell {
             }
             return;
         }
-        match self.background.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        match self.background.iter().rposition(|b| b.name.eq_ignore_ascii_case(name)) {
             Some(i) => {
-                let (name, running) = self.background.remove(i);
+                let Background { name, running, handed } = self.background.remove(i);
                 let _ = running.stop();
                 let _ = running.wait();
+                self.ended.extend(handed);
+                let _ = self.take_back();
                 say!(self.screen, "{name} was stopped.");
             }
             None if self.background.is_empty() => say!(self.screen, "Nothing is running in the background."),
             None => {
-                let names: Vec<_> = self.background.iter().map(|b| b.0.as_str()).collect();
+                let names: Vec<_> = self.background.iter().map(|b| b.name.as_str()).collect();
                 say!(self.screen, "Say which to stop: {}.", names.join(", "));
             }
         }
@@ -237,23 +358,19 @@ impl Shell {
     }
 }
 
+/// What went wrong, for the end of a sentence.
+fn why(trouble: Trouble) -> String {
+    match trouble {
+        Trouble::NoRoom => format!("there isn't room. Stop something first; {ACCENT}status{BAD} shows what is running"),
+        trouble => trouble.meaning().into(),
+    }
+}
+fn none<T>(_: ()) -> Option<T> {
+    None
+}
+
 /// The app or command one typing mistake away.
 fn closest(name: &str, apps: &[Available]) -> Option<String> {
     let commands = ["help", "apps", "status", "start", "stop", "clear", "restart", "off"];
-    commands.into_iter().chain(apps.iter().map(|a| a.name.as_str())).find(|c| near(name.as_bytes(), c.as_bytes())).map(String::from)
-}
-/// Same but for one letter added, missing or changed, or two swapped.
-fn near(a: &[u8], b: &[u8]) -> bool {
-    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let (a, b) = (&a[start..], &b[start..]);
-    if start == 0 && a.len().min(b.len()) < 3 {
-        return false;
-    }
-    match (a, b) {
-        ([_, a @ ..], [_, b @ ..]) if a == b => true,
-        ([_, a @ ..], _) if a == b => true,
-        (_, [_, b @ ..]) if a == b => true,
-        ([a0, a1, a @ ..], [b0, b1, b @ ..]) => a0 == b1 && a1 == b0 && a == b,
-        _ => false,
-    }
+    commands.into_iter().chain(apps.iter().map(|a| a.name.as_str())).find(|c| files::near(name.as_bytes(), c.as_bytes())).map(String::from)
 }

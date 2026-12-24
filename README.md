@@ -15,6 +15,10 @@ numbered slots, which hold everything it may use: the screen, the clock, a line 
 service. It can't even name what it wasn't given, and the shell asks you before it
 gives an app anything beyond the screen and keyboard.
 
+**Naming a file is the permission to open it.** `show Letters/hello.txt` lets that app read that
+file, and nothing else. An app that is given a folder can't get out of it, and when the app
+ends, whatever it opened is closed, even if it passed it on.
+
 **The kernel is small and memory safe.** Cairn is written in Rust, and `unsafe` is
 forbidden outside the few crates that can't do without it. There is no C or C++ in it, and
 there are no third-party crates. Parts are also being written in
@@ -44,8 +48,10 @@ content:
 - A snapshot is only a note of an earlier version, so making one copies nothing.
 - Chunks are compressed with Zstandard, and a disk can be encrypted.
 
-Cairn can't use it yet: so far it can only read raw blocks from a disk. The first piece is
-here, a Zstandard decoder in safe Rust with a twin in Rattle.
+Cairn can read such disks, but not write to them yet. The part that understands them is a closed
+app in a container of its own, which can reach the disk and nothing else. Who may open which
+file is decided outside of it, in the open part. Without it, as in a build from this repository,
+Cairn has a few sample files instead.
 
 ## Planned
 
@@ -82,6 +88,7 @@ To give it a disk to read, add a copy of any raw image:
 | `kernel/` | Containers, requests, app loading, screen and keyboard. Safe Rust |
 | `lines/` | Who may ask whom, and who gets the answer. Safe Rust, proved with Rattle |
 | `abi/` | Every request that an app can make |
+| `filing/` | Who may do what with which file, and how names are shown. Safe Rust |
 | `virtio/` | The disk driver's workings. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
 | `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |

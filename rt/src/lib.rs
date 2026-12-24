@@ -6,6 +6,9 @@
 pub extern crate alloc;
 pub use abi::{key, text, Ending, Error, Gift, Kind, MAX_MESSAGE};
 
+pub mod files;
+pub mod pages;
+
 use abi::{call, device, EDITION, NAME, SLOTS};
 use alloc::{string::String, vec, vec::Vec};
 use core::alloc::{GlobalAlloc, Layout};
@@ -323,24 +326,47 @@ pub fn receive(buffer: &mut [u8], limit: u64) -> Result<Event, Error> {
     })
 }
 
-/// Run a service. Whoever started us gets a new line for each client that they ask for, and
-/// `reply` turns each question into its answer. It ends when whoever started us does.
+/// What whoever started a service asks to take back what it gave: a line's number, or for files
+/// an account. That works for whoever has it by then.
+pub fn end(number: u64) -> Vec<u8> {
+    [&b"end"[..], &number.to_le_bytes()].concat()
+}
+fn to_end(question: &[u8]) -> Option<u64> {
+    question.strip_prefix(b"end")?.try_into().ok().map(u64::from_le_bytes)
+}
+
+/// Run a service. Whoever started us gets a new line for each client that they ask for, with
+/// its number, and `reply` turns each question into its answer. It ends when whoever started
+/// us does.
 pub fn serve(mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
+    serve_while(|question| (reply(question), true));
+}
+/// The same, but `reply` also says whether there is any use in going on.
+pub fn serve_while(mut reply: impl FnMut(&[u8]) -> (Vec<u8>, bool)) {
     let mut buffer = vec![0u8; MAX_MESSAGE];
     let mut clients = 0;
     loop {
         match receive(&mut buffer, 0) {
-            Ok(Event::Question { number: 0, from, .. }) => {
+            Ok(Event::Question { number: 0, from, length, .. }) => {
+                if let Some(number) = to_end(&buffer[..length]) {
+                    let _ = Line::cut(number);
+                    let _ = from.answer(b"");
+                    continue;
+                }
                 clients += 1;
                 let _ = match Line::new(clients) {
-                    Ok(line) => from.answer_with(b"", &line),
+                    Ok(line) => from.answer_with(&u64::to_le_bytes(clients), &line),
                     Err(_) => from.answer(b""),
                 };
             }
             // If the answer is no use to them, that is their own loss. A line that came
             // along is dropped, unused.
             Ok(Event::Question { from, length, .. }) => {
-                let _ = from.answer(&reply(&buffer[..length]));
+                let (answer, go_on) = reply(&buffer[..length]);
+                let _ = from.answer(&answer);
+                if !go_on {
+                    return;
+                }
             }
             Ok(Event::Dropped(_)) => {}
             Err(_) => return,
@@ -397,7 +423,7 @@ impl Keyboard {
                 }
                 key::UP if at > 0 => at -= 1,
                 key::DOWN if at < earlier.len() => at += 1,
-                k @ 32..=126 if line.len() < 200 => {
+                k @ 32..=126 if line.len() < 1000 => {
                     line.push(k as char);
                     show(screen, &line[old..]);
                     continue;
@@ -425,6 +451,8 @@ pub struct Available {
     pub offers: Option<String>,
     /// The services it would like to use.
     pub uses: Vec<String>,
+    /// What it takes of your files, which you name when you start it.
+    pub takes: Option<filing::Takes>,
     wants: u64,
 }
 impl Available {
@@ -439,7 +467,8 @@ impl Launcher {
             let (name, wants, about) = (lines.next()?, lines.next()?.parse().ok()?, lines.next()?);
             let offers = lines.next().filter(|o| !o.is_empty());
             let uses = lines.next().unwrap_or_default();
-            Some(Available { name, wants, about, offers, uses: uses.split(',').filter(|u| !u.is_empty()).map(String::from).collect() })
+            let takes = lines.next().and_then(|t| filing::Takes::from_name(&t));
+            Some(Available { name, wants, about, offers, takes, uses: uses.split(',').filter(|u| !u.is_empty()).map(String::from).collect() })
         }).collect()
     }
     /// Start an app and give it some of what we hold.
@@ -457,6 +486,10 @@ impl Running {
     /// Wait for it to end. Err(Interrupted) means Ctrl+C was pressed, and it still runs.
     pub fn wait(&self) -> Result<Ending, Error> {
         ask_kernel(call::WAIT, [self.0]).map(Ending::decode)
+    }
+    /// How it ended, if it has. This doesn't wait.
+    pub fn ended(&self) -> Option<Ending> {
+        ask_kernel(call::WAIT, [self.0, 1]).ok().map(Ending::decode)
     }
     pub fn stop(&self) -> Result<(), Error> {
         ask_kernel(call::STOP, [self.0]).map(|_| ())

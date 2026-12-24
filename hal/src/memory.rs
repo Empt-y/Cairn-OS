@@ -82,7 +82,9 @@ pub fn total_frames() -> usize {
 /// The ranges must be unused RAM, mapped at their own addresses. Call once.
 pub(crate) unsafe fn init(ranges: impl Iterator<Item = (u64, u64)> + Clone) {
     let Some(largest) = ranges.clone().max_by_key(|r| r.1 - r.0) else { panic!("no memory") };
-    assert!(largest.1 - largest.0 > 32 << 20, "at least 64 MB of memory is needed");
+    // Only our own heap has to be in one piece. What the firmware used comes on top later.
+    let all: u64 = ranges.clone().map(|r| r.1 - r.0).sum();
+    assert!(largest.1 - largest.0 > 2 * HEAP_BYTES && all > 24 << 20, "at least 80 MB of memory is needed, and only {} MB are free", all >> 20);
     // SAFETY: unused RAM, by our own contract.
     unsafe { ALLOCATOR.0.with(|h| h.add(largest.0 as usize, HEAP_BYTES as usize)) };
     FRAMES.with(|f| {

@@ -1,0 +1,139 @@
+//! A file service with a few files that are built in. It takes the place of the one that reads
+//! disks where that is missing, and has something of everything to try the rules with.
+#![no_std]
+#![no_main]
+
+use rt::alloc::{format, string::String, vec, vec::Vec};
+use rt::{files::{serve, About, Kind, Problem, State, Tree}, App};
+rt::app!(main);
+
+enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u64), Link(&'static str), Damaged }
+struct Samples(Vec<Node>);
+
+const WELCOME: &str = "Welcome to Cairn!
+
+This file is built into the system. Your own files will be here once Cairn
+can read your disk.
+
+An app can't look around in your files. By typing the name of a file, you let
+the app read that one file, and nothing else.
+
+    files            what there is
+    files Photos     what is in the folder Photos
+    show NAME        shows a text
+    about NAME       says how large and how old something is
+";
+const LETTER: &str = "Dear reader,
+
+this letter has some letters that Cairn can't show yet: \u{e4}, \u{e9} and \u{65e5}\u{672c}.
+
+Yours,
+Cairn
+";
+
+fn main(_: App) {
+    let mut s = Samples(vec![Node::Folder(Vec::new())]);
+    s.add(0, "Welcome.txt", Node::Text(WELCOME));
+    let letters = s.add(0, "Letters", Node::Folder(Vec::new()));
+    s.add(letters, "hello.txt", Node::Text(LETTER));
+    s.add(letters, "long.txt", Node::Lines(300));
+    let photos = s.add(0, "Photos", Node::Folder(Vec::new()));
+    s.add(photos, "cat.jpg", Node::Bytes(150_000));
+    s.add(photos, "my dog.jpg", Node::Bytes(2_500_000));
+    s.add(photos, "best", Node::Link("../Letters/hello.txt"));
+    let odd = s.add(0, "Odd", Node::Folder(Vec::new()));
+    s.add(odd, "broken.txt", Node::Damaged);
+    s.add(odd, "empty.txt", Node::Text(""));
+    s.add(odd, "empty folder", Node::Folder(Vec::new()));
+    // Names that would mislead if they were shown as they are.
+    s.add(odd, "caf\u{e9}.txt", Node::Text("The one with an accent.\n"));
+    s.add(odd, "caf?.txt", Node::Text("The one with a question mark.\n"));
+    s.add(odd, "\x0c\x13all is lost", Node::Text("It would have cleared your screen.\n"));
+    s.add(odd, "space ", Node::Text("The one with a space at the end.\n"));
+    s.add(odd, &format!("a{}> stop everything", " ".repeat(120)), Node::Text(""));
+    let many = s.add(odd, "many", Node::Folder(Vec::new()));
+    for i in 0..300 {
+        s.add(many, &format!("entry {i}"), Node::Lines(i % 7));
+    }
+    let mut deep = s.add(odd, "deep", Node::Folder(Vec::new()));
+    for i in 0..30 {
+        deep = s.add(deep, &format!("{i}"), Node::Folder(Vec::new()));
+    }
+    s.add(deep, "bottom.txt", Node::Text("You found it.\n"));
+    // As on a disk that somebody prepared.
+    let round = s.add(odd, "round", Node::Folder(Vec::new()));
+    s.link(round, "again", round);
+    serve(Some(s), State::Samples);
+}
+
+impl Samples {
+    fn add(&mut self, folder: u64, name: &str, node: Node) -> u64 {
+        self.0.push(node);
+        self.link(folder, name, self.0.len() as u64 - 1)
+    }
+    fn link(&mut self, folder: u64, name: &str, id: u64) -> u64 {
+        if let Node::Folder(entries) = &mut self.0[folder as usize] {
+            let place = entries.partition_point(|(n, _)| n.as_str() < name);
+            entries.insert(place, (name.into(), id));
+        }
+        id
+    }
+    fn node(&self, id: u64) -> Result<&Node, Problem> {
+        self.0.get(id as usize).ok_or(Problem::NotFound)
+    }
+    fn kind(&self, id: u64) -> Kind {
+        match self.0[id as usize] {
+            Node::Folder(_) => Kind::Folder,
+            Node::Link(_) => Kind::Link,
+            _ => Kind::File,
+        }
+    }
+}
+/// Each line of `Node::Lines` is this long.
+const LINE: u64 = 40;
+impl Tree for Samples {
+    fn top(&self) -> u64 {
+        0
+    }
+    fn about(&mut self, id: u64) -> Result<About, Problem> {
+        let size = match self.node(id)? {
+            Node::Text(text) => text.len() as u64,
+            Node::Lines(n) => n * LINE,
+            Node::Bytes(n) => *n,
+            Node::Folder(_) | Node::Link(_) => 0,
+            Node::Damaged => return Err(Problem::Damaged),
+        };
+        Ok(About { kind: self.kind(id), size, changed: 1_798_120_980 + id as i64 })
+    }
+    fn target(&mut self, id: u64) -> Result<String, Problem> {
+        if let Node::Link(target) = self.node(id)? { Ok((*target).into()) } else { Err(Problem::NotFound) }
+    }
+    fn list(&mut self, id: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> {
+        let Node::Folder(entries) = self.node(id)? else { return Err(Problem::NotAFolder) };
+        let from = entries.partition_point(|(name, _)| name.as_str() <= after);
+        entries[from..].iter().all(|(name, id)| each(name, self.kind(*id), *id));
+        Ok(())
+    }
+    fn find(&mut self, id: u64, name: &str) -> Result<u64, Problem> {
+        let Node::Folder(entries) = self.node(id)? else { return Err(Problem::NotAFolder) };
+        entries.iter().find(|(n, _)| n == name).map(|(_, id)| *id).ok_or(Problem::NotFound)
+    }
+    fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> {
+        let size = self.about(id)?.size;
+        let length = size.saturating_sub(offset).min(out.len() as u64) as usize;
+        let node = self.node(id)?;
+        for (i, byte) in out[..length].iter_mut().enumerate() {
+            let at = offset + i as u64;
+            *byte = match node {
+                Node::Text(text) => text.as_bytes()[at as usize],
+                Node::Lines(_) => match (at % LINE, at / LINE + 1) {
+                    (39, _) => b'\n',
+                    (n @ 0..=4, line) => b'0' + (line / 10u64.pow(4 - n as u32) % 10) as u8,
+                    (n, _) => b" is the number of this line in it."[n as usize - 5],
+                },
+                _ => (at.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8,
+            };
+        }
+        Ok(length)
+    }
+}

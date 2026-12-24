@@ -1,0 +1,159 @@
+//! The bytes that go through a line. Numbers are little-endian.
+use crate::{Kind, Problem};
+use alloc::{string::String, vec::Vec};
+
+/// The longest answer, so the room that whoever asks should have.
+pub const ROOM: usize = 56 << 10;
+/// The most entries of a folder in one answer.
+pub const MOST_ENTRIES: usize = 64;
+/// The longest name that can be used here, in bytes, as on Linux. A disk may have longer ones.
+pub const LONGEST: usize = 4095;
+
+/// What can be asked through a line to a file or folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Question<'a> {
+    About,
+    /// What is in this folder, behind the name `after`. Sizes and dates take longer.
+    List { after: &'a str, sizes: bool },
+    /// The file or folder of this name in this folder. The answer brings a line.
+    Open(&'a str),
+    /// At most this much from `offset` on. The answer may have less, but nothing only at the end.
+    Read { offset: u64, length: usize },
+    /// Another line to the same thing, with these rights. For whoever gives files to apps, it
+    /// also begins an account, whose number is in the answer.
+    Hand { rights: u8 },
+}
+impl<'a> Question<'a> {
+    pub fn write(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match *self {
+            Question::About => out.push(1),
+            Question::List { after, sizes } => {
+                out.extend([2, sizes as u8]);
+                out.extend(after.as_bytes());
+            }
+            Question::Open(name) => {
+                out.push(3);
+                out.extend(name.as_bytes());
+            }
+            Question::Read { offset, length } => {
+                out.push(4);
+                out.extend(offset.to_le_bytes());
+                out.extend((length as u64).to_le_bytes());
+            }
+            Question::Hand { rights } => out.extend([5, rights]),
+        }
+        out
+    }
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let text = |bytes| core::str::from_utf8(bytes).ok().filter(|t| t.len() <= LONGEST);
+        let (what, rest) = bytes.split_first()?;
+        Some(match (what, rest) {
+            (1, []) => Question::About,
+            (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: text(after)?, sizes: *sizes == 1 },
+            (3, name) => Question::Open(text(name)?),
+            (4, _) => {
+                let (offset, length) = (number(rest, 0)?, number(rest, 8)?);
+                if rest.len() != 16 {
+                    return None;
+                }
+                Question::Read { offset, length: usize::try_from(length).unwrap_or(usize::MAX) }
+            }
+            (5, [rights]) => Question::Hand { rights: *rights },
+            _ => return None,
+        })
+    }
+}
+fn number(bytes: &[u8], at: usize) -> Option<u64> {
+    let end = at.checked_add(8)?;
+    Some(u64::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
+}
+
+/// A question is answered by a 0 and then this, or by the code of a `Problem`.
+pub struct Answer;
+impl Answer {
+    pub fn problem(problem: Problem) -> Vec<u8> {
+        [problem as u8].into()
+    }
+    pub fn split(answer: &[u8]) -> Result<&[u8], Problem> {
+        match answer.split_first() {
+            Some((0, rest)) => Ok(rest),
+            Some((code, _)) => Err(Problem::from_code(*code)),
+            None => Err(Problem::BadQuestion),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct About {
+    pub kind: Kind,
+    pub size: u64,
+    /// When it was changed, in seconds since 1970.
+    pub changed: i64,
+}
+const ABOUT: usize = 17;
+impl About {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.kind as u8);
+        out.extend(self.size.to_le_bytes());
+        out.extend(self.changed.to_le_bytes());
+    }
+    /// It, and what follows: for a link, where it leads.
+    pub fn parse(bytes: &[u8]) -> Option<(About, &[u8])> {
+        let about = About { kind: Kind::from_code(*bytes.first()?), size: number(bytes, 1)?, changed: number(bytes, 9)? as i64 };
+        Some((about, bytes.get(ABOUT..)?))
+    }
+}
+
+/// Something in a folder.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub kind: Kind,
+    /// None if it wasn't asked for, or can't be read.
+    pub about: Option<About>,
+    /// Why it can't be read.
+    pub problem: Option<Problem>,
+}
+/// Part of what is in a folder.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// There is more, behind the last of these.
+    pub more: bool,
+    /// So many up to here have names that are too long to be used.
+    pub left_out: u32,
+}
+impl Entry {
+    pub(crate) fn length(&self) -> usize {
+        5 + ABOUT + self.name.len()
+    }
+}
+impl Listing {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.push(self.more as u8);
+        out.extend(self.left_out.to_le_bytes());
+        for e in &self.entries {
+            out.extend((e.name.len() as u16).to_le_bytes());
+            out.extend([e.kind as u8, e.about.is_some() as u8, e.problem.map_or(0, |p| p as u8)]);
+            e.about.unwrap_or(About { kind: e.kind, size: 0, changed: 0 }).write(out);
+            out.extend(e.name.as_bytes());
+        }
+    }
+    pub fn parse(bytes: &[u8]) -> Option<Listing> {
+        let (more, rest) = bytes.split_first()?;
+        let (left_out, mut rest) = rest.split_first_chunk()?;
+        let mut entries = Vec::new();
+        while let [low, high, kind, known, problem, after @ ..] = rest {
+            let (about, after) = About::parse(after)?;
+            let (name, after) = after.split_at_checked(u16::from_le_bytes([*low, *high]) as usize)?;
+            entries.push(Entry {
+                name: core::str::from_utf8(name).ok()?.into(), kind: Kind::from_code(*kind),
+                about: (*known == 1).then_some(about), problem: (*problem != 0).then(|| Problem::from_code(*problem)),
+            });
+            rest = after;
+        }
+        // Whoever goes on from the last entry must get further each time.
+        (rest.is_empty() && !(*more == 1 && entries.is_empty())).then_some(Listing { entries, more: *more == 1, left_out: u32::from_le_bytes(*left_out) })
+    }
+}

@@ -64,7 +64,7 @@ which touches no memory and no hardware, and they are proved (see `rattle/README
   nobody else. If it can't come any more, the asker gets an error that says why. The asker
   chooses how long it will wait at most, or not to limit it.
 - **Every line has a number** that its maker chose, and the kernel shows it with each
-  question. So one container can make many: later a folder is a line, and so is an open file.
+  question. So one container can make many: an open file is a line, for example.
   An app gets its lines by name.
 - **The maker can cut a line,** for everyone it was passed on to. It is also told when nobody
   holds a line any more.
@@ -72,7 +72,8 @@ which touches no memory and no hardware, and they are proved (see `rattle/README
   abilities stay what they were when it started.
 - **The kernel stores no messages.** It copies straight from one container to the other when
   both are ready. So nobody can fill its memory with unread mail.
-- **The oldest question goes first,** so a busy client can't shut out the others.
+- **The oldest question goes first,** so a busy client can't shut out the others. Only whoever
+  started a service comes before them all, so that you never have to wait behind apps.
 - **Two can't wait for each other.** The question that would close the circle is refused.
 
 A **service** is an app that works for other apps, and has no more power than
@@ -80,6 +81,36 @@ they do. `notebook` is an example: it was given nothing at all. When
 you run an app that uses a service, the shell asks you, starts the service if
 need be, asks it for a line, and gives that to the app. If a service crashes, the shell
 starts it again the next time that it's needed, and says so.
+
+## Files
+
+An open file is a line to the service that has the files, and so is an open folder. An app
+can't look around: it has the one line that it was given, and no request takes a path.
+
+- **Naming a file is the permission.** `show Letters/hello.txt` lets `show` read that file, and
+  there is no question about it. The shell finds the file, and hands over a line to it. An app
+  that names nothing gets nothing. One that is to have the whole disk gets it only after a
+  question, every time.
+- **What an app takes is in its listing:** a `file`, a `folder` with all that is in it, the
+  `names` in a folder without their contents, or only what something is (`about`). `apps` shows
+  this in words. The shell holds the only line to all files, and gives that to nobody.
+- **Four rules** are in the crate `filing`, which knows neither lines nor disks: each line has
+  its rights (read, list, open); whoever passes it on can give fewer but never more; a folder
+  leads down and never up or across, and links aren't followed; and all that was opened from
+  what an app was given is one account.
+- **It ends with the app.** Then the shell has the whole account cut, whoever has the lines by
+  then. The same goes for a line to any other service, such as the one that reads the disk. An
+  account has at most 40 lines, and fewer when there are many, so that there is room for what
+  you open next.
+- **Names can mislead**, so everybody shows them through one function. What can't be shown is a
+  `?`, and names that look the same get a number that can be typed. It comes after two spaces,
+  which no name is shown with. So whatever is on the screen leads to exactly one file.
+- **Damage is said, and never passed on.** Something that can't be read is an error. A folder
+  is shown with whatever can be seen of it. What is damaged, what is too large and what the
+  drive failed to read are different things, and so are the words for them.
+- **There are two such services.** `library` reads LCHFS disks. It is a closed part that holds a
+  line to the disk service and nothing else, and all the rules above are outside of it, in the
+  open. `samples` has a few files built in, and takes its place where it is missing.
 
 ## Turns
 

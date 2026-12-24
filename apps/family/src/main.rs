@@ -17,7 +17,7 @@ fn main(app: App) {
             sleep(crowd.len() as u64 * 1000 + 1000);
         }
     }
-    let checks: [(&str, fn(&Launcher) -> Option<()>); 14] = [
+    let checks: [(&str, fn(&Launcher) -> Option<()>); 15] = [
         ("an answer that is too big reaches nobody, and nobody waits for it", too_big),
         ("another holder of a line can't take or fake an answer", thief),
         ("lines keep their names", names),
@@ -32,6 +32,7 @@ fn main(app: App) {
         ("an app gets no line that it didn't list", unlisted),
         ("two lines can't look the same", twins),
         ("an app that waits for another to end can't be asked by it", nag),
+        ("whoever started a service doesn't have to wait behind its clients", first),
     ];
     let mut wrong = 0;
     for (what, check) in &checks {
@@ -93,6 +94,28 @@ fn cousin(mut app: App) {
         },
         ("one", Some(_left), None) => app.lines.is_empty(),
         ("nag", Some(left), None) => left.ask(b"?") == Err(Error::Circle),
+        // A service that takes 100 ms for each question, except from whoever started it.
+        ("slow", None, None) => {
+            let mut line = Line::new(1).ok();
+            loop {
+                match receive(&mut buffer, 0) {
+                    Ok(Event::Question { number: 0, from, .. }) => {
+                        let _ = match line.take() {
+                            Some(line) => from.answer_with(b"", &line),
+                            None => from.answer(b""),
+                        };
+                    }
+                    Ok(Event::Question { from, .. }) => {
+                        sleep(100);
+                        let _ = from.answer(b"");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ("keen", Some(left), None) => loop {
+            let _ = left.ask(b"?");
+        },
         ("spin", None, None) => loop {
             core::hint::spin_loop()
         },
@@ -218,4 +241,17 @@ fn nag(l: &Launcher) -> Option<()> {
         Err(Error::Circle) => cousin.stop().ok(),
         ending => check(ending == Ok(Ending::Exited(0))),
     }
+}
+fn first(l: &Launcher) -> Option<()> {
+    let service = l.start("cousin slow", &[]).ok()?;
+    let line = service.question(b"line").send().ok()?.line?;
+    let clients: Vec<_> = (0..6).filter_map(|_| l.start("cousin keen", &[line.named("left")]).ok()).collect();
+    sleep(300);
+    // Behind all the others, it would take 600 ms.
+    let quick = (0..5).all(|_| service.question(b"?").limit(300).send().is_ok());
+    for cousin in clients.iter().chain([&service]) {
+        cousin.stop().ok()?;
+        cousin.wait().ok()?;
+    }
+    check(quick && clients.len() == 6)
 }

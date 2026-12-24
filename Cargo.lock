@@ -7,6 +7,13 @@ name = "abi"
 version = "0.1.0"
 
 [[package]]
+name = "about"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "breakout"
 version = "0.1.0"
 dependencies = [
@@ -16,6 +23,13 @@ dependencies = [
 
 [[package]]
 name = "busy"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "check"
 version = "0.1.0"
 dependencies = [
  "rt",
@@ -42,6 +56,31 @@ version = "0.1.0"
 dependencies = [
  "rt",
 ]
+
+[[package]]
+name = "family"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "fence"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "filing"
+version = "0.1.0"
 
 [[package]]
 name = "guess"
@@ -74,7 +113,12 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "hal",
+ "lines",
 ]
+
+[[package]]
+name = "lines"
+version = "0.1.0"
 
 [[package]]
 name = "note"
@@ -110,11 +154,33 @@ name = "rt"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "filing",
  "heap",
 ]
 
 [[package]]
+name = "samples"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "shell"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "show"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
+name = "snoop"
 version = "0.1.0"
 dependencies = [
  "rt",

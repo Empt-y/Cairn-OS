@@ -9,16 +9,19 @@ use rt::{alloc::string::String, sleep, Disk, Error, Registers, Shared};
 pub const SECTOR: usize = 512;
 /// Data goes and comes in pieces of this size.
 pub const BLOCK: usize = 4096;
+/// How many can be read at once.
+pub const MOST: usize = 14;
 
+const SILENT: &str = "the drive didn't answer";
 const QUEUE: u16 = 8;
-// Where things are in the first shared page. The data has the second one.
+// Where things are in the first shared page. The data has the others.
 const DESCRIPTORS: usize = 0;
 const AVAILABLE: usize = 256;
 const USED: usize = 512;
 const HEADER: usize = 1024;
 const STATUS: usize = 1040;
 
-pub struct Drive { queue: Notify, memory: Shared, sectors: u64, sent: u16 }
+pub struct Drive { queue: Notify, memory: Shared, sectors: u64, sent: u16, silent: bool }
 struct Notify { registers: Registers, offset: usize }
 
 /// One of the places that the device's description points to.
@@ -86,7 +89,7 @@ impl Drive {
             return Err(Error::BadRequest);
         }
 
-        let memory = disk.share(2)?;
+        let memory = disk.share(1 + MOST)?;
         r.write16(c + 22, 0);
         if r.read16(c + 24) < QUEUE {
             return Err(Error::BadRequest);
@@ -102,23 +105,36 @@ impl Drive {
         r.write16(c + 28, 1);
         r.write8(status, 1 | 2 | 8 | 4);
         let sectors = r.read32(about.offset) as u64 | (r.read32(about.offset + 4) as u64) << 32;
-        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, sent: 0 })
+        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, sent: 0, silent: false })
     }
 
     /// How many blocks it holds.
     pub fn blocks(&self) -> u64 {
         self.sectors / (BLOCK / SECTOR) as u64
     }
-    pub fn read(&mut self, block: u64, out: &mut [u8; BLOCK]) -> Result<(), &'static str> {
-        if block >= self.blocks() {
+    /// It didn't answer once, so nothing is asked any more: its answer could still come, in
+    /// the middle of a later one.
+    pub fn is_silent(&self) -> bool {
+        self.silent
+    }
+    /// Read from this block on until `out` is full. It has to be 1 to `MOST` blocks long.
+    pub fn read(&mut self, block: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        let count = out.len() / BLOCK;
+        if out.len() % BLOCK != 0 || !(1..=MOST).contains(&count) {
+            return Err("so many blocks can't be read at once");
+        }
+        if block.checked_add(count as u64).is_none_or(|end| end > self.blocks()) {
             return Err("the drive has no such block");
         }
-        self.read_to(block, self.memory.address(BLOCK))?;
+        self.read_to(block, self.memory.address(BLOCK), count)?;
         self.memory.read(BLOCK, out);
         Ok(())
     }
-    /// Have the drive put a block at an address, as the drive knows it.
-    pub fn read_to(&mut self, block: u64, address: u64) -> Result<(), &'static str> {
+    /// Have the drive put blocks at an address, as the drive knows it.
+    pub fn read_to(&mut self, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
+        if self.silent {
+            return Err(SILENT);
+        }
         let mut header = [0; 16]; // kind 0: read
         header[8..].copy_from_slice(&(block * (BLOCK / SECTOR) as u64).to_le_bytes());
         self.memory.write(HEADER, &header);
@@ -127,7 +143,7 @@ impl Drive {
         // Flags: 1 = there is a next one, 2 = the device writes it.
         for (i, (at, length, flags, next)) in [
             (self.memory.address(HEADER), 16, 1, 1),
-            (address, BLOCK as u32, 1 | 2, 2),
+            (address, (count * BLOCK) as u32, 1 | 2, 2),
             (self.memory.address(STATUS), 1, 2, 0u16),
         ].into_iter().enumerate() {
             let mut d = [0; 16];
@@ -158,6 +174,7 @@ impl Drive {
                 _ => sleep(10),
             }
         }
-        Err("the drive didn't answer")
+        self.silent = true;
+        Err(SILENT)
     }
 }

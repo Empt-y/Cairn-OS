@@ -1,0 +1,156 @@
+//! Files: what apps and a file service say to each other, and the rules of who may do what.
+//!
+//! An open file or folder is a line to the service. Whoever holds the line may do what its
+//! rights say, and nothing here takes a path, so there is no way up and no way around.
+//! `Desk` has the rules. It knows nothing of lines, disks or the kernel: it gets the number
+//! that a question came through, and says what to do. Where the files are is up to a `Tree`.
+#![no_std]
+extern crate alloc;
+
+mod desk;
+mod messages;
+mod names;
+mod plain;
+mod state;
+
+pub use desk::{Desk, Reply, Row, FOR_APPS, IN_ALL, PER_ACCOUNT};
+pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, ROOM};
+pub use names::{clean, labels, near, shown, Finder, Found, LONGEST_SHOWN};
+pub use plain::{date, size};
+pub use state::State;
+
+use alloc::string::String;
+
+/// What the holder of a line may do with what it leads to. ABOUT needs no right.
+pub mod rights {
+    /// Read what is in files.
+    pub const READ: u8 = 1;
+    /// See which names a folder has, with sizes and dates.
+    pub const LIST: u8 = 2;
+    /// Open what is in a folder. It has the same rights.
+    pub const OPEN: u8 = 4;
+    pub const ALL: u8 = READ | LIST | OPEN;
+}
+
+/// What an app takes: something that you name when you start it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Takes { File, Folder, Names, About }
+impl Takes {
+    pub const ALL: [Takes; 4] = [Takes::File, Takes::Folder, Takes::Names, Takes::About];
+    /// How the app's listing calls it, and the name that the app gets its line by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Takes::File => "file",
+            Takes::Folder => "folder",
+            Takes::Names => "names",
+            Takes::About => "about",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Takes> {
+        Takes::ALL.into_iter().find(|t| t.name() == name)
+    }
+    pub fn rights(self) -> u8 {
+        match self {
+            Takes::File => rights::READ,
+            Takes::Folder => rights::ALL,
+            Takes::Names => rights::LIST,
+            Takes::About => 0,
+        }
+    }
+    /// What that means, for people.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Takes::File => "read the file that you name",
+            Takes::Folder => "read everything in the folder that you name",
+            Takes::Names => "see what is in the folder that you name, but not open it",
+            Takes::About => "see the size and date of what you name, and where a link leads",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Kind { File = 1, Folder = 2, Link = 3, Other = 4 }
+impl Kind {
+    pub fn from_code(code: u8) -> Kind {
+        match code {
+            1 => Kind::File,
+            2 => Kind::Folder,
+            3 => Kind::Link,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// Why something didn't work.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Problem {
+    NotFound = 1,
+    NotAllowed = 2,
+    NotAFile = 3,
+    NotAFolder = 4,
+    Damaged = 5,
+    /// Nothing is wrong with it, but it is more than this version can handle.
+    TooLarge = 6,
+    /// Too many files are open.
+    TooMany = 7,
+    /// The drive gave an error.
+    Drive = 8,
+    /// The question made no sense.
+    BadQuestion = 9,
+}
+impl Problem {
+    pub fn from_code(code: u8) -> Problem {
+        match code {
+            1 => Problem::NotFound,
+            2 => Problem::NotAllowed,
+            3 => Problem::NotAFile,
+            4 => Problem::NotAFolder,
+            5 => Problem::Damaged,
+            6 => Problem::TooLarge,
+            7 => Problem::TooMany,
+            8 => Problem::Drive,
+            _ => Problem::BadQuestion,
+        }
+    }
+    /// For people, as the end of "I can't open it: ".
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Problem::NotFound => "there is no such thing",
+            Problem::NotAllowed => "I wasn't given permission for that",
+            Problem::NotAFile => "it isn't a file",
+            Problem::NotAFolder => "it isn't a folder",
+            Problem::Damaged => "it is damaged on the disk",
+            Problem::TooLarge => "it is larger than this version of Cairn can handle. Nothing is wrong with it",
+            Problem::TooMany => "too many files are open. Stopping an app closes its files",
+            Problem::Drive => "the disk drive reported an error",
+            Problem::BadQuestion => "the question made no sense",
+        }
+    }
+}
+
+/// Where the files are. A `u64` stands for one file, folder or link. Whatever comes back is
+/// checked against nothing here, but the names that go in were checked.
+pub trait Tree {
+    /// The folder that everything is in.
+    fn top(&self) -> u64;
+    fn about(&mut self, id: u64) -> Result<About, Problem>;
+    /// Where a link leads.
+    fn target(&mut self, link: u64) -> Result<String, Problem>;
+    /// What is in a folder, in the order of the names' bytes, behind the name `after`. It
+    /// goes on for as long as `each` says so.
+    fn list(&mut self, folder: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem>;
+    fn find(&mut self, folder: u64, name: &str) -> Result<u64, Problem>;
+    /// Reads from `offset` on, and says how much. That can be less than asked for, but
+    /// nothing only at the end.
+    fn read(&mut self, file: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem>;
+    /// Somebody new wants to use the files. Whoever can't serve them any more ends here.
+    fn still_there(&mut self) {}
+    /// A question begins. What it may cost is counted from here.
+    fn begin(&mut self) {}
+    /// It has cost so much that others have waited long enough.
+    fn spent(&self) -> bool {
+        false
+    }
+}

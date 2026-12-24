@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -38,6 +38,8 @@ def rules():
 def crate(name):
     run = subprocess.run(["cargo", "test", "-q", "-p", name], cwd=ROOT, capture_output=True, text=True)
     check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
+@part
+def filing(): crate("filing")
 @part
 def heap(): crate("heap")
 @part
@@ -100,7 +102,7 @@ def attacks():
 @part
 def family():
     vm = VM(); vm.run("family", "y"); before = numbers(vm); out = vm.run("family", limit=60)
-    check("apps can't cheat each other", "14 of 14 cheats were caught" in out, out)
+    check("apps can't cheat each other", "15 of 15 cheats were caught" in out, out)
     after = numbers(vm); check("and leave nothing behind", before == after, (before, after)); vm.close()
 
 @part
@@ -196,12 +198,69 @@ def disk_image():
     return image, data, f"{total:016x}"
 
 @part
+def files():
+    "Naming a file is the permission to open it. The files are those of apps/samples."
+    vm = VM(); out = vm.run("files")
+    check("files are listed", re.search(r"3 folders, 1 file\n.*folder .*Letters.*\n.*Odd.*\n.*Photos.*\n.*Welcome.txt", out), out)
+    check("examples are called examples", "not your disk" in out, out)
+    out = vm.run("show Letters/hello.txt"); check("a text is shown", "Dear reader," in out and "?, ? and ??." in out and "file itself is fine" in out, out)
+    vm.send("show Letters/long.txt\r"); vm.until(r"q to stop$"); vm.send(" "); second = vm.until(r"q to stop$"); vm.send("q"); vm.until()
+    check("a long one comes in pages", "00021 is" in second and "00040 is" in second and "00041" not in second, second)
+    out = vm.run("about Photos/my dog.jpg"); check("a name can have spaces", "A file of 2.3 MB (2500000 bytes)" in out and "December 2026" in out, out)
+    out = vm.run('about "Photos/my dog.jpg"'); check("and quotes around it", "2500000 bytes" in out, out)
+    for command, text in {"show": "Say which file", "check": "For the whole disk", "show Photos": "To see what is in it", "files Welcome.txt": "is a file, not a folder", "show Photos/cat.jpg": "isn't a text",
+                          "show Photos/best": "doesn't follow links", "about Photos/best": "leads to ../Letters/hello.txt", "show Photos/best/x": "is a link", "show Welcome.txt/x": "isn't a folder",
+                          "files photos": "Did you mean .*Photos", "files nothing": "There is no nothing at the top", "show ../Welcome.txt": "whole path from the top", 'show "a" b': 'There is no "a" b at the top', "show Photos\\cat.jpg": "Did you mean .*Photos/cat.jpg", "files Odd/empty foldr": "Did you mean .*Odd/empty folder", "show 'Welcome.txt'": "don't need quotes",
+                          "files Photos": "0 folders, 2 files, 1 link",
+                          "show Odd/broken.txt": "damaged on the disk", "show Odd/empty.txt": "is empty", "files Odd/empty folder": "is empty", "start files": "needs the keyboard", "samples": "works for other apps"}.items():
+        out = vm.run(command); check(f"'{command}' is explained", re.search(text, out), out)
+    vm.send("files Odd\r"); out = vm.until()
+    check("one damaged file doesn't hide the others", re.search(r"damaged.*broken.txt", out) and "empty.txt" in out and "1 of them can't be read" in out, out)
+    check("no name can clear the screen or fill it", "\x0c" not in out and "??all is lost" in out and "stop everything" not in out, out)
+    out = vm.run("show Odd/caf?.txt"); check("names that look the same are told apart", "2 things" in out and "Odd/caf?.txt  #1" in re.sub(r"\x1b?[\x10-\x14]", "", out) and "accent" in vm.run("show Odd/caf?.txt  #2") and "question mark" in vm.run("show Odd/caf?.txt #1"), out)
+    check("also by a space at the end", "space at the end" in vm.run("show Odd/space?"))
+    vm.send("files Odd/many\r"); out = ""
+    while "more" in (more := vm.until(r"q to stop$|\r\n> $")): out += more; vm.send(" ")
+    out += more; check("a folder with many files is shown whole", all(f"entry {i}\x1b" in out or re.search(rf"entry {i}\D", out) for i in range(300)), out[-300:])
+    out = vm.run("check Photos"); check("every byte is right", all(s in out for s in photos()), out)
+    out = vm.run("check /", "n"); check("all files are only given after a question", "including all your files" in out and "I read" not in out, out)
+    out = vm.run("check /", "y", limit=60); check("and each time", "including all your files" in out and "bottom.txt" in out, out[-600:])
+    check("a folder that is in itself comes to an end", "than I go into" in out and "All of it can be read" not in out and "2 can't be read" not in out, out[-600:]); vm.close()
+
+def photos():
+    "Checksums of the pictures in apps/samples."
+    for size in (150_000, 2_500_000):
+        total = 0xCBF29CE484222325
+        for i in range(size): total = (total ^ (i * 0x9E3779B97F4A7C15 % 2**64 >> 56)) * 0x100000001B3 % 2**64
+        yield f"{total:016x}"
+
+@part
+def folders():
+    "An app that was given a folder can't get at anything else, and what it was given ends with it."
+    vm = VM(); out = vm.run("snoop Photos", "y"); check("an app finds no way out of its folder", "no way out" in out and "failed" not in out, out)
+    out = vm.run("snoop Photos"); check("what it passed on is of no use after it", "of no use now" in out and "failed" not in out, out)
+    vm.run("start snoop Photos"); time.sleep(1); out = vm.run("snoop Photos"); check("nor after it ran in the background", "of no use now" in out and "failed" not in out, out)
+    vm.run("files"); before = numbers(vm)
+    for _ in range(8): out = vm.run("snoop Photos")
+    after = numbers(vm); check("nothing is left behind, however often", "no way out" in out and before[0] - after[0] < 40, (before, after, out))
+    # Apps that have ended make room by themselves, and those that run don't cost anyone their files.
+    for _ in range(70): out = vm.run("start hello")
+    check("apps that ended in the background leave room", "There isn't room" not in out and "no way out" in vm.run("snoop Photos"), out)
+    vm.run("start snoop Photos"); full = [vm.run("start busy asleep") for _ in range(62)][-1]; out = vm.run("files")
+    check("without room, files say so and nothing is stopped", "isn't room" in full and "isn't room" in out and "had stopped" not in out, (full, out))
+    for _ in range(3): vm.run("stop busy")
+    out = vm.run("files"); check("and work again with some", "Welcome.txt" in out and "had stopped" not in out, out)
+    vm.run("stop samples", "y"); out = vm.run("show Welcome.txt"); check("the service starts again by itself", "Welcome to Cairn" in out, out)
+    out = vm.run("apps"); check("nobody is offered all files", "use your files" not in out and "May: show text, read what you type, read the file that you name" in re.sub(r"\x1b?[\x10-\x14]", "", out), out[:900]); vm.close()
+
+@part
 def disk():
     image, data, total = disk_image(); vm = VM(disk=image.name)
     out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
-    out = vm.run("drive 0"); check("reads a block", "This is block ze" in out, out)
-    out = vm.run("drive 512"); check("a block past the end is refused", "no such block" in out, out)
-    out = vm.run("drive check", limit=60); check("every byte of the drive is right", total in out, out); vm.close()
+    check("and says each time that it can read all files", "including all your files" in vm.run("drive", "n") and "wasn't allowed" in vm.run("drive", "n"))
+    out = vm.run("drive 0", "y"); check("reads a block", "This is block ze" in out, out)
+    out = vm.run("drive 512", "y"); check("a block past the end is refused", "no such block" in out, out)
+    out = vm.run("drive check", "y", limit=60); check("every byte of the drive is right", total in out, out); vm.close()
     vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y")
     check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
     image.seek(0); check("nothing was written to the drive", image.read() == data)
@@ -210,14 +269,14 @@ def disk():
 def rogue():
     image, data, total = disk_image(); vm = VM(disk=image.name); vm.run("drive", "y")
     out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
-    vm.run("stop disk", "y"); vm.run("rogue"); before = numbers(vm)
+    vm.run("stop disk", "y"); vm.run("rogue", "y"); before = numbers(vm)
     for attack in ("kernel", "nearby"):
-        out = vm.run(f"rogue {attack}"); check(f"a rogue driver can't reach '{attack}' memory", "reach memory that isn't its own" in out and "Still" not in out, out)
-    out = vm.run("rogue registers", limit=60); check("a driver can't use up the kernel's memory", "I was refused" in out, out)
+        out = vm.run(f"rogue {attack}", "y"); check(f"a rogue driver can't reach '{attack}' memory", "reach memory that isn't its own" in out and "Still" not in out, out)
+    out = vm.run("rogue registers", "y", limit=60); check("a driver can't use up the kernel's memory", "I was refused" in out, out)
     after = numbers(vm); check("a rogue driver's memory comes back", before and after and before[0] == after[0], (before, after))
-    out = vm.run("drive check", limit=60); check("the drive works again after it", total in out, out)
-    vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
-    vm.send("rogue interrupt\r"); vm.until(limit=8); vm.send("hello\r")
+    out = vm.run("drive check", "y", limit=60); check("the drive works again after it", total in out, out)
+    vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
+    vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("hello\r")
     say(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt"); vm.close()
     vm = VM(disk=image.name, iommu="aw-bits=39"); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
     vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()

@@ -21,11 +21,11 @@ fn main(app: App) {
     };
     let (target, about) = match app.argument.as_str() {
         "interrupt" => (0xFEE0_0000, "fake an interrupt"),
-        "nearby" => (0x0100_2000, "write just past the memory it may use"),
+        "nearby" => (0x0100_F000, "write just past the memory it may use"),
         _ => (0x0010_0000, "overwrite the kernel's memory"),
     };
     say!(screen, "Telling the drive to {about}...");
-    let _ = drive.read_to(0, target);
+    let _ = drive.read_to(0, target, 1);
     sleep(100);
     say!(screen, "Still here.");
 }

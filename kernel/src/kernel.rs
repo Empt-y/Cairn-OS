@@ -35,8 +35,6 @@ enum Reply {
     End(Ending),
     /// It is someone else's turn.
     Pass,
-    /// Nobody is there to be told: it was dealt with.
-    Done,
 }
 impl From<Answer> for Reply {
     fn from(a: Answer) -> Self {
@@ -242,7 +240,6 @@ impl Kernel {
                 self.answer(i, Ok([0; 4]));
                 self.turns.stop();
             }
-            Reply::Done => {}
         }
         if self.turns.current().is_some_and(|i| !matches!(self.state(i), Some(State::Ready))) {
             self.turns.stop();
@@ -398,6 +395,7 @@ impl Kernel {
             (call::LAUNCH, Thing::Launcher) => self.launch_request(i, a).into(),
             (call::WAIT, Thing::Child { place }) => match self.state(place) {
                 Some(State::Ended(_)) => self.collect(i, slot, place).into(),
+                Some(_) if a[1] == 1 => Err(Error::TimedOut).into(),
                 Some(_) if self.waits_for(place, i) => Err(Error::Circle).into(),
                 Some(_) => Reply::Later(State::Waiting { slot, child: place }),
                 None => Err(Error::NotFound).into(),
@@ -420,7 +418,7 @@ impl Kernel {
             (call::APP, Thing::Launcher) => match usize::try_from(a[1]).ok().and_then(|n| APPS.get(n)) {
                 Some(app) => {
                     let wants: u64 = app.wants.iter().map(|w| *w as u64).sum();
-                    self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}\n{}\n{}", app.name, app.about, app.offers, app.uses.join(",")).as_bytes()).into()
+                    self.write_bytes(i, a[2], a[3], format!("{}\n{wants}\n{}\n{}\n{}\n{}", app.name, app.about, app.offers, app.uses.join(","), app.takes).as_bytes()).into()
                 }
                 None => Err(Error::NotFound).into(),
             },
@@ -456,7 +454,9 @@ impl Kernel {
                     }
                 }
                 self.next_order += 1;
-                let order = self.next_order;
+                // Whoever started it asks for the user, and comes before all others. That can be only
+                // one question at a time.
+                let order = if matches!(thing, Thing::Child { .. }) { 0 } else { self.next_order };
                 match self.lines().ask(i, slot, slot_or_none(a[4]), order) {
                     Err(why) => Err(refused(why)).into(),
                     Ok(to) => {
@@ -562,7 +562,7 @@ impl Kernel {
                 thing => thing,
             };
             let wanted = match thing {
-                Thing::Line { .. } => app.uses.iter().any(|service| service.as_bytes() == &name[..end]) && !things.iter().any(|t| t.1 == name),
+                Thing::Line { .. } => end > 0 && app.uses.iter().chain([&app.takes]).any(|wanted| wanted.as_bytes() == &name[..end]) && !things.iter().any(|t| t.1 == name),
                 _ => {
                     name = [0; abi::NAME];
                     kind(thing).is_some_and(|k| app.wants.contains(&k)) && !things.iter().any(|t| t.0 == thing)

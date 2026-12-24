@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd", "apps/*"]
+members = ["abi", "filing", "heap", "hal", "kernel", "lines", "rt", "virtio", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,7 @@ edition = "2021"
 
 [workspace.dependencies]
 abi = { path = "abi" }
+filing = { path = "filing" }
 heap = { path = "heap" }
 hal = { path = "hal" }
 lines = { path = "lines" }

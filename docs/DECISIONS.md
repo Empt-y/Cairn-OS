@@ -44,6 +44,19 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-24 | Every screen that the firmware set up shows the same | With two graphics chips, we can't tell which one leads to the panel |
 | 2026-12-24 | Interrupts that nobody asked for are acknowledged and forgotten | One that the firmware left could otherwise stop the clock for good |
 | 2026-12-24 | Hyper-V is a second place to test, but gets no drivers of its own | They would help in no real PC |
+| 2026-12-24 | Naming a file when you start an app is the permission to open it | A question that comes every time gets a yes without reading |
+| 2026-12-24 | What an app takes of your files is separate from the services it uses | Nobody can ask for a line to all files, whatever a listing says |
+| 2026-12-24 | Rights to read, list and open, checked in one open crate | The closed file service then decides nothing about who may do what |
+| 2026-12-24 | What an app was handed is taken back when it ends | It could pass a line to a service, and use it there for good |
+| 2026-12-24 | Lines to other services are taken back in the same way | A line to the disk service, passed on by an app that had ended, could still read the whole disk |
+| 2026-12-24 | Waiting for a service to take something back has a limit | A slow drive would otherwise keep you from the prompt. It is asked again before the next command |
+| 2026-12-24 | A question from whoever started a container comes before all others | Behind busy apps, the shell could neither get at your files nor take anything back |
+| 2026-12-24 | Links are shown and not followed | A link in a folder that you hand over could lead out of it |
+| 2026-12-24 | The owners and modes that Linux keeps with files are ignored | Cairn has no users. A line is what counts |
+| 2026-12-24 | "Use your disk" is now "read everything on your disk", and asked every time | Whoever can read blocks can read every file |
+| 2026-12-24 | The disk service ends when its drive doesn't answer, after saying why | A late answer could end up in a later question. The next one starts the drive afresh |
+| 2026-12-24 | The file service ends itself when the disk service or the drive is gone | Going on would make a sound disk look damaged |
+| 2026-12-24 | 16 MB for `library` | Its lists of all files and records have to fit |
 
 ## Third-party crates
 

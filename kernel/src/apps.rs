@@ -6,6 +6,9 @@ pub struct App { pub name: &'static str, pub about: &'static str, pub wants: &'s
                  /// The service it runs for other apps, and those it would like to use, which are also
                  /// the names that it gets its lines by.
                  pub offers: &'static str, pub uses: &'static [&'static str],
+                 /// What it takes of your files, which you name when you start it. It is also the
+                 /// name that it gets the line by. See `filing::Takes`.
+                 pub takes: &'static str,
                  /// The most memory it can have.
                  pub megabytes: usize, pub file: &'static [u8] }
 
@@ -18,6 +21,7 @@ macro_rules! app {
             wants: &[$(Kind::$want),*],
             offers: $offers,
             uses: &[$($uses),*],
+            takes: "",
             megabytes: 4,
             file: include_bytes!(concat!("../../target/x86_64-unknown-none/release/", $name)),
         }
@@ -25,10 +29,20 @@ macro_rules! app {
 }
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
 const FAMILY: App = app!("family", "", [Screen]);
+/// Who has the files. LCHFS is a closed part, which build.sh adds if it is told where it is.
+#[cfg(feature = "lchfs")]
+const FILES: App = App { megabytes: 16, ..app!("library", "Reads files for other apps", [], "files", ["disk"]) };
+#[cfg(not(feature = "lchfs"))]
+const FILES: App = app!("samples", "Has a few files to try things with", [], "files", []);
 pub const APPS: &[App] = &[
     app!("hello", "Says hello and shows what its container holds", [Screen]),
     app!("clock", "Shows the date and time", [Screen, Clock]),
     app!("guess", "A number guessing game", [Screen, Keyboard]),
+    App { takes: "names", ..app!("files", "Shows what is in a folder: files Photos", [Screen, Keyboard]) },
+    App { takes: "file", ..app!("show", "Shows a text: show Letters/hello.txt", [Screen, Keyboard]) },
+    App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
+    App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
+    FILES,
     app!("note", "Keeps notes: note buy milk, note, note remove 1", [Screen], "", ["notes"]),
     app!("notebook", "Remembers notes for other apps", [], "notes", []),
     app!("drive", "Shows what is on the disk drive", [Screen], "", ["disk"]),
@@ -38,5 +52,7 @@ pub const APPS: &[App] = &[
     app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),
     app!("family", "Runs apps that cheat each other, to check that they can't", [Screen, Launcher]),
     App { name: "cousin", about: "One of those, for family to start", uses: &["left", "right"], ..FAMILY },
+    App { takes: "folder", ..app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "notes", "stash"]) },
+    app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", []),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
 ];

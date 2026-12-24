@@ -25,7 +25,8 @@ pub mod call {
     /// rest is its argument. `gifts` is the address of a list of Gift: what it gets of ours.
     /// Answers with a slot for the new container, through which it can be asked things.
     pub const LAUNCH: u64 = 6;
-    /// (container) Waits until it ends, then answers with an Ending and frees the slot.
+    /// (container, 1 not to wait) Waits until it ends, then answers with an Ending and frees
+    /// the slot. Without waiting, TimedOut means that it still runs.
     pub const WAIT: u64 = 7;
     /// (container)
     pub const STOP: u64 = 8;

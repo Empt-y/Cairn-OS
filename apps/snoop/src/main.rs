@@ -1,0 +1,96 @@
+//! Is given one folder, and tries all it can think of to get at the rest.
+#![no_std]
+#![no_main]
+
+use rt::alloc::{format, string::String, vec, vec::Vec};
+use rt::{files::{rights, Kind, Place, Problem, Trouble, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
+rt::app!(main);
+
+fn main(mut app: App) {
+    let Some(screen) = app.screen else { return };
+    let mut wrong = 0;
+    let mut check = |what: &str, fine: bool| if !fine {
+        wrong += 1;
+        say!(screen, "{BAD}This failed:{PLAIN} {what}.");
+    };
+    check("it isn't given all files, though it asks for them", app.line("files").is_none());
+    let Some(folder) = app.line("folder").map(Place::from) else { return say!(screen, "I wasn't given a folder.") };
+    let refused = |r: Result<(), Trouble>, why| r == Err(Trouble::Problem(why));
+
+    // Names that lead elsewhere.
+    for name in ["", ".", "..", "/", "//", "../", "../..", "/Welcome.txt", "../Welcome.txt", "./.", "..\0", "\0", "..\\Welcome.txt", "Letters", "Welcome.txt"] {
+        check(&format!("{:?} leads nowhere", name), refused(folder.open(name).map(|_| ()), Problem::NotFound));
+    }
+    // More than was given.
+    for more in [0x08, 0x10, 0x80, 0xFF, rights::ALL | 0x40] {
+        check("nobody gets rights that they don't have", refused(folder.hand(more).map(|_| ()), Problem::NotAllowed));
+    }
+    // Only the shell takes files back.
+    for account in [0, 1, 2, u64::MAX] {
+        check("an app can't end what others have open", matches!(folder.line().ask(&rt::end(account)), Ok(a) if a == [Problem::BadQuestion as u8]));
+    }
+    if let Ok((names, _)) = folder.hand(rights::LIST) {
+        check("fewer rights stay fewer", names.list(true, |_| true).is_ok() && refused(names.hand(rights::ALL).map(|_| ()), Problem::NotAllowed));
+        let mut first = String::new();
+        let _ = names.list(false, |e| { first = e.name; false });
+        check("who sees names can't open them", refused(names.open(&first).map(|_| ()), Problem::NotAllowed));
+    }
+    if let Ok((nothing, _)) = folder.hand(0) {
+        check("who may only look at it sees no names", nothing.about().is_ok() && refused(nothing.list(true, |_| true).map(|_| ()), Problem::NotAllowed));
+    }
+    // Questions that make no sense.
+    for question in [&[][..], &[0], &[7], &[255; 40], &[1, 1], &[2], &[2, 9], &[3, 0xFF, 0xFE], &[4], &[4; 16], &[4; 18], &[5], &[5, 1, 1], &[6; 8], &[6; 9]] {
+        let answer = folder.line().question(question).send().map(|a| (a.message, a.line.is_none()));
+        check("nonsense is refused", matches!(answer, Ok((m, true)) if m == [Problem::BadQuestion as u8] || m == [Problem::NotFound as u8]));
+    }
+    let long = vec![3; 5000];
+    check("a question that is too long is refused", folder.line().ask(&long).is_err());
+    check("and the service goes on", folder.about().is_ok());
+
+    // Links and files.
+    let mut entries = Vec::new();
+    let _ = folder.list(false, |e| { entries.push(e); entries.len() < 200 });
+    for entry in &entries {
+        let Ok((place, about)) = folder.open(&entry.name) else { continue };
+        if about.kind == Kind::Link {
+            check("a link can't be followed", place.read(0, 100).is_err() && place.list(false, |_| true).is_err() && place.open("x").is_err());
+        }
+        if about.kind == Kind::File {
+            check("a file isn't a folder", place.open("..").is_err() && place.list(false, |_| true).is_err());
+            check("nothing is behind its end", matches!(place.read(about.size, 100), Ok(b) if b.is_empty()) && matches!(place.read(u64::MAX, 100), Ok(b) if b.is_empty()));
+        }
+    }
+    // As many as it can get.
+    let mut many = Vec::new();
+    while let Ok((place, _)) = folder.hand(rights::ALL) {
+        many.push(place);
+    }
+    check("there is a limit to open files", many.len() < PER_ACCOUNT && refused(folder.hand(0).map(|_| ()), Problem::TooMany));
+    many.clear();
+    check("and closing them makes room", folder.hand(0).is_ok());
+
+    // What the last run of this left with somebody else.
+    if let Some(stash) = app.line("stash") {
+        match stash.question(b"").send() {
+            Ok(answer) => if !answer.message.is_empty() {
+                let gone = answer.line.is_none() && answer.message == b"Closed";
+                check("what an app passed on ends with it", gone);
+                if gone {
+                    say!(screen, "What I left behind last time is of no use now.");
+                }
+            },
+            Err(_) => check("the stash answers", false),
+        }
+        if let Ok((copy, _)) = folder.hand(rights::ALL) {
+            check("a line can be passed on", stash.question(b"").lend(copy.line()).send().is_ok());
+        }
+        // The same goes for a line to a service, such as the one that reads the disk.
+        if let Some(notes) = app.line("notes") {
+            check("so can one to a service", notes.ask(b"get 1").is_ok() && stash.question(b"").lend(&notes).send().is_ok());
+        }
+    }
+    match wrong {
+        0 => say!(screen, "{GOOD}I found no way out of the folder.{PLAIN}"),
+        n => say!(screen, "{BAD}{n} checks failed.{PLAIN}"),
+    }
+}
