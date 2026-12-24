@@ -19,7 +19,9 @@ gives an app anything beyond the screen and keyboard.
 forbidden outside the few crates that can't do without it. There is no C or C++ in it, and
 there are no third-party crates. Parts are also being written in
 [Rattle](https://github.com/anthropics/rattle), a language whose code can be proved
-correct, which is to replace Rust wherever it can. Nothing is proved yet.
+correct, which is to replace Rust wherever it can. The rules for messages between apps are
+the first part that is proved: an answer reaches only the app that asked, a line that is cut
+is cut for everyone, and no app gets one that nobody gave it.
 
 **Drivers are apps too.** The PC's IOMMU limits each device to the memory that its driver
 shares with it. If a driver or its device reaches for more, it is stopped, and
@@ -70,7 +72,7 @@ To give it a disk to read, add a copy of any raw image:
         -drive if=none,id=disk,format=raw,readonly=on,file=copy.img \
         -device virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on
 
-`python3 tests/run.py` tests it, in about six minutes.
+`python3 tests/run.py` tests it, in about one minute.
 
 ## Layout
 
@@ -78,10 +80,11 @@ To give it a disk to read, add a copy of any raw image:
 |---|---|
 | `hal/` | The hardware layer, where `unsafe` lives |
 | `kernel/` | Containers, requests, app loading, screen and keyboard. Safe Rust |
+| `lines/` | Who may ask whom, and who gets the answer. Safe Rust, proved with Rattle |
 | `abi/` | Every request that an app can make |
 | `virtio/` | The disk driver's workings. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
-| `rattle/` | Parts of Cairn in Rattle, compared with the Rust ones |
+| `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |
 | `heap/` | The memory allocator that the kernel and apps share |
 | `rt/` | The library that apps are written with |
 | `apps/` | The apps. `hello` is the shortest example, and `notebook` shows a service |

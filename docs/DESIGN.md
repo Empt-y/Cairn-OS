@@ -34,8 +34,9 @@ So everything here is Rust for now. What rule 6 means until that changes:
   can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
   the descriptor code in `virtio`, and the services.
 - Until it can run inside Cairn, write a Rattle twin of such a part, run it on Linux
-  and compare the two on the same input. `rattle/` has them, for `heap` and `zstd` so far. Prove
-  the twins once the full compiler can be built.
+  and compare the two on the same input. `rattle/` has them, for `heap` and `zstd` so far.
+- Better: write the part so that Rattle and rustc accept the same source, and prove that.
+  `lines` is the first. What is claimed stands beside each function as a `//@` comment.
 - Making Rattle run without Linux is stage 5.
 
 ## Containers
@@ -55,25 +56,50 @@ global list of files, and no setting that lets an app out.
 
 ## Messages and services
 
-A **channel** has two ends, each held in a slot. It is the only way for containers
-to reach each other.
+A **line** leads to one container, which made it and answers what is asked through it. It
+is the only way for containers to reach each other. All the rules are in the crate `lines`,
+which touches no memory and no hardware, and they are proved (see `rattle/README.md`).
 
-- **The kernel stores no messages.** A sender waits until the other end is ready,
-  and then the kernel copies straight from one container to the other. So nobody
-  can fill the kernel's memory with unread mail.
-- **`CALL` sends and then waits for the answer, as one step.** A service can
-  therefore answer without ever waiting, and a client that doesn't listen only
-  harms itself.
-- **The oldest message goes first,** so a busy client can't shut out the others.
-- **A channel can be sent through a channel;** nothing else can. An app's other
+- **A question waits for its answer, as one step.** The answer goes to whoever asked and to
+  nobody else. If it can't come any more, the asker gets an error that says why. The asker
+  chooses how long it will wait at most, or not to limit it.
+- **Every line has a number** that its maker chose, and the kernel shows it with each
+  question. So one container can make many: later a folder is a line, and so is an open file.
+  An app gets its lines by name.
+- **The maker can cut a line,** for everyone it was passed on to. It is also told when nobody
+  holds a line any more.
+- **A line can go along with a question or an answer;** nothing else can. An app's other
   abilities stay what they were when it started.
-- **If everyone at the other end has gone,** whoever waits is told so.
+- **The kernel stores no messages.** It copies straight from one container to the other when
+  both are ready. So nobody can fill its memory with unread mail.
+- **The oldest question goes first,** so a busy client can't shut out the others.
+- **Two can't wait for each other.** The question that would close the circle is refused.
 
 A **service** is an app that works for other apps, and has no more power than
-they do. `notebook` is an example: it was given one channel and nothing else. When
+they do. `notebook` is an example: it was given nothing at all. When
 you run an app that uses a service, the shell asks you, starts the service if
-need be, and gives each a line to the other. If a service crashes, the shell
+need be, asks it for a line, and gives that to the app. If a service crashes, the shell
 starts it again the next time that it's needed, and says so.
+
+## Turns
+
+A turn lasts for 10 ms. The rules are in `kernel/src/turns.rs`.
+
+- A quick request doesn't end it. A question hands the rest of it to the one asked, and the
+  answer hands it back to whoever gave it, and to nobody else. So asking a service costs
+  microseconds, also beside an app that never rests.
+- Turns go round by **family**: an app with all that it started counts as one. An app gets no
+  more time by starting others. A family has at most 16 containers.
+- The kernel works with interrupts off, so nothing that it does for one app may take long.
+  Showing text stops after a millisecond, and the app asks again for the rest.
+
+## Memory
+
+- The page tables are the only record of what an app has. Everything counts towards its
+  limit, the tables themselves too, and what a driver's device needs.
+- The kernel's own memory is 4 MB and fixed. No app can make it keep more than a little.
+- While an app runs, the map has nothing of the kernel but the way in: one page of code and
+  a few of data. The kernel changes to a map of its own at each entry.
 
 ## Devices
 
@@ -125,7 +151,7 @@ only one hypervisor can be in charge.
 
 ## Memory safety
 
-Four crates may use `unsafe`:
+Four crates may use `unsafe`. `lines`, `kernel` and the rest can't:
 
 | Crate | Why |
 |---|---|

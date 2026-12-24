@@ -1,23 +1,56 @@
 # Rattle parts of Cairn
 
 Rule 6 is to use Rattle wherever possible. It can't yet make programs that run inside
-Cairn, so for now each part here is a twin of a Rust part. It runs on Linux, and
-`compare.sh` checks that the two do the same.
+Cairn. So there are two kinds of parts here: proofs about Rust source that Rattle accepts
+too, and twins of Rust parts, which run on Linux.
+
+## Proofs
+
+`lines/` proves the crate of the same name, which decides who may ask whom, who gets the
+answer, and what happens when somebody ends. It is the very source that rustc compiles.
+
+    rattle/prove.sh lines       # 15 seconds and 2.5 GB, prints ALL PROVED or what is open
+
+Proved, for every order of steps and with any numbers from any app:
+
+- No function can panic or run for ever.
+- An answer is only accepted from the one who took the question, for that question, once.
+- Nobody gets a line other than from its maker or from somebody who holds it.
+- Whoever cuts a line cuts it for all, and whoever waits for an answer through it is told.
+- When a container ends, nothing leads to it any more, and nobody waits for it.
+- No circle of questions can come about.
+- A line's number always stays the one that its maker chose.
+
+`specs/` has the words that the claims are written in. Read those and the `//@` comments in
+`lines/src/lib.rs` to see what is claimed; `proofs/` doesn't have to be trusted.
+
+Not proved, and so still to be trusted or tested:
+
+- That the kernel uses `lines` rightly. One claim rests on it: a container that lets go of a
+  line isn't waiting for an answer at that moment.
+- Whose turn it is, copying the messages, time limits, and waiting for an app to end.
+- rustc, which makes the program that runs, and Rattle itself.
+
+`prove.sh` needs the full compiler, set up in `/root/rattle-prebuilt`, with its library
+proofs and lists in `/root/rp`. Setting those up isn't automated yet.
+
+## Twins
+
+`compare.sh` checks that each does the same as the Rust part.
 
 | Part | Twin of | What is compared |
 |---|---|---|
 | `heap/` | `heap/src/lib.rs` | The address given for each of 20,000 random steps of allocating and freeing |
 | `zstd/` | `zstd/src` | The length and hash of the output, or the error, for each stream in `zstd/tests`: whole, with too little room, and after 60 random changes |
 
-**Nothing is proved yet.** The first-stage compiler skips proofs, and also doesn't
-check borrows. The full compiler does both, and needs a bigger machine: Rattle's
-README asks for 32 GB of memory and several hours.
+Nothing is proved about these yet. `compare.sh` uses the first-stage compiler, which skips
+proofs and doesn't check borrows.
 
 The heap twin keeps free blocks in a table of 128, where the Rust one keeps them
 inside the free memory. Safe Rattle can't do that, and raw pointers need long proofs
 by hand. The choices that it makes are the same.
 
-## Setting up
+## Setting up `compare.sh`
 
 On Linux, with 8 GB of memory:
 

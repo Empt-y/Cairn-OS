@@ -29,6 +29,16 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-22 | The kernel switches off `syscall`, `sysenter` and the local descriptor table at start | Firmware may leave them on, and then any app could enter the kernel at an address that nobody chose. The tests start one computer with `syscall` already on |
 | 2026-12-22 | Owner: Cairn is open source, under Apache 2.0. LCHFS isn't | LCHFS's code and notes on how it works inside stay out of this repository. How the two fit together is still to be decided |
 | 2026-12-22 | Owner: later, a container for Linux apps, and a detachable one for local AI | Existing software can run without weakening the rest, and AI models can run on your own machine |
+| 2026-12-24 | Lines with numbers replace channels | An app could take another's answer, and a service had room for 31 clients. See KERNEL_REVIEW.md |
+| 2026-12-24 | Messages get a crate of their own, from which Rust and Rattle compile the same source | A twin can differ from what runs. This can't |
+| 2026-12-24 | A question hands over the turn, and the answer hands it back to its giver only | Asking a service beside a busy app took 20 ms. Handing it to whoever is answered let a client take the turns of others |
+| 2026-12-24 | Turns go round by family, and a family has at most 16 containers | Otherwise an app that starts many gets nearly all the time, or every place |
+| 2026-12-24 | Showing text stops after 1 ms, not after a number of characters | How long a character takes differs a thousandfold between machines |
+| 2026-12-24 | Page tables are the only record of an app's memory, and all of it counts | A driver could make the kernel keep more and more, until the computer stopped |
+| 2026-12-24 | Apps' maps have only the way into the kernel | The processor's marks alone don't stop attacks such as Meltdown |
+| 2026-12-24 | At most 4 MB for each app, until files need more | It keeps mistakes small. The app list says how much each may have |
+| 2026-12-24 | The prebuilt Rattle compiler is used for proofs | Its files are the same as those that others built from source. Building it takes hours and 32 GB |
+| 2026-12-24 | No zstd compressor before Cairn can write files | A disk can hold data that isn't compressed |
 
 ## Third-party crates
 
