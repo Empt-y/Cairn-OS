@@ -137,7 +137,7 @@ impl Kernel {
     }
     fn line(&mut self, maker: usize, who: usize, number: u64) -> usize {
         let mut l = self.lines();
-        let slot = l.make(maker, number).unwrap();
+        let slot = l.make_shared(maker, number).unwrap();
         let copy = l.put(who, l.thing(maker, slot)).unwrap();
         l.close(maker, slot);
         copy
@@ -185,7 +185,7 @@ fn t03_old_line_and_late_answer_after_reuse() {
     assert_eq!(k.collect(0, child, 1), Ok(Ending::Exited(17)));
     k.start(1, Some(0));
     k.start(2, Some(1));
-    k.lines().make(2, 17).unwrap();
+    k.lines().make_shared(2, 17).unwrap();
     assert_eq!(k.lines().ask(3, old_line, None, 2), Err(Refusal::Closed));
     let new_slot = k.line(3, 2, 18);
     k.lines().ask(2, new_slot, None, 3).unwrap();
@@ -299,11 +299,11 @@ fn full_notice_table_needs_no_more_space() {
     k.start(0, None);
     k.start(1, Some(0));
     for n in 1..LINES {
-        let s = k.lines().make(0, n as u64).unwrap();
+        let s = k.lines().make_shared(0, n as u64).unwrap();
         k.lines().close(0, s);
     }
     k.line(0, 1, LINES as u64);
-    assert_eq!(k.lines().make(0, 1000), Err(Refusal::Full));
+    assert_eq!(k.lines().make_shared(0, 1000), Err(Refusal::Full));
     k.finish(1, Ending::Stopped, &[1]);
     for n in 1..=LINES {
         assert_eq!(k.lines().dropped(0), Some(n as u64));
@@ -322,7 +322,7 @@ fn full_tables_preserve_existing_notices_and_every_number() {
         gone[p] = p % 3 != 0;
         for e in 0..LINES {
             let number = (1 + p * LINES + e) as u64;
-            k.entries[p][e] = if e < 16 { Entry::Held { number } } else { Entry::Dropped { number } };
+            k.entries[p][e] = if e < 16 { Entry::Held { number, scope: Scope::Shared } } else { Entry::Dropped { number, shared: true } };
         }
         for s in 0..SLOTS {
             k.slots[p][s] = Thing::Line { to: (p + s % 4) % PLACES, entry: s / 4 };
@@ -336,9 +336,9 @@ fn full_tables_preserve_existing_notices_and_every_number() {
             let expected = if gone[p] {
                 Entry::Free
             } else if e < 16 {
-                Entry::Held { number }
+                Entry::Held { number, scope: Scope::Shared }
             } else {
-                Entry::Dropped { number }
+                Entry::Dropped { number, shared: true }
             };
             assert_eq!(k.entries[p][e], expected);
         }
@@ -369,7 +369,7 @@ fn pending_loan_cannot_reach_a_new_maker() {
     k.finish(1, Ending::Stopped, &[1]);
     k.collect(0, child, 1).unwrap();
     k.start(1, Some(0));
-    k.lines().make(1, 33).unwrap();
+    k.lines().make_shared(1, 33).unwrap();
     assert_eq!(k.lines().take(3, 2), Err(Refusal::Closed));
     assert_eq!(k.lines().thing(3, 0), Thing::Empty);
 }
@@ -441,7 +441,7 @@ fn random_trees_copies_questions_and_reuse() {
                 let number = 1 + pick(10000) as u64 * 4 + entry as u64;
                 names.insert((maker, entry), number);
                 let own = rows[maker].len();
-                assert_eq!(k.lines().make(maker, number), Ok(own));
+                assert_eq!(k.lines().make_shared(maker, number), Ok(own));
                 let line = Thing::Line { to: maker, entry };
                 rows[maker].push(line);
                 for _ in 0..pick(6) {
@@ -527,8 +527,8 @@ fn random_trees_copies_questions_and_reuse() {
         for p in 0..PLACES {
             for e in 0..LINES {
                 let expected = match names.get(&(p, e)) {
-                    Some(&number) if held.contains(&(p, e)) => Entry::Held { number },
-                    Some(&number) if !gone(p) => Entry::Dropped { number },
+                    Some(&number) if held.contains(&(p, e)) => Entry::Held { number, scope: Scope::Shared },
+                    Some(&number) if !gone(p) => Entry::Dropped { number, shared: true },
                     _ => Entry::Free,
                 };
                 assert_eq!(k.entries[p][e], expected, "round {round}, place {p}, entry {e}");

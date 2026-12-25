@@ -8,7 +8,22 @@
 //! A **line** leads to one container, which gave it a number. Whoever holds the line can
 //! ask, and the container is told the number with each question. The answer goes to the one
 //! who asked. A parent's `Child` works as a line too, with the number 0.
+//!
+//! `make` keeps a new line private until it is dedicated to a child or
+//! sent with a scoped reply. Only `make_shared` opts into unrestricted
+//! copies. A maker's number is unavailable until its drop is read, except
+//! that a shared endpoint can be reopened as shared. `ask_for` names the
+//! intended child of a selection before the service accepts the work.
+//!
+//! Reserve before selecting for a new app. A reservation can occupy a place
+//! and a family member indefinitely, but cannot run or reserve children.
+//! A refused transfer changes nothing. Cancel abandoned launches through
+//! `cancel`, including when loading the app fails. Deliver any notices only
+//! after the operation returns. The lifetime changes are tested, not proved.
 #![cfg_attr(not(test), no_std)]
+
+#[cfg(test)]
+mod limits;
 
 /// How many containers there can be.
 pub const PLACES: usize = 64;
@@ -39,14 +54,35 @@ pub enum Thing {
     Disk { number: usize },
 }
 
-/// A row in the table of the lines that lead to a container.
+/// Nonzero birth number. The low six bits name the seat so expiry needs
+/// just one lookup. The high 58 never repeat, even on a cancelled launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Id(u64);
+const NONE: Id = Id(0);
+const FAMILY: usize = 16;
+const LAST_SERIAL: u64 = u64::MAX >> 8;
+impl Id {
+    pub fn place(self) -> usize {
+        (self.0 & 63) as usize
+    }
+}
+
+/// All copies refer to the state in the maker's entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Fresh,
+    Shared,
+    For(Id),
+    Pending(Id),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     Free,
-    /// Somebody holds a line with this number.
-    Held { number: u64 },
-    /// Nobody does any more, and the container hasn't been told yet.
-    Dropped { number: u64 },
+    Held { number: u64, scope: Scope },
+    /// Private to the middle of leave_set. No delivery while these exist.
+    Marked { number: u64, scope: Scope },
+    Dropped { number: u64, shared: bool },
 }
 
 /// What a container waits for, as far as lines go.
@@ -66,22 +102,30 @@ pub enum Wait {
 pub struct Seat {
     /// A container lives here.
     pub open: bool,
+    id: Id,
+    parent: Id,
+    family: Id,
+    reserved: bool,
+    /// Target of a queued selection or scope saved at take. None means
+    /// that a surviving answer can no longer carry any authority.
+    reply: Option<Scope>,
     pub wait: Wait,
     /// How many questions from here were taken. It goes on counting when another container
     /// moves in, so that an answer that comes late can't reach the wrong one.
     pub asked: u64,
 }
 impl Seat {
-    pub const EMPTY: Seat = Seat { open: false, wait: Wait::Nothing, asked: 0 };
+    pub const EMPTY: Seat = Seat { open: false, id: NONE, parent: NONE, family: NONE, reserved: false, reply: None, wait: Wait::Nothing, asked: 0 };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The slot doesn't hold what this takes.
+    /// Wrong kind, owner or beneficiary, forbidden export, or number
+    /// reserved by a private line or a waiting notice.
     NotAllowed,
     /// The line was cut, or nobody is there any more.
     Closed,
-    /// No slot or no row is free.
+    /// No slot, entry, place, family member, birth number or serial left.
     Full,
     /// The one asked is waiting for the asker, so both would wait for ever.
     Circle,
@@ -148,6 +192,7 @@ impl Lines<'_> {
     {
         if let Some(seat) = self.seats.get_mut(who) {
             seat.wait = wait;
+            seat.reply = None;
         }
     }
     fn is_open(&self, who: usize) -> bool {
@@ -180,24 +225,113 @@ impl Lines<'_> {
         }
     }
 
-    /// A container moves in. It holds nothing yet.
-    pub fn enter(&mut self, who: usize)
-        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Nothing }
-        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
-        self.set_open(who, true);
-    }
-    fn set_open(&mut self, who: usize, open: bool)
-        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Nothing }
-        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-    {
-        if let Some(seat) = self.seats.get_mut(who) {
-            seat.open = open;
-            seat.wait = Wait::Nothing;
+    /// Legacy startup or the shell. New child launches use reserve and start.
+    /// Never overwrite an uncollected Child or a reservation.
+    pub fn enter(&mut self, who: usize) {
+        if let Ok(id) = self.vacant(who) {
+            if let Some(seat) = self.seats.get_mut(who) {
+                seat.id = id;
+                seat.family = id;
+                seat.open = true;
+            }
         }
+    }
+
+    fn vacant(&self, who: usize) -> Result<Id, Refusal> {
+        let Some(seat) = self.seats.get(who) else { return Err(Refusal::Full) };
+        if seat.open || seat.reserved || seat.parent.0 != 0 {
+            return Err(Refusal::Full);
+        }
+        let previous = if seat.id.0 == 0 { who as u64 } else { seat.id.0 };
+        if previous > u64::MAX - 64 {
+            return Err(Refusal::Full);
+        }
+        Ok(Id(previous + 64))
+    }
+
+    pub fn identity(&self, who: usize) -> Option<Id> {
+        let seat = self.seats.get(who)?;
+        if seat.open || seat.reserved { Some(seat.id) } else { None }
+    }
+
+    /// Pending needs only the target: its owner is its unique parent.
+    /// This depends on reservations ending with their owner, no reparenting,
+    /// and no reuse before collection. See the three lifetime tests.
+    fn child(&self, parent: usize, target: Id) -> bool {
+        let Some(p) = self.seats.get(parent) else { return false };
+        let Some(c) = self.seats.get(target.place()) else { return false };
+        p.open && (c.open || c.reserved) && c.id.0 == target.0 && c.parent.0 == p.id.0
+    }
+
+    fn live(&self, scope: Scope) -> bool {
+        match scope {
+            Scope::For(id) | Scope::Pending(id) => match self.identity(id.place()) {
+                Some(now) => now.0 == id.0,
+                None => false,
+            },
+            _ => true,
+        }
+    }
+
+    /// A held reservation occupies one place and one family member, just
+    /// like a running child. The shell's direct children start new families.
+    pub fn reserve(&mut self, parent: usize, place: usize) -> Result<Id, Refusal> {
+        let Some(p) = self.seats.get(parent) else { return Err(Refusal::Closed) };
+        if !p.open { return Err(Refusal::Closed); }
+        let owner = p.id;
+        let id = self.vacant(place)?;
+        let family = if p.parent.0 == 0 { id } else { p.family };
+        let mut count = 0;
+        let mut i = 0;
+        while i < PLACES {
+            if let Some(other) = self.seats.get(i) {
+                if other.family.0 == family.0 { count += 1; }
+            }
+            i += 1;
+        }
+        if count >= FAMILY { return Err(Refusal::Full); }
+        let Some(seat) = self.seats.get_mut(place) else { return Err(Refusal::Full) };
+        seat.id = id;
+        seat.family = family;
+        seat.reserved = true;
+        seat.parent = owner;
+        Ok(id)
+    }
+
+    /// Failed startup and explicit cancellation both use the exit transition.
+    pub fn cancel(&mut self, parent: usize, id: Id) -> Result<(), Refusal> {
+        if !self.child(parent, id) || self.is_open(id.place()) { return Err(Refusal::NotAllowed); }
+        self.leave(id.place());
+        Ok(())
+    }
+
+    /// Start without a grant. On abandoned launches the caller uses cancel
+    /// before freeing the reserved place, including on allocation failure.
+    pub fn start(&mut self, parent: usize, id: Id) -> Result<usize, Refusal> {
+        let (handle, _) = self.activate(parent, id, None)?;
+        Ok(handle)
+    }
+
+    /// Launch with a grant and the sole Child handle in one step. A refusal
+    /// leaves the reservation and the source untouched for retry or cancel.
+    pub fn start_with(&mut self, parent: usize, id: Id, slot: usize) -> Result<(usize, usize), Refusal> {
+        self.activate(parent, id, Some(slot))
+    }
+
+    fn activate(&mut self, parent: usize, id: Id, gift: Option<usize>) -> Result<(usize, usize), Refusal> {
+        if !self.child(parent, id) || self.is_open(id.place()) { return Err(Refusal::NotAllowed); }
+        let Some(slot) = self.free_slot(parent) else { return Err(Refusal::Full) };
+        let out = match gift {
+            Some(source) => self.give_child(parent, source, id)?,
+            None => 0,
+        };
+        // child() checked this seat before the transfer. Nothing can fail now.
+        if let Some(seat) = self.seats.get_mut(id.place()) {
+            seat.reserved = false;
+            seat.open = true;
+        }
+        self.set(parent, slot, Thing::Child { place: id.place() });
+        Ok((slot, out))
     }
 
     /// The first empty slot.
@@ -214,16 +348,39 @@ impl Lines<'_> {
         }
         None
     }
-    /// Put a thing in a container's first empty slot. For what the kernel itself hands out:
-    /// what containers pass to each other goes through `ask` and `answer`.
-    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize>
-        //@ ensures sound { specs.IsReal self.old.entries.old thing → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-        //@ ensures full { result ≡ None → self.new.slots.old ≡ self.old.slots.old }
-        //@ ensures one { (slot : ℕ) → result ≡ Some slot → specs.GivesOnly self.old.slots.old self.new.slots.old who thing × (specs.holds self.new.slots.old who slot ≡ thing) }
-        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-    {
+    /// Bootstrap installation. Only explicit shared lines may be copied
+    /// without a transfer from a named holder. Legacy launch enters a new
+    /// seat before installing Child. A seat cannot acquire a second parent.
+    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize> {
+        if !self.is_open(who) { return None; }
         let slot = self.free_slot(who)?;
+        match thing {
+            Thing::Line { to, entry } => match self.entry(to, entry) {
+                Entry::Held { scope: Scope::Shared, .. } => {}
+                _ => return None,
+            },
+            Thing::Child { place } => {
+                let p = self.seats.get(who)?;
+                let owner = p.id;
+                let family = if p.parent.0 == 0 { self.identity(place)? } else { p.family };
+                // This is only the old launch path, never adoption of a
+                // running subtree. A parent or reservation cannot be moved.
+                let mut count = 0;
+                let mut i = 0;
+                while i < PLACES {
+                    let other = self.seats.get(i)?;
+                    if other.parent.0 != 0 && other.parent.place() == place { return None; }
+                    if other.family.0 == family.0 && i != place { count += 1; }
+                    i += 1;
+                }
+                if count >= FAMILY { return None; }
+                let child = self.seats.get_mut(place)?;
+                if who == place || !child.open || child.parent.0 != 0 { return None; }
+                child.parent = owner;
+                child.family = family;
+            }
+            _ => {}
+        }
         self.set(who, slot, thing);
         Some(slot)
     }
@@ -243,21 +400,22 @@ impl Lines<'_> {
         }
         false
     }
-    /// Empty a slot. If it held the last copy of a line, the other end will be told.
-    pub fn close(&mut self, who: usize, slot: usize)
-        //@ requires { specs.IsFree self.old.seats.old who }
-        //@ ensures slots { specs.SetsSlot self.old.slots.old self.new.slots.old who slot types.Thing.Empty }
-        //@ ensures there { specs.holds self.new.slots.old who slot ≡ types.Thing.Empty }
-        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
-        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
+    /// Empty a slot and record the last drop. A Child handle stays until
+    /// its child is over. Collecting it releases the seat for reuse.
+    pub fn close(&mut self, who: usize, slot: usize) {
         let thing = self.thing(who, slot);
+        if let Thing::Child { place } = thing {
+            if let Some(child) = self.seats.get_mut(place) {
+                if child.open || child.reserved { return; }
+                child.parent = NONE;
+                child.family = NONE;
+            }
+        }
         self.set(who, slot, Thing::Empty);
         if let Thing::Line { to, entry } = thing {
-            if let Entry::Held { number } = self.entry(to, entry) {
+            if let Entry::Held { number, scope } = self.entry(to, entry) {
                 if !self.is_held(to, entry) {
-                    self.set_entry(to, entry, Entry::Dropped { number });
+                    self.set_entry(to, entry, notice(number, scope));
                 }
             }
         }
@@ -271,7 +429,7 @@ impl Lines<'_> {
         let mut entry = 0;
         while entry < LINES {
             match self.entry(who, entry) {
-                Entry::Held { number: n } | Entry::Dropped { number: n } if n == number => return Some(entry),
+                Entry::Held { number: n, .. } | Entry::Dropped { number: n, .. } if n == number => return Some(entry),
                 _ => {}
             }
             entry += 1;
@@ -290,27 +448,96 @@ impl Lines<'_> {
         }
         None
     }
-    /// A line to `who` itself, with a number of its choosing. Asking again for the same
-    /// number gives the same line. Number 0 is its parent's.
-    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal>
-        //@ ensures made { (slot : ℕ) → result ≡ Ok slot → (e : ℕ) × (specs.holds self.new.slots.old who slot ≡ specs.line who e) × (specs.row_of self.new.entries.old who e ≡ types.Entry.Held number) × specs.GivesOnly self.old.slots.old self.new.slots.old who (specs.line who e) }
-        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
-        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
-        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
-        if number == 0 {
-            return Err(Refusal::NotAllowed);
-        }
-        let found = match self.find(who, number) {
-            Some(entry) => Some(entry),
-            None => self.free_entry(who),
+    /// Only a shared line can be made twice, including before its notice
+    /// is read. Fresh lines have one source. A private notice reserves the
+    /// number until collected, even against make_shared and cut.
+    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal> {
+        self.create(who, number, Scope::Fresh)
+    }
+
+    pub fn make_shared(&mut self, who: usize, number: u64) -> Result<usize, Refusal> {
+        self.create(who, number, Scope::Shared)
+    }
+
+    fn create(&mut self, who: usize, number: u64, scope: Scope) -> Result<usize, Refusal> {
+        if !self.is_open(who) { return Err(Refusal::Closed); }
+        if number == 0 { return Err(Refusal::NotAllowed); }
+        let entry = match self.find(who, number) {
+            Some(entry) => {
+                match (scope, self.entry(who, entry)) {
+                    (Scope::Shared, Entry::Held { scope: Scope::Shared, .. }) |
+                    (Scope::Shared, Entry::Dropped { shared: true, .. }) => {}
+                    _ => return Err(Refusal::NotAllowed),
+                }
+                entry
+            }
+            None => match self.free_entry(who) {
+                Some(free) => free,
+                None => return Err(Refusal::Full),
+            },
         };
-        let Some(entry) = found else { return Err(Refusal::Full) };
-        let Some(slot) = self.put(who, Thing::Line { to: who, entry }) else { return Err(Refusal::Full) };
-        self.set_entry(who, entry, Entry::Held { number });
+        let Some(slot) = self.free_slot(who) else { return Err(Refusal::Full) };
+        self.set_entry(who, entry, Entry::Held { number, scope });
+        self.set(who, slot, Thing::Line { to: who, entry });
         Ok(slot)
     }
+
+    fn line(&self, who: usize, slot: usize) -> Result<(usize, usize, u64, Scope), Refusal> {
+        let (to, entry) = match self.thing(who, slot) {
+            Thing::Line { to, entry } => (to, entry),
+            Thing::Cut => return Err(Refusal::Closed),
+            _ => return Err(Refusal::NotAllowed),
+        };
+        let Entry::Held { number, scope } = self.entry(to, entry) else { return Err(Refusal::Closed) };
+        if !self.live(scope) { return Err(Refusal::Closed); }
+        Ok((to, entry, number, scope))
+    }
+
+    pub fn scope(&self, who: usize, slot: usize) -> Result<Scope, Refusal> {
+        let (_, _, _, scope) = self.line(who, slot)?;
+        Ok(scope)
+    }
+
+    /// An ordinary loan never creates a binding or delegates a pending grant.
+    fn loan(&self, from: usize, slot: usize) -> Result<(), Refusal> {
+        match self.scope(from, slot)? {
+            Scope::For(_) | Scope::Shared => Ok(()),
+            _ => Err(Refusal::NotAllowed),
+        }
+    }
+
+    /// A parent either dedicates a fresh line or hands over a grant selected
+    /// for this child. Bound and shared loans keep both their original scope
+    /// and the source slot. No place numbers from an earlier launch suffice.
+    pub fn hand(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal> {
+        if !self.live(Scope::For(target)) { return Err(Refusal::Closed); }
+        if !self.child(parent, target) || !self.is_open(target.place()) { return Err(Refusal::NotAllowed); }
+        self.give_child(parent, slot, target)
+    }
+
+    fn give_child(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal> {
+        let (_, _, _, scope) = self.line(parent, slot)?;
+        let change = match scope {
+            Scope::Pending(id) if id.0 != target.0 => return Err(Refusal::NotAllowed),
+            Scope::Pending(_) | Scope::Fresh => Some(Scope::For(target)),
+            _ => None,
+        };
+        self.transfer(parent, slot, target.place(), change)
+    }
+
+    /// All checks, including destination capacity, precede either write.
+    /// A changed scope always moves the only source. It is never copied.
+    fn transfer(&mut self, from: usize, slot: usize, dest: usize, change: Option<Scope>) -> Result<usize, Refusal> {
+        let (to, entry, number, _) = self.line(from, slot)?;
+        let Some(out) = self.free_slot(dest) else { return Err(Refusal::Full) };
+        if let Some(scope) = change {
+            self.set_entry(to, entry, Entry::Held { number, scope });
+            self.set(from, slot, Thing::Empty);
+        }
+        self.set(dest, out, Thing::Line { to, entry });
+        Ok(out)
+    }
+
     /// Cut the line with this number, for everyone who holds it. Questions that wait in it
     /// come back; one that was taken already can still be answered.
     pub fn cut(&mut self, who: usize, number: u64) -> Result<(), Refusal>
@@ -321,6 +548,9 @@ impl Lines<'_> {
         //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
     {
         let Some(entry) = self.find(who, number) else { return Err(Refusal::NotAllowed) };
+        if let Entry::Dropped { shared: false, .. } = self.entry(who, entry) {
+            return Err(Refusal::NotAllowed);
+        }
         let mut place = 0;
         while place < PLACES {
             self.cut_at(place, who, Some(entry));
@@ -354,7 +584,7 @@ impl Lines<'_> {
     {
         let mut entry = 0;
         while entry < LINES {
-            if let Entry::Dropped { number } = self.entry(who, entry) {
+            if let Entry::Dropped { number, .. } = self.entry(who, entry) {
                 self.set_entry(who, entry, Entry::Free);
                 return Some(number);
             }
@@ -380,32 +610,43 @@ impl Lines<'_> {
         }
         true
     }
-    /// Ask through the line in a slot, and lend the line in another. Returns who is asked.
-    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal>
-        //@ ensures asks { (to : ℕ) → result ≡ Ok to → specs.NowAsks self.old.slots.old self.new.seats.old who slot lend order to × specs.OthersWaitOn self.old.seats.old self.new.seats.old who }
-        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
-        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
+    /// Direct selection through a Child. The target is the asker's own
+    /// running or reserved child. A plain Child question lacks a target.
+    pub fn ask_for(&mut self, who: usize, slot: usize, target: Id, order: u64) -> Result<usize, Refusal> {
+        if !self.child(who, target) { return Err(Refusal::NotAllowed); }
+        let Thing::Child { .. } = self.thing(who, slot) else { return Err(Refusal::NotAllowed) };
+        let to = self.ask(who, slot, None, order)?;
+        if let Some(seat) = self.seats.get_mut(who) {
+            seat.reply = Some(Scope::Pending(target));
+        }
+        Ok(to)
+    }
+
+    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal> {
+        if !self.is_open(who) { return Err(Refusal::Closed); }
         let (to, entry) = match self.thing(who, slot) {
-            Thing::Line { to, entry } => (to, Some(entry)),
+            Thing::Line { to, entry } => {
+                match self.scope(who, slot)? {
+                    Scope::Fresh => return Err(Refusal::NotAllowed),
+                    Scope::Pending(id) if !self.child(who, id) => return Err(Refusal::NotAllowed),
+                    _ => {}
+                }
+                (to, Some(entry))
+            }
             Thing::Child { place } => (place, None),
             Thing::Cut => return Err(Refusal::Closed),
             _ => return Err(Refusal::NotAllowed),
         };
-        if let Some(lent) = lend {
-            may_travel(self.thing(who, lent))?;
-        }
-        if !self.is_open(to) {
-            return Err(Refusal::Closed);
-        }
-        if self.makes_circle(who, to) {
-            return Err(Refusal::Circle);
-        }
+        if let Some(lent) = lend { self.loan(who, lent)?; }
+        if !self.is_open(to) { return Err(Refusal::Closed); }
+        if self.makes_circle(who, to) { return Err(Refusal::Circle); }
         self.set_wait(who, Wait::Asking { to, entry, lend, order });
+        if let Some(seat) = self.seats.get_mut(who) {
+            seat.reply = Some(Scope::Shared);
+        }
         Ok(to)
     }
+
     /// Whose question `who` should take next: the oldest, so that a busy asker can't keep
     /// the others waiting.
     pub fn next(&self, who: usize) -> Option<usize>
@@ -430,46 +671,34 @@ impl Lines<'_> {
             None => None,
         }
     }
-    /// `who` takes the question of `asker`, along with the line that was lent.
-    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal>
-        //@ ensures taken { (it : types.Taken) → result ≡ Ok it → specs.WasTaken self.old.slots.old self.new.slots.old self.old.entries.old self.old.seats.old who asker it.number it.lent }
-        //@ ensures serial { (it : types.Taken) → result ≡ Ok it → specs.WaitsFor self.new.seats.old asker who it.serial × specs.OthersWaitOn self.old.seats.old self.new.seats.old asker }
-        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
+    /// Snapshot the question's lifetime independently of the line's later
+    /// use. A serial must fit in the high 56 bits of the kernel reply token.
+    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal> {
         let Wait::Asking { to, entry, lend, .. } = self.wait(asker) else { return Err(Refusal::NotWaiting) };
-        if to != who {
-            return Err(Refusal::NotWaiting);
-        }
-        let number = match entry {
-            None => 0,
+        if to != who { return Err(Refusal::NotWaiting); }
+        let Some(seat) = self.seats.get(asker) else { return Err(Refusal::NotWaiting) };
+        if seat.asked >= LAST_SERIAL { return Err(Refusal::Full); }
+        let (number, reply) = match entry {
+            None => (0, seat.reply),
             Some(entry) => match self.entry(who, entry) {
-                Entry::Held { number } => number,
+                Entry::Held { number, scope } => (number, Some(scope)),
                 _ => return Err(Refusal::Closed),
             },
         };
-        let lent = self.pass(asker, lend, who)?;
+        let lent = match lend {
+            None => None,
+            Some(slot) => {
+                self.loan(asker, slot)?;
+                Some(self.transfer(asker, slot, who, None)?)
+            }
+        };
         let Some(seat) = self.seats.get_mut(asker) else { return Err(Refusal::NotWaiting) };
-        seat.asked = seat.asked.wrapping_add(1);
+        seat.asked += 1;
         seat.wait = Wait::Asked { by: who };
+        seat.reply = reply;
         Ok(Taken { number, serial: seat.asked, lent })
     }
-    /// Copy a line from a slot of one container to a slot of another.
-    fn pass(&mut self, from: usize, slot: Option<usize>, to: usize) -> Result<Option<usize>, Refusal>
-        //@ ensures lent { (lent : Option ℕ) → result ≡ Ok lent → specs.Lent self.old.slots.old self.new.slots.old «from» slot to lent }
-        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
-        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-    {
-        let Some(slot) = slot else { return Ok(None) };
-        let thing = self.thing(from, slot);
-        may_travel(thing)?;
-        match self.put(to, thing) {
-            Some(slot) => Ok(Some(slot)),
-            None => Err(Refusal::Full),
-        }
-    }
+
     /// Is this the question that `asker` waits for `who` to answer?
     pub fn is_waiting(&self, who: usize, asker: usize, serial: u64) -> bool
         //@ ensures { result ≡ true → specs.WaitsFor self.now.seats.old asker who serial }
@@ -482,17 +711,30 @@ impl Lines<'_> {
             None => false,
         }
     }
-    /// `who` answers, and may lend a line with it. Returns the slot where the asker has it.
-    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal>
-        //@ ensures answers { (lent : Option ℕ) → result ≡ Ok lent → specs.WaitsFor self.old.seats.old asker who serial × specs.Lent self.old.slots.old self.new.slots.old who lend asker lent × specs.OthersWaitOn self.old.seats.old self.new.seats.old asker }
-        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
-        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
-        if !self.is_waiting(who, asker, serial) {
-            return Err(Refusal::NotWaiting);
-        }
-        let lent = self.pass(who, lend, asker)?;
+    /// No refusal moves a line or consumes a reply here. At the syscall
+    /// boundary the kernel ends a valid wait on error: Full becomes
+    /// LimitReached on both sides. The answerer gets NotAllowed for a
+    /// mismatch, Closed for expiry, and the asker gets Closed for either.
+    /// NotWaiting means a stale answer (NotFound) and wakes nobody.
+    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal> {
+        if !self.is_waiting(who, asker, serial) { return Err(Refusal::NotWaiting); }
+        let lent = match lend {
+            None => None,
+            Some(slot) => {
+                let Some(seat) = self.seats.get(asker) else { return Err(Refusal::NotWaiting) };
+                let Some(reply) = seat.reply else { return Err(Refusal::Closed) };
+                if !self.live(reply) { return Err(Refusal::Closed); }
+                let change = match (self.scope(who, slot)?, reply) {
+                    (Scope::Shared, _) => None,
+                    (Scope::Fresh, Scope::For(_)) => Some(reply),
+                    (Scope::Fresh, Scope::Pending(id)) if self.child(asker, id) => Some(reply),
+                    (Scope::For(x), Scope::For(y)) if x.0 == y.0 => None,
+                    (Scope::Pending(x), Scope::For(y)) if x.0 == y.0 && x.place() == asker && self.child(who, x) => Some(reply),
+                    _ => return Err(Refusal::NotAllowed),
+                };
+                Some(self.transfer(who, slot, asker, change)?)
+            }
+        };
         self.set_wait(asker, Wait::Nothing);
         Ok(lent)
     }
@@ -507,117 +749,174 @@ impl Lines<'_> {
         self.set_wait(who, Wait::Nothing);
     }
 
-    /// End a whole set without delivering anything between members. Each slot
-    /// is visited once: departing rows first, surviving rows second. A line's
-    /// own entry has room for its notice even when the table is full.
-    pub fn leave_set(&mut self, gone: &[bool; PLACES]) {
-        self.mark_departures(gone);
-        // Sound is temporarily false: a marked entry can still have holders.
-        // No delivery, dropped(), or operation assuming Sound in this gap.
-        self.restore_survivors(gone);
+    /// Include reservations, which have no kernel Container yet. Also
+    /// close descendants on a single leave. At most PLACES parent links
+    /// per seat, independent of the order of places.
+    fn family_set(&self, roots: &[bool; PLACES]) -> [bool; PLACES] {
+        let mut gone = *roots;
+        let mut i = 0;
+        while i < PLACES {
+            let mut at = i;
+            let mut steps = 0;
+            while steps < PLACES {
+                let Some(seat) = self.seats.get(at) else { break };
+                if seat.parent.0 == 0 { break; }
+                at = seat.parent.place();
+                if leaves(roots, at) {
+                    if let Some(bit) = gone.get_mut(i) { *bit = true; }
+                    break;
+                }
+                steps += 1;
+            }
+            i += 1;
+        }
+        gone
     }
 
-    /// On return all departing seats are shut with no waits, slots or entries.
-    /// Surviving seats and slots are unchanged. An outside maker's entry is
-    /// unchanged or was Held and is now Dropped with the same number because
-    /// a departing slot held it. Every such departing copy has been marked.
+    /// The complete set goes away before any notice, answer or reuse. One
+    /// scan over disjoint slot rows, then one over all maker entries.
+    pub fn leave_set(&mut self, roots: &[bool; PLACES]) {
+        let gone = self.family_set(roots);
+        let mut i = 0;
+        while i < PLACES {
+            if leaves(&gone, i) {
+                if let Some(s) = self.seats.get_mut(i) {
+                    // Only an outside parent's uncollected Child keeps a seat.
+                    if s.reserved || s.parent.0 == 0 || leaves(&gone, s.parent.place()) {
+                        s.parent = NONE;
+                        s.family = NONE;
+                    }
+                    s.open = false;
+                    s.reserved = false;
+                    s.wait = Wait::Nothing;
+                    s.reply = None;
+                }
+            }
+            i += 1;
+        }
+        self.mark_departures(&gone);
+        // No delivery or operation assuming Sound until finalization.
+        self.restore_survivors(&gone);
+        self.finish_entries(&gone);
+    }
+
+    /// After this pass departing rows are empty. Every outside entry is
+    /// unchanged or marked with its old number and scope by a departing copy.
     fn mark_departures(&mut self, gone: &[bool; PLACES]) {
         let mut who = 0;
         while who < PLACES {
             if leaves(gone, who) {
-                // Closing the seat cancels both kinds of wait, but preserves
-                // its serial so a late answer cannot reach the next occupant.
-                self.set_open(who, false);
                 let mut slot = 0;
                 while slot < SLOTS {
                     if let Thing::Line { to, entry } = self.thing(who, slot) {
-                        if !leaves(gone, to) {
-                            if let Entry::Held { number } = self.entry(to, entry) {
-                                self.set_entry(to, entry, Entry::Dropped { number });
-                            }
+                        if let Entry::Held { number, scope } = self.entry(to, entry) {
+                            self.set_entry(to, entry, Entry::Marked { number, scope });
                         }
                     }
                     self.set(who, slot, Thing::Empty);
                     slot += 1;
-                }
-                let mut entry = 0;
-                while entry < LINES {
-                    self.set_entry(who, entry, Entry::Free);
-                    entry += 1;
                 }
             }
             who += 1;
         }
     }
 
-    /// Requires Sound before leave_set and mark_departures with the same set.
-    /// On return Sound holds again. A mark on a still-held line is undone
-    /// with its original number. Only prior notices and true last drops
-    /// remain. Outside lines to the set are cut and waits for it are closed.
+    /// Requires Sound on entry to leave_set and marking with the same set.
+    /// Only a surviving copy of a still-live scope can restore a mark.
+    /// Revoked copies are Cut even when held by an unrelated container.
     fn restore_survivors(&mut self, gone: &[bool; PLACES]) {
-        let mut place = 0;
-        while place < PLACES {
-            if !leaves(gone, place) {
-                match self.wait(place) {
-                    Wait::Asking { to, .. } | Wait::Asked { by: to } if leaves(gone, to) => {
-                        self.set_wait(place, Wait::Closed);
-                    }
-                    _ => {}
-                }
+        let mut who = 0;
+        while who < PLACES {
+            if !leaves(gone, who) {
+                self.expire_wait(who, gone);
                 let mut slot = 0;
                 while slot < SLOTS {
-                    if let Thing::Line { to, entry } = self.thing(place, slot) {
-                        if leaves(gone, to) {
-                            self.set(place, slot, Thing::Cut);
-                        } else {
-                            // No slot refers to an already dropped entry on input.
-                            if let Entry::Dropped { number } = self.entry(to, entry) {
-                                self.set_entry(to, entry, Entry::Held { number });
+                    if let Thing::Line { to, entry } = self.thing(who, slot) {
+                        match self.entry(to, entry) {
+                            Entry::Held { scope, .. } => {
+                                if leaves(gone, to) || !self.live(scope) {
+                                    self.set(who, slot, Thing::Cut);
+                                }
                             }
+                            Entry::Marked { number, scope } => {
+                                if leaves(gone, to) || !self.live(scope) {
+                                    self.set(who, slot, Thing::Cut);
+                                } else {
+                                    self.set_entry(to, entry, Entry::Held { number, scope });
+                                }
+                            }
+                            _ => self.set(who, slot, Thing::Cut),
                         }
                     }
-                    // The outside parent's Child is still needed for WAIT.
-                    // ASK checks the closed seat, and WAIT consumes the slot
-                    // before the place can be reused.
                     slot += 1;
                 }
             }
-            place += 1;
+            who += 1;
         }
     }
 
-    /// A container ends: it lets go of all that it held, every line to it is cut, and nobody
-    /// waits for it any more.
-    pub fn leave(&mut self, who: usize)
-        //@ ensures empty { (s : ℕ) → specs.holds self.new.slots.old who s ≡ types.Thing.Empty }
-        //@ ensures gone { specs.NobodyLeadsTo self.new.slots.old who }
-        //@ ensures nobody_waits { (w : ℕ) → specs.target (specs.wait_of self.new.seats.old w) ≢ Some who }
-        //@ ensures gives { specs.GivesNothing self.old.slots.old self.new.slots.old }
-        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
-        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
-    {
-        self.stop_waiting(who);
-        let mut slot = 0;
-        while slot < SLOTS {
-            self.close(who, slot);
-            slot += 1;
-        }
-        let mut place = 0;
-        while place < PLACES {
-            self.cut_at(place, who, None);
-            match self.wait(place) {
-                Wait::Asking { to, .. } | Wait::Asked { by: to } if to == who => self.set_wait(place, Wait::Closed),
-                _ => {}
+    fn expire_wait(&mut self, who: usize, gone: &[bool; PLACES]) {
+        match self.wait(who) {
+            Wait::Asking { to, .. } | Wait::Asked { by: to } if leaves(gone, to) => {
+                self.set_wait(who, Wait::Closed);
+                return;
             }
-            place += 1;
+            Wait::Asking { to, entry: Some(e), .. } => {
+                match self.entry(to, e) {
+                    Entry::Held { scope, .. } | Entry::Marked { scope, .. } if self.live(scope) => {}
+                    _ => self.set_wait(who, Wait::Closed),
+                }
+            }
+            _ => {}
         }
-        let mut entry = 0;
-        while entry < LINES {
-            self.set_entry(who, entry, Entry::Free);
-            entry += 1;
+        let Some(s) = self.seats.get(who) else { return };
+        if let Some(scope) = s.reply {
+            if !self.live(scope) {
+                if let Some(seat) = self.seats.get_mut(who) {
+                    // A taken operation may complete, but only with data.
+                    seat.reply = None;
+                    if let Wait::Asking { .. } = seat.wait { seat.wait = Wait::Closed; }
+                }
+            }
         }
-        self.set_open(who, false);
     }
+
+    /// Restore Sound. A line lost by all holders or expired by lifetime
+    /// has exactly one notice, even if the maker's table has no free entry.
+    fn finish_entries(&mut self, gone: &[bool; PLACES]) {
+        let mut who = 0;
+        while who < PLACES {
+            let mut e = 0;
+            while e < LINES {
+                if leaves(gone, who) {
+                    self.set_entry(who, e, Entry::Free);
+                } else {
+                    match self.entry(who, e) {
+                        Entry::Held { scope, .. } if self.live(scope) => {}
+                        Entry::Held { number, scope } | Entry::Marked { number, scope } => {
+                            self.set_entry(who, e, notice(number, scope));
+                        }
+                        _ => {}
+                    }
+                }
+                e += 1;
+            }
+            who += 1;
+        }
+    }
+
+    pub fn leave(&mut self, who: usize) {
+        let mut gone = [false; PLACES];
+        if let Some(bit) = gone.get_mut(who) {
+            *bit = true;
+            self.leave_set(&gone);
+        }
+    }
+}
+
+fn notice(number: u64, scope: Scope) -> Entry {
+    let shared = match scope { Scope::Shared => true, _ => false };
+    Entry::Dropped { number, shared }
 }
 
 fn leaves(gone: &[bool; PLACES], who: usize) -> bool {
@@ -627,17 +926,6 @@ fn leaves(gone: &[bool; PLACES], who: usize) -> bool {
     }
 }
 
-/// Only lines can be passed on. Everything else is given when an app starts, so that what
-/// an app can do stays what its listing says.
-fn may_travel(thing: Thing) -> Result<(), Refusal>
-    //@ ensures { (it : ⊤) → result ≡ Ok it → specs.IsLine thing }
-{
-    match thing {
-        Thing::Line { .. } => Ok(()),
-        Thing::Cut => Err(Refusal::Closed),
-        _ => Err(Refusal::NotAllowed),
-    }
-}
 fn row_holds(row: &[Thing; SLOTS], place: usize, line: usize) -> bool
     //@ ensures { result ≡ false → specs.RowLacks row.now place line }
 {

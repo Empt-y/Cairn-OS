@@ -413,7 +413,7 @@ impl Kernel {
                 2 => Ok(one(hal::heap_free() as u64)),
                 _ => Err(Error::BadRequest),
             }.into(),
-            (call::LINE, _) => self.lines().make(i, a[0]).map(|slot| one(slot as u64)).map_err(refused).into(),
+            (call::LINE, _) => self.lines().make_shared(i, a[0]).map(|slot| one(slot as u64)).map_err(refused).into(),
             (call::CUT, _) => {
                 let result = self.lines().cut(i, a[0]).map(|()| [0; 4]).map_err(refused);
                 self.settle();

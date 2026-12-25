@@ -21,7 +21,7 @@ impl World {
 fn an_answer_reaches_its_asker_only() {
     let mut w = World::new();
     let mut l = w.lines();
-    let slot = l.make(0, 7).unwrap();
+    let slot = l.make_shared(0, 7).unwrap();
     for client in [1, 2] {
         assert_eq!(l.put(client, l.thing(0, slot)), Some(0));
         assert_eq!(l.ask(client, 0, None, client as u64), Ok(0));
@@ -51,7 +51,7 @@ fn an_answer_reaches_its_asker_only() {
 fn a_cut_line_is_cut_for_all() {
     let mut w = World::new();
     let mut l = w.lines();
-    let (a, b) = (l.make(0, 1).unwrap(), l.make(0, 2).unwrap());
+    let (a, b) = (l.make_shared(0, 1).unwrap(), l.make_shared(0, 2).unwrap());
     for client in 1..5 {
         l.put(client, l.thing(0, a));
         l.put(client, l.thing(0, b));
@@ -76,7 +76,7 @@ fn a_cut_line_is_cut_for_all() {
 fn the_last_copy_is_noticed() {
     let mut w = World::new();
     let mut l = w.lines();
-    let slot = l.make(0, 5).unwrap();
+    let slot = l.make_shared(0, 5).unwrap();
     l.put(1, l.thing(0, slot));
     l.close(0, slot);
     assert_eq!(l.dropped(0), None);
@@ -84,9 +84,9 @@ fn the_last_copy_is_noticed() {
     assert_eq!(l.dropped(0), Some(5));
     assert_eq!(l.dropped(0), None);
     // A number that is made again before it was told of isn't dropped any more.
-    let slot = l.make(0, 5).unwrap();
+    let slot = l.make_shared(0, 5).unwrap();
     l.close(0, slot);
-    l.make(0, 5).unwrap();
+    l.make_shared(0, 5).unwrap();
     assert_eq!(l.dropped(0), None);
 }
 
@@ -94,7 +94,7 @@ fn the_last_copy_is_noticed() {
 fn nobody_waits_in_a_circle() {
     let mut w = World::new();
     let mut l = w.lines();
-    let own: Vec<_> = (0..3).map(|p| l.make(p, 1).unwrap()).collect();
+    let own: Vec<_> = (0..3).map(|p| l.make_shared(p, 1).unwrap()).collect();
     for p in 0..3 {
         l.put(p, l.thing((p + 1) % 3, own[(p + 1) % 3]));
     }
@@ -122,7 +122,7 @@ fn random_steps_keep_the_rules() {
             let (who, other, slot, number) = (random(6), random(6), random(5), random(4) as u64);
             let named = |w: &World, who: usize, slot: usize| match w.slots[who][slot] {
                 Thing::Line { to, entry } => match w.entries[to][entry] {
-                    Entry::Held { number } => Some((to, number)),
+                    Entry::Held { number, .. } => Some((to, number)),
                     e => panic!("a line to {e:?}"),
                 },
                 _ => None,
@@ -130,7 +130,7 @@ fn random_steps_keep_the_rules() {
             let holds_before = named(&w, who, slot);
             let mut l = w.lines();
             match random(10) {
-                0 if l.make(who, number).is_ok() => { given.entry((who, number)).or_default().insert(who); }
+                0 if l.make_shared(who, number).is_ok() => { given.entry((who, number)).or_default().insert(who); }
                 1 if l.cut(who, number).is_ok() => { given.remove(&(who, number)); }
                 2 => l.close(who, slot),
                 3 | 4 if l.wait(who) == Wait::Nothing => { let _ = l.ask(who, slot, (random(2) == 0).then(|| random(5)), step); }
@@ -184,7 +184,7 @@ fn random_steps_keep_the_rules() {
                     }
                 }
                 for e in w.entries[p] {
-                    if let Entry::Held { number } = e { assert!(held.contains(&(p, number)) || (0..PLACES).any(|q| (0..SLOTS).any(|s| named(&w, q, s) == Some((p, number))))); }
+                    if let Entry::Held { number, .. } = e { assert!(held.contains(&(p, number)) || (0..PLACES).any(|q| (0..SLOTS).any(|s| named(&w, q, s) == Some((p, number))))); }
                 }
                 // Whoever waits, waits for someone who is there, and not for itself.
                 let (mut at, mut steps) = (p, 0);
