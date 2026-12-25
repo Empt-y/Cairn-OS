@@ -157,7 +157,14 @@ everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of th
 - Drivers check whether a device has finished, giving others a turn in between. There
   are no device interrupts yet.
 
-The disk service can only read. No request to it, and no code in it, can write.
+**Reading and writing the disk are separate rights.** Each line to the disk service either
+can only read, or can also write. The service decides that when it makes the line, from what
+whoever started it asked for, and it stays so, whoever holds the line later. The kernel tells
+the service which line a question came through. The shell asks only for lines that can read.
+What was written is safe from a power cut after a flush, and a flush that fails is reported.
+
+A driver that takes over a drive first resets it, and gives up if the drive doesn't confirm
+that. Otherwise something that an earlier driver asked for could still be written later.
 
 ## The guard (stage 4, not built yet)
 

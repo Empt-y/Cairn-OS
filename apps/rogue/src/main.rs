@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-use rt::{say, sleep, App};
+use rt::{alloc::{vec, vec::Vec}, say, sleep, App};
 rt::app!(main);
 
 fn main(app: App) {
@@ -19,6 +19,12 @@ fn main(app: App) {
         Ok(drive) => drive,
         Err(reason) => return say!(screen, "I can't start: {reason}."),
     };
+    if app.argument == "write" {
+        return say!(screen, "{}", match write(&mut drive) {
+            Ok(()) => "All of it came back.".into(),
+            Err(reason) => rt::alloc::format!("It went wrong: {reason}."),
+        });
+    }
     let (target, about) = match app.argument.as_str() {
         "interrupt" => (0xFEE0_0000, "fake an interrupt"),
         "nearby" => (0x0100_F000, "write just past the memory it may use"),
@@ -28,4 +34,28 @@ fn main(app: App) {
     let _ = drive.read_to(0, target, 1);
     sleep(100);
     say!(screen, "Still here.");
+}
+/// Not an attack: it checks that the drive writes what it is told, where it is told, and nothing
+/// that isn't there. Writes blocks 20 to 33, 40, and the last one, which `tests/run.py` knows.
+fn write(drive: &mut virtio::Drive) -> Result<(), &'static str> {
+    let last = drive.blocks() - 1;
+    let bytes = |block: u64| (0..virtio::BLOCK).map(move |i| (i as u64 * 7 + block * 13 + (i as u64 >> 8)) as u8);
+    for (first, count) in [(20, virtio::MOST as u64), (40, 1), (last, 1)] {
+        let data: Vec<u8> = (first..first + count).flat_map(bytes).collect();
+        drive.write(first, &data)?;
+        let mut back = vec![0; data.len()];
+        drive.read(first, &mut back)?;
+        if back != data {
+            return Err("something else came back");
+        }
+    }
+    let block = [1; virtio::BLOCK];
+    let beyond = [last + 1, u64::MAX, u64::MAX / 8, 1 << 61];
+    if beyond.iter().any(|at| drive.write(*at, &block).is_ok()) || drive.write(last, &[1; 2 * virtio::BLOCK]).is_ok() {
+        return Err("it wrote past the end");
+    }
+    if [0, 1, 4095, 4097, (virtio::MOST + 1) * virtio::BLOCK].iter().any(|n| drive.write(0, &vec![1; *n]).is_ok()) {
+        return Err("it wrote something that isn't whole blocks");
+    }
+    drive.flush()
 }

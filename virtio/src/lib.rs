@@ -1,7 +1,7 @@
-//! Reads virtio disks, the kind that emulators offer. From the virtio 1.2
+//! Reads and writes virtio disks, the kind that emulators offer. From the virtio 1.2
 //! specification: 2.7 (queues), 4.1 (PCI) and 5.2 (disks).
 //!
-//! There is deliberately no way to write: no request here can change a drive.
+//! What was written is safe from a power cut only after the next `flush`.
 #![no_std]
 
 use rt::{alloc::string::String, sleep, Disk, Error, Registers, Shared};
@@ -9,7 +9,7 @@ use rt::{alloc::string::String, sleep, Disk, Error, Registers, Shared};
 pub const SECTOR: usize = 512;
 /// Data goes and comes in pieces of this size.
 pub const BLOCK: usize = 4096;
-/// How many can be read at once.
+/// How many can be read or written at once.
 pub const MOST: usize = 14;
 
 const SILENT: &str = "the drive didn't answer";
@@ -20,8 +20,14 @@ const AVAILABLE: usize = 256;
 const USED: usize = 512;
 const HEADER: usize = 1024;
 const STATUS: usize = 1040;
+// What a request asks for, and what the drive says it can do.
+const READ: u32 = 0;
+const WRITE: u32 = 1;
+const FLUSH: u32 = 4;
+const READ_ONLY: u32 = 1 << 5;
+const HAS_FLUSH: u32 = 1 << 9;
 
-pub struct Drive { queue: Notify, memory: Shared, sectors: u64, sent: u16, silent: bool }
+pub struct Drive { queue: Notify, memory: Shared, sectors: u64, features: u32, sent: u16, silent: bool }
 struct Notify { registers: Registers, offset: usize }
 
 /// One of the places that the device's description points to.
@@ -73,6 +79,11 @@ impl Drive {
             if r.read8(status) == 0 { break }
             sleep(10);
         }
+        // Until then it may still be busy with what an earlier driver asked for, and could
+        // write that over something newer.
+        if r.read8(status) != 0 {
+            return Err(Error::Busy);
+        }
         r.write8(status, 1);
         r.write8(status, 1 | 2);
         // The modern interface, and going through the IOMMU. Insist on both.
@@ -80,8 +91,10 @@ impl Drive {
         if r.read32(c + 4) & 3 != 3 {
             return Err(Error::Unprotected);
         }
+        r.write32(c, 0);
+        let features = r.read32(c + 4) & (READ_ONLY | HAS_FLUSH);
         r.write32(c + 8, 0);
-        r.write32(c + 12, 0);
+        r.write32(c + 12, features);
         r.write32(c + 8, 1);
         r.write32(c + 12, 3);
         r.write8(status, 1 | 2 | 8);
@@ -105,7 +118,7 @@ impl Drive {
         r.write16(c + 28, 1);
         r.write8(status, 1 | 2 | 8 | 4);
         let sectors = r.read32(about.offset) as u64 | (r.read32(about.offset + 4) as u64) << 32;
-        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, sent: 0, silent: false })
+        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, features, sent: 0, silent: false })
     }
 
     /// How many blocks it holds.
@@ -117,33 +130,64 @@ impl Drive {
     pub fn is_silent(&self) -> bool {
         self.silent
     }
-    /// Read from this block on until `out` is full. It has to be 1 to `MOST` blocks long.
-    pub fn read(&mut self, block: u64, out: &mut [u8]) -> Result<(), &'static str> {
-        let count = out.len() / BLOCK;
-        if out.len() % BLOCK != 0 || !(1..=MOST).contains(&count) {
-            return Err("so many blocks can't be read at once");
+    /// How many blocks these bytes are, if the drive has them all from `block` on.
+    fn count(&self, block: u64, length: usize) -> Result<usize, &'static str> {
+        let count = length / BLOCK;
+        if length % BLOCK != 0 || !(1..=MOST).contains(&count) {
+            return Err("so many blocks can't be read or written at once");
         }
         if block.checked_add(count as u64).is_none_or(|end| end > self.blocks()) {
             return Err("the drive has no such block");
         }
+        Ok(count)
+    }
+    /// Read from this block on until `out` is full. It has to be 1 to `MOST` blocks long.
+    pub fn read(&mut self, block: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        let count = self.count(block, out.len())?;
         self.read_to(block, self.memory.address(BLOCK), count)?;
         self.memory.read(BLOCK, out);
         Ok(())
     }
-    /// Have the drive put blocks at an address, as the drive knows it.
-    pub fn read_to(&mut self, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
+    /// Write 1 to `MOST` blocks from this one on. If that fails, each of them may hold the old
+    /// bytes, the new ones, or some of both.
+    pub fn write(&mut self, block: u64, data: &[u8]) -> Result<(), &'static str> {
+        let count = self.count(block, data.len())?;
+        if self.features & READ_ONLY != 0 {
+            return Err("the drive can't be written");
+        }
+        // After a silence the drive may still be reading from there.
         if self.silent {
             return Err(SILENT);
         }
-        let mut header = [0; 16]; // kind 0: read
+        self.memory.write(BLOCK, data);
+        self.request(WRITE, block, self.memory.address(BLOCK), count)
+    }
+    /// All that was written before is safe when this returns without an error.
+    pub fn flush(&mut self) -> Result<(), &'static str> {
+        // Without this, the drive promises that whatever it answered is safe already.
+        if self.features & HAS_FLUSH == 0 {
+            return if self.silent { Err(SILENT) } else { Ok(()) };
+        }
+        self.request(FLUSH, 0, 0, 0)
+    }
+    /// Have the drive put blocks at an address, as the drive knows it.
+    pub fn read_to(&mut self, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
+        self.request(READ, block, address, count)
+    }
+    fn request(&mut self, kind: u32, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
+        if self.silent {
+            return Err(SILENT);
+        }
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&(block * (BLOCK / SECTOR) as u64).to_le_bytes());
         self.memory.write(HEADER, &header);
         self.memory.write(STATUS, &[0xFF]);
-        // Three parts: our request, room for the data, and room for the outcome.
-        // Flags: 1 = there is a next one, 2 = the device writes it.
+        // Three parts: our request, the data or room for it, and room for the outcome. A flush
+        // has no data. Flags: 1 = there is a next one, 2 = the device writes it.
         for (i, (at, length, flags, next)) in [
-            (self.memory.address(HEADER), 16, 1, 1),
-            (address, (count * BLOCK) as u32, 1 | 2, 2),
+            (self.memory.address(HEADER), 16, 1, if count == 0 { 2 } else { 1 }),
+            (address, (count * BLOCK) as u32, if kind == READ { 1 | 2 } else { 1 }, 2),
             (self.memory.address(STATUS), 1, 2, 0u16),
         ].into_iter().enumerate() {
             let mut d = [0; 16];

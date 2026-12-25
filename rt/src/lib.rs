@@ -343,8 +343,16 @@ pub fn serve(mut reply: impl FnMut(&[u8]) -> Vec<u8>) {
 }
 /// The same, but `reply` also says whether there is any use in going on.
 pub fn serve_while(mut reply: impl FnMut(&[u8]) -> (Vec<u8>, bool)) {
+    serve_with_rights(|_, question| reply(question));
+}
+/// With this question, whoever started a service gets a line that may also change things.
+/// With any other, it is one that can only read.
+pub const LINE_TO_WRITE: &[u8] = b"line to write";
+/// The same, but `reply` is also told whether the question came through a line that may change
+/// things. That never changes for a line, also when it is passed on.
+pub fn serve_with_rights(mut reply: impl FnMut(bool, &[u8]) -> (Vec<u8>, bool)) {
     let mut buffer = vec![0u8; MAX_MESSAGE];
-    let mut clients = 0;
+    let mut clients = 0u64;
     loop {
         match receive(&mut buffer, 0) {
             Ok(Event::Question { number: 0, from, length, .. }) => {
@@ -354,15 +362,18 @@ pub fn serve_while(mut reply: impl FnMut(&[u8]) -> (Vec<u8>, bool)) {
                     continue;
                 }
                 clients += 1;
-                let _ = match Line::new(clients) {
-                    Ok(line) => from.answer_with(&u64::to_le_bytes(clients), &line),
+                // The lowest bit says what the line may do. The kernel shows us the number with
+                // each question, so nobody can claim another one.
+                let number = clients << 1 | (&buffer[..length] == LINE_TO_WRITE) as u64;
+                let _ = match Line::new(number) {
+                    Ok(line) => from.answer_with(&u64::to_le_bytes(number), &line),
                     Err(_) => from.answer(b""),
                 };
             }
             // If the answer is no use to them, that is their own loss. A line that came
             // along is dropped, unused.
-            Ok(Event::Question { from, length, .. }) => {
-                let (answer, go_on) = reply(&buffer[..length]);
+            Ok(Event::Question { number, from, length, .. }) => {
+                let (answer, go_on) = reply(number & 1 == 1, &buffer[..length]);
                 let _ = from.answer(&answer);
                 if !go_on {
                     return;

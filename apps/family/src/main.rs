@@ -17,7 +17,7 @@ fn main(app: App) {
             sleep(crowd.len() as u64 * 1000 + 1000);
         }
     }
-    let checks: [(&str, fn(&Launcher) -> Option<()>); 15] = [
+    let checks: [(&str, fn(&Launcher) -> Option<()>); 16] = [
         ("an answer that is too big reaches nobody, and nobody waits for it", too_big),
         ("another holder of a line can't take or fake an answer", thief),
         ("lines keep their names", names),
@@ -33,6 +33,7 @@ fn main(app: App) {
         ("two lines can't look the same", twins),
         ("an app that waits for another to end can't be asked by it", nag),
         ("whoever started a service doesn't have to wait behind its clients", first),
+        ("only a line that was made for it can write to the disk", writer),
     ];
     let mut wrong = 0;
     for (what, check) in &checks {
@@ -254,4 +255,22 @@ fn first(l: &Launcher) -> Option<()> {
         cousin.wait().ok()?;
     }
     check(quick && clients.len() == 6)
+}
+/// The disk service without a drive. What a line may do is decided before that matters.
+fn writer(l: &Launcher) -> Option<()> {
+    let service = l.start("disk", &[]).ok()?;
+    let write = [&b"writ"[..], &[0; 8 + 4096]].concat();
+    let refused = |answer: Result<Vec<u8>, Error>| check(answer.ok()? == b"\x01this line can only read");
+    for asked in [&b"line"[..], b"", b"line to writ", b"line to write ", b"LINE TO WRITE", b"writ", b"flus"] {
+        let line = service.question(asked).send().ok()?.line?;
+        refused(line.ask(&write))?;
+        refused(line.ask(b"flus"))?;
+        // Asking for more through the line itself is of no use.
+        refused(line.ask(rt::LINE_TO_WRITE))?;
+        refused(line.ask(b"flus"))?;
+    }
+    let line = service.question(rt::LINE_TO_WRITE).send().ok()?.line?;
+    // It gets as far as the drive that isn't there, and then the service ends.
+    check(line.ask(&write).ok()?.first() == Some(&2))?;
+    check(service.wait() == Ok(Ending::Exited(0)))
 }

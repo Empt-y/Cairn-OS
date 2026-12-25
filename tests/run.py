@@ -102,7 +102,7 @@ def attacks():
 @part
 def family():
     vm = VM(); vm.run("family", "y"); before = numbers(vm); out = vm.run("family", limit=60)
-    check("apps can't cheat each other", "15 of 15 cheats were caught" in out, out)
+    check("apps can't cheat each other", "16 of 16 cheats were caught" in out, out)
     after = numbers(vm); check("and leave nothing behind", before == after, (before, after)); vm.close()
 
 @part
@@ -266,6 +266,23 @@ def disk():
     vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y")
     check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
     image.seek(0); check("nothing was written to the drive", image.read() == data)
+
+@part
+def writing():
+    "Writes to the drive, which no app but a driver can do yet. `rogue write` says which blocks."
+    image, data, _ = disk_image(); vm = VM(disk=image.name)
+    out = vm.run("rogue write", "y"); check("what is written comes back", "All of it came back" in out, out); vm.close()
+    image.seek(0); now, last = image.read(), len(data) // 4096 - 1; right = bytearray(data)
+    for block in [*range(20, 34), 40, last]:
+        right[block * 4096:(block + 1) * 4096] = bytes((i * 7 + block * 13 + (i >> 8)) % 256 for i in range(4096))
+    check("it is on the drive, and nothing else has changed", now == right, [i for i in range(last + 1) if now[i * 4096:][:4096] != right[i * 4096:][:4096]][:9])
+    image, data, _ = disk_image(); vm = VM(disk=image.name + ",readonly=on")
+    out = vm.run("rogue write", "y"); check("a drive that can't be written says so", "the drive can't be written" in out, out); vm.close()
+    image.seek(0); check("and stays as it is", image.read() == data)
+    # Everything works but making it safe.
+    with tempfile.NamedTemporaryFile("w", suffix=".conf") as rules:
+        rules.write('[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n'); rules.flush()
+        vm = VM(disk=f"blkdebug:{rules.name}:{image.name}"); out = vm.run("rogue write", "y"); check("a flush that fails is reported", "It went wrong: the drive reported an error" in out, out); vm.close()
 
 @part
 def rogue():

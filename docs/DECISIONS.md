@@ -68,6 +68,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-24 | Without the IOMMU, memory that the firmware used stays unused if there are 512 MB of other | Some firmware leaves devices running that still write there |
 | 2026-12-24 | The start leaves a mark on the screen at each step | Until the kernel can speak, a failed start looked the same wherever it failed |
 | 2026-12-24 | The clock's interrupt has the highest number | One left over from the firmware could come again and again, and always before it |
+| 2026-12-25 | The disk driver can write now, but only through a line that was made for it | Files are to be saved. An app that may read the whole disk still can't change it |
+| 2026-12-25 | A drive that doesn't confirm its reset isn't used | An old request to write could land on top of newer data |
 
 ## Third-party crates
 
