@@ -6,6 +6,9 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use hal::{Device, Fault, Power, Space, Trap, Wrong, TICKS_PER_SECOND};
 use lines::{Entry, Lines, Refusal, Seat, Thing, Wait, LINES, PLACES, SLOTS};
 
+#[path = "family.rs"]
+mod family;
+
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
 /// How many places an app can take, together with all that it started.
@@ -322,42 +325,8 @@ impl Kernel {
         }
     }
 
-    /// End a container and all that it started. Its memory is freed here.
-    fn end(&mut self, i: usize, ending: Ending) {
-        let Some(c) = &self.containers[i] else { return };
-        if matches!(c.state, State::Ended(_)) {
-            return;
-        }
-        for child in 0..PLACES {
-            if self.containers[child].as_ref().is_some_and(|c| c.parent == Some(i)) {
-                self.end(child, Ending::Stopped);
-                self.containers[child] = None;
-            }
-        }
-        self.lines().leave(i);
-        let Some(c) = &mut self.containers[i] else { return };
-        c.state = State::Ended(ending);
-        c.until = None;
-        c.body = None;
-        // Whoever waits for it gets the answer now. Otherwise it stays, as a
-        // name and an ending, until its parent asks.
-        match c.parent {
-            None => self.containers[i] = None,
-            Some(parent) => if let Some(State::Waiting { slot, child }) = self.state(parent) {
-                if child == i {
-                    let ending = self.collect(parent, slot, i);
-                    self.answer(parent, ending);
-                }
-            },
-        }
-        self.settle();
-    }
-    /// The parent learns of the ending, and the place is free again.
-    fn collect(&mut self, parent: usize, slot: usize, child: usize) -> Answer {
-        let Some(State::Ended(ending)) = self.state(child) else { return Err(Error::NotFound) };
-        self.lines().close(parent, slot);
-        self.containers[child] = None;
-        Ok(one(ending.encode()))
+    fn free_place(&mut self, place: usize) {
+        self.containers[place] = None;
     }
 
     // ---- Requests ----------------------------------------------------------

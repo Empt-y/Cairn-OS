@@ -507,6 +507,84 @@ impl Lines<'_> {
         self.set_wait(who, Wait::Nothing);
     }
 
+    /// End a whole set without delivering anything between members. Each slot
+    /// is visited once: departing rows first, surviving rows second. A line's
+    /// own entry has room for its notice even when the table is full.
+    pub fn leave_set(&mut self, gone: &[bool; PLACES]) {
+        self.mark_departures(gone);
+        // Sound is temporarily false: a marked entry can still have holders.
+        // No delivery, dropped(), or operation assuming Sound in this gap.
+        self.restore_survivors(gone);
+    }
+
+    /// On return all departing seats are shut with no waits, slots or entries.
+    /// Surviving seats and slots are unchanged. An outside maker's entry is
+    /// unchanged or was Held and is now Dropped with the same number because
+    /// a departing slot held it. Every such departing copy has been marked.
+    fn mark_departures(&mut self, gone: &[bool; PLACES]) {
+        let mut who = 0;
+        while who < PLACES {
+            if leaves(gone, who) {
+                // Closing the seat cancels both kinds of wait, but preserves
+                // its serial so a late answer cannot reach the next occupant.
+                self.set_open(who, false);
+                let mut slot = 0;
+                while slot < SLOTS {
+                    if let Thing::Line { to, entry } = self.thing(who, slot) {
+                        if !leaves(gone, to) {
+                            if let Entry::Held { number } = self.entry(to, entry) {
+                                self.set_entry(to, entry, Entry::Dropped { number });
+                            }
+                        }
+                    }
+                    self.set(who, slot, Thing::Empty);
+                    slot += 1;
+                }
+                let mut entry = 0;
+                while entry < LINES {
+                    self.set_entry(who, entry, Entry::Free);
+                    entry += 1;
+                }
+            }
+            who += 1;
+        }
+    }
+
+    /// On return Sound holds again. A mark on a still-held line is undone
+    /// with its original number. Only prior notices and true last drops
+    /// remain. Outside lines to the set are cut and waits for it are closed.
+    fn restore_survivors(&mut self, gone: &[bool; PLACES]) {
+        let mut place = 0;
+        while place < PLACES {
+            if !leaves(gone, place) {
+                match self.wait(place) {
+                    Wait::Asking { to, .. } | Wait::Asked { by: to } if leaves(gone, to) => {
+                        self.set_wait(place, Wait::Closed);
+                    }
+                    _ => {}
+                }
+                let mut slot = 0;
+                while slot < SLOTS {
+                    if let Thing::Line { to, entry } = self.thing(place, slot) {
+                        if leaves(gone, to) {
+                            self.set(place, slot, Thing::Cut);
+                        } else {
+                            // No slot refers to an already dropped entry on input.
+                            if let Entry::Dropped { number } = self.entry(to, entry) {
+                                self.set_entry(to, entry, Entry::Held { number });
+                            }
+                        }
+                    }
+                    // The outside parent's Child is still needed for WAIT.
+                    // ASK checks the closed seat, and WAIT consumes the slot
+                    // before the place can be reused.
+                    slot += 1;
+                }
+            }
+            place += 1;
+        }
+    }
+
     /// A container ends: it lets go of all that it held, every line to it is cut, and nobody
     /// waits for it any more.
     pub fn leave(&mut self, who: usize)
@@ -538,6 +616,13 @@ impl Lines<'_> {
             entry += 1;
         }
         self.set_open(who, false);
+    }
+}
+
+fn leaves(gone: &[bool; PLACES], who: usize) -> bool {
+    match gone.get(who) {
+        Some(value) => *value,
+        None => false,
     }
 }
 
