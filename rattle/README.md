@@ -6,18 +6,19 @@ too, and twins of Rust parts, which run on Linux.
 
 ## Proofs
 
-`lines/` proves the crate of the same name, which decides who may ask whom, who gets the
-answer, and what happens when somebody ends. It is the very source that rustc compiles.
+`lines/` proves properties of the original line operations on the Rust source that
+rustc compiles. The kernel now ends a whole subtree with `leave_set`. That operation
+and its two private passes have been tested but are **not yet proved**.
 
     rattle/prove.sh lines       # 15 seconds and 2.5 GB, prints ALL PROVED or what is open
 
-Proved, for every order of steps and with any numbers from any app:
+Proved for the original operations, in any order and with any numbers from any app:
 
 - No function can panic or run for ever.
 - An answer is only accepted from the one who took the question, for that question, once.
 - Nobody gets a line other than from its maker or from somebody who holds it.
 - Whoever cuts a line cuts it for all, and whoever waits for an answer through it is told.
-- When a container ends, nothing leads to it any more, and nobody waits for it.
+- After `leave` ends one container, no line leads to it and nobody waits for it.
 - No circle of questions can come about.
 - A line's number always stays the one that its maker chose.
 

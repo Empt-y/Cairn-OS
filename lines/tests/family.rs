@@ -225,6 +225,48 @@ fn parent_and_child_end_during_a_question_or_answer_in_either_direction() {
 }
 
 #[test]
+fn surviving_parent_asking_through_child_gets_closed_and_can_collect() {
+    for taken in [false, true] {
+        let mut k = Kernel::new();
+        k.start(0, None);
+        let slot = k.start(1, Some(0)).unwrap();
+        assert_eq!(k.lines().ask(0, slot, None, 0), Ok(1));
+        if taken {
+            assert_eq!(k.lines().take(1, 0).unwrap().number, 0);
+        }
+        k.finish(1, Ending::Exited(7), &[1]);
+        assert_eq!(k.lines().wait(0), Wait::Closed);
+        assert_eq!(k.lines().thing(0, slot), Thing::Child { place: 1 });
+        k.lines().stop_waiting(0); // settle delivers Closed
+        assert_eq!(k.collect(0, slot, 1), Ok(Ending::Exited(7)));
+        assert_eq!(k.lines().thing(0, slot), Thing::Empty);
+        assert_eq!(k.state(1), None);
+    }
+}
+
+#[test]
+fn only_the_child_being_waited_for_can_wake_its_parent() {
+    let mut k = Kernel::new();
+    k.start(0, None);
+    let one = k.start(1, Some(0)).unwrap();
+    let two = k.start(2, Some(0)).unwrap();
+    let waiting = State::Waiting { slot: two, child: 2 };
+    k.containers[0].as_mut().unwrap().state = waiting;
+    k.finish(1, Ending::Exited(10), &[1]);
+    assert!(k.answers.is_empty());
+    assert_eq!(k.state(0), Some(waiting));
+    assert_eq!(k.state(1), Some(State::Ended(Ending::Exited(10))));
+    assert_eq!(k.state(2), Some(State::Ready));
+    assert_eq!(k.lines().thing(0, one), Thing::Child { place: 1 });
+    assert_eq!(k.lines().thing(0, two), Thing::Child { place: 2 });
+    k.finish(2, Ending::Exited(20), &[2]);
+    assert_eq!(k.answers, [(0, Ok(Ending::Exited(20)))]);
+    assert_eq!(k.lines().thing(0, two), Thing::Empty);
+    k.expected = BTreeSet::from([1]);
+    assert_eq!(k.collect(0, one, 1), Ok(Ending::Exited(10)));
+}
+
+#[test]
 fn shared_line_with_and_without_a_surviving_copy() {
     for survivor in [false, true] {
         let mut k = Kernel::new();
@@ -431,7 +473,8 @@ fn random_trees_copies_questions_and_reuse() {
                 .iter()
                 .enumerate()
                 .filter_map(|(s, t)| match *t {
-                    Thing::Line { to, entry } if to < p => Some((s, to, entry)),
+                    Thing::Line { to, entry } if to < p => Some((s, to, Some(entry))),
+                    Thing::Child { place } if place < p => Some((s, place, None)),
                     _ => None,
                 })
                 .collect();
@@ -439,13 +482,13 @@ fn random_trees_copies_questions_and_reuse() {
                 continue;
             }
             let (slot, to, entry) = choices[pick(choices.len())];
-            let order = p as u64 + 1;
+            let order = if entry.is_none() { 0 } else { p as u64 + 1 };
             assert_eq!(k.lines().ask(p, slot, None, order), Ok(to));
             if pick(2) == 0 {
-                waits[p] = Wait::Asking { to, entry: Some(entry), lend: None, order };
+                waits[p] = Wait::Asking { to, entry, lend: None, order };
             } else {
                 let t = k.lines().take(to, p).unwrap();
-                assert_eq!(t.number, names[&(to, entry)]);
+                assert_eq!(t.number, entry.map_or(0, |e| names[&(to, e)]));
                 waits[p] = Wait::Asked { by: to };
                 serials[p] = 1;
                 replies.push((to, p, t.serial));

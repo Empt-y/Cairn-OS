@@ -550,6 +550,7 @@ impl Lines<'_> {
         }
     }
 
+    /// Requires Sound before leave_set and mark_departures with the same set.
     /// On return Sound holds again. A mark on a still-held line is undone
     /// with its original number. Only prior notices and true last drops
     /// remain. Outside lines to the set are cut and waits for it are closed.
