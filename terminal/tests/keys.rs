@@ -134,3 +134,51 @@ fn serial_keys_and_recovery() {
     assert_eq!(keys.scan(0x53), Some(DELETE));
     assert_eq!(keys.serial(b'F'), Some(END));
 }
+
+#[test]
+fn serial_table_for_every_byte() {
+    for prefix in [b"".as_slice(), b"\x1b", b"\x1b["] {
+        for byte in 0..=255u8 {
+            let expected = match byte {
+                0 | 27..=31 | 128..=255 => None,
+                8 | 127 => Some(BACKSPACE),
+                9 => Some(TAB),
+                10 | 13 => Some(ENTER),
+                1..=26 => Some(byte),
+                b'[' if prefix == b"\x1b" => None,
+                _ if prefix == b"\x1b[" => match byte {
+                    b'A' => Some(UP),
+                    b'B' => Some(DOWN),
+                    b'C' => Some(RIGHT),
+                    b'D' => Some(LEFT),
+                    b'F' => Some(END),
+                    b'H' => Some(HOME),
+                    _ => None,
+                },
+                _ => Some(byte),
+            };
+            let mut keys = Keys::default();
+            for &b in prefix {
+                assert_eq!(keys.serial(b), None);
+            }
+            assert_eq!(keys.serial(byte), expected, "prefix {prefix:?}, byte {byte}");
+        }
+    }
+    assert!(serial(b"\xc3\x85").is_empty());
+}
+
+#[test]
+fn fake_shift_and_modifier_releases() {
+    let cases: &[(&[u8], &[u8])] = &[
+        (&[0x2a, 0xe0, 0xaa, 0xe0, 0x53, 0xe0, 0xd3, 0xe0, 0x2a, 0x10], &[DELETE, b'Q']),
+        (&[0xe0, 0x2a, 0xe0, 0x53, 0x10], &[DELETE, b'q']),
+        (&[0x2a, 0x36, 0xb6, 0x10], b"Q"),
+        (&[0x3a, 0xba, 0x10, 0x3a, 0xba, 0x10], b"Qq"),
+        (&[0x1d, 0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5, 0x2e], &[INTERRUPT]),
+    ];
+    for &(codes, expected) in cases {
+        let mut keys = Keys::default();
+        let result: Vec<u8> = codes.iter().filter_map(|&c| keys.scan(c)).collect();
+        assert_eq!(result, expected, "codes {codes:02x?}");
+    }
+}

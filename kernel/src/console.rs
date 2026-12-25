@@ -1,7 +1,7 @@
 //! Text on the screen, copied to the serial port.
 use crate::font;
 use abi::{row::{self, Cell, BLANK}, Error};
-use terminal::Grid;
+use terminal::{display::{echo, Shown}, Grid};
 use alloc::vec::Vec;
 use hal::Framebuffer;
 
@@ -40,12 +40,13 @@ struct Screen {
     scale: usize,
     margin: (usize, usize),
     grid: Grid,
-    shown: Vec<Cell>,
+    shown: Vec<Shown>,
 }
 pub struct Console { screen: Option<Screen> }
 
-// Outside every valid cell, including U+00FF.
-const CURSOR: Cell = u32::MAX;
+fn time_left(start: u64) -> bool {
+    hal::cycles().saturating_sub(start) < hal::cycles_per_ms()
+}
 
 impl Console {
     pub fn new(pixels: Option<Framebuffer>) -> Self {
@@ -56,7 +57,7 @@ impl Console {
             let grid = Grid::new(cols, rows).ok()?;
             let mut shown = Vec::new();
             shown.try_reserve_exact(grid.cells().len()).ok()?;
-            shown.resize(grid.cells().len(), BLANK);
+            shown.resize(grid.cells().len(), Shown::new(BLANK, false));
             pixels.fill(BACKGROUND);
             Some(Screen { pixels, scale, margin, grid, shown })
         });
@@ -72,12 +73,9 @@ impl Console {
         screen.grid.row(y, cells, cursor)?;
         if !cells.is_empty() {
             screen.show();
-            // Lab serial mirror. Never emit arbitrary cell bytes before validation.
-            for &cell in cells {
-                let code = row::code(cell);
-                serial(if code < 128 { code as u8 } else { b'?' });
-            }
-            serial(b'\n');
+            // Only the lab serial copy can be cut short on a slow port.
+            let start = hal::cycles();
+            echo(cells, || time_left(start), hal::serial_send);
         }
         Ok(())
     }
@@ -86,7 +84,7 @@ impl Console {
     /// was. A serial port can be slow, and nobody else runs meanwhile.
     pub fn write(&mut self, bytes: &[u8]) -> usize {
         let (start, mut shown) = (hal::cycles(), 0);
-        while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || hal::cycles().saturating_sub(start) < hal::cycles_per_ms()) {
+        while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || time_left(start)) {
             serial(b);
             if let Some(s) = &mut self.screen { s.grid.put(b); }
             shown += 1;
@@ -103,28 +101,24 @@ impl Screen {
         let (cols, _) = self.grid.size();
         let (w, h) = (font::WIDTH * self.scale, font::HEIGHT * self.scale);
         let mut line = [0u32; font::WIDTH * 6];
-        for (i, mut cell) in self.grid.cells().iter().copied().enumerate() {
-            if Some(i) == self.grid.cursor() {
-                cell = CURSOR;
-            }
+        for (i, &raw) in self.grid.cells().iter().enumerate() {
+            let cell = Shown::new(raw, Some(i) == self.grid.cursor());
             if self.shown[i] == cell {
                 continue;
             }
             self.shown[i] = cell;
             let (x, y) = (self.margin.0 + i % cols * w, self.margin.1 + i / cols * h);
-            let code = row::code(cell);
-            let color = if cell == CURSOR { row::ACCENT } else { row::color(cell) };
+            let code = cell.code();
+            let color = cell.color();
             for row in 0..h {
                 for (col, p) in line[..w].iter_mut().enumerate() {
                     let (fx, fy) = (col / self.scale, row / self.scale);
-                    let on = if cell == CURSOR {
-                        (1..9).contains(&fy) && fx < 5
-                    } else if code < 128 {
+                    let glyph = if code < 128 {
                         font::dot(code as u8, fx, fy)
                     } else {
                         (2..=8).contains(&fy) && fx <= 4 && (fx == 0 || fx == 4 || fy == 2 || fy == 8)
                     };
-                    *p = if on { COLORS[color as usize] } else { BACKGROUND };
+                    *p = if cell.dot(fx, fy, glyph) { COLORS[color as usize] } else { BACKGROUND };
                 }
                 self.pixels.draw(x, y + row, &line[..w]);
             }

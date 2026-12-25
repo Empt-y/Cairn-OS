@@ -7,6 +7,7 @@ use abi::{
     Error,
 };
 use alloc::vec::Vec;
+pub mod display;
 mod keys;
 pub use keys::Keys;
 
