@@ -285,6 +285,37 @@ fn punctuation_leaves_printable_neighbours_editable() {
 }
 
 #[test]
+fn known_edges() {
+    // A complete non-ASCII scalar locks the preceding letter unless known.
+    for (lo, hi) in [
+        (0x80, 0x02ff),
+        (0x0370, 0x0482),
+        (0x048a, 0x052f),
+        (0x1e00, 0x1fff),
+        (0x2010, 0x2027),
+        (0x2030, 0x205e),
+        (0x20a0, 0x20cf),
+        (0x2100, 0x2bff),
+        (0x3041, 0x3096),
+        (0x30a1, 0x30fa),
+        (0x4e00, 0x9fff),
+        (0xac00, 0xd7a3),
+        (0x1f300, 0x1f3fa),
+        (0x1f400, 0x1faff),
+    ] {
+        for (value, separate) in [(lo - 1, lo == 0x80), (lo, true), (hi, true), (hi + 1, false)] {
+            let ch = char::from_u32(value).unwrap();
+            let mut doc = open(format!("a{ch}").as_bytes());
+            assert_eq!(doc.seek(1).is_ok(), separate, "U+{value:04X}");
+            // DEL is a standalone ASCII control. All other outside values
+            // above are unknown non-ASCII scalars, protected on both sides.
+            let mut pair = open(format!("{ch}é").as_bytes());
+            assert_eq!(pair.seek(ch.len_utf8()).is_ok(), separate, "U+{value:04X}");
+        }
+    }
+}
+
+#[test]
 fn combining_and_malformed_prefixes() {
     let cases: &[(&[u8], bool)] = &[
         (b"\xcc\x80", true),
@@ -292,6 +323,14 @@ fn combining_and_malformed_prefixes() {
         (b"\xe2\x83\x9d", true),
         (b"\xef\xb8\x8f", true),
         (b"\xf3\xa0\x84\x80", true),
+        (b"\xe0\xa0\x80", true),
+        (b"\xf0\x90\x80\x80", true),
+        (b"\xe0\x9f\xbf", false),
+        (b"\xf0\x8f\xbf\xbf", false),
+        (b"\xed\xbf\xbf", false),
+        (b"\xe2\x80\xae", true), // U+202E
+        (b"\xe2\x81\xa0", true), // U+2060
+        (b"\xe3\x82\x99", true), // U+3099
         (b"\xcb\xbf", false),
         (b"\xcc!", false),
         (b"\xe2\x83", false),

@@ -100,7 +100,7 @@ pub fn previous(bytes: &[u8], at: usize) -> usize {
     start
 }
 
-/// Line endings are handled by the caller. A whole opaque run takes one cell.
+/// Line endings are handled by the caller. Each protected unit gets one marker.
 /// Tabs have their own visible symbol, distinct from both a space and padding.
 pub fn cell(bytes: &[u8], at: usize, end: usize) -> Cell {
     match bytes[at] {

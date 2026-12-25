@@ -147,7 +147,7 @@ impl Document {
         self.bytes.chunks(PIECE)
     }
 
-    /// Go to a byte offset, refusing the middle of a line end or protected run.
+    /// Go to a byte offset, refusing the middle of a line end or protected unit.
     pub fn seek(&mut self, at: usize) -> Result<(), Error> {
         if at > self.len() {
             return Err(Error::Outside);
