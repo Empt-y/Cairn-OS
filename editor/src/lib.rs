@@ -1,0 +1,262 @@
+//! The practice editor. Only construction allocates. A picture must reach the
+//! screen before the next key is read. A failed row invalidates the whole cache.
+#![no_std]
+
+extern crate alloc;
+
+use abi::{
+    key,
+    row::{self, Cell, BLANK, MAX_COLUMNS},
+};
+use alloc::vec::Vec;
+use core::fmt::{self, Write};
+use text::{Cell as Unit, Document, Error, Loader, Motion};
+
+pub const QUIT: u8 = 17;
+pub const REDO: u8 = 25;
+pub const UNDO: u8 = 26;
+const HELP: &str = "Ctrl+Q leave  Ctrl+Z undo  Ctrl+Y redo";
+const LEAVE: &str = "Leave? Your changes are not kept. y/n";
+// The longest message fits 40 columns. Two text rows leave a one-line
+// overlap when paging. Bound the work even if given a nonsensical size.
+const MIN_WIDTH: usize = 40;
+const MIN_HEIGHT: usize = 4;
+const MAX_ROWS: usize = 2 + text::WINDOW_CELLS / MAX_COLUMNS;
+
+pub fn reason(error: Error) -> &'static str {
+    match error {
+        Error::NoMemory => "Cannot open. Not enough memory.",
+        Error::TooLarge => "Text would exceed the 1 MB limit.",
+        Error::InsertTooLong => "Cannot insert that much at once.",
+        Error::CannotDisplay => "Cannot insert an unseen character.",
+        Error::Protected => "Cannot delete protected text.",
+        Error::WouldJoin => "Edit would join separate characters.",
+        Error::InsideUnit => "Cannot move inside a character.",
+        Error::Outside => "Cannot move past the text.",
+        Error::BadWindow => "Cannot draw. Invalid window size.",
+        Error::CounterFull => "Edit refused. Change counter is full.",
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    Text(Error),
+    Output,
+}
+
+pub struct Editor {
+    doc: Document,
+    top: usize,
+    left: usize,
+    size: Option<(usize, usize)>,
+    cursor: Option<(usize, usize)>,
+    asking: bool,
+    notice: Option<&'static str>,
+    window: Vec<Unit>,
+    shown: Vec<Cell>,
+}
+
+impl Editor {
+    pub fn new(loader: Loader) -> Result<Self, Error> {
+        let mut window = Vec::new();
+        let mut shown = Vec::new();
+        let count = MAX_ROWS * MAX_COLUMNS;
+        window.try_reserve_exact(text::WINDOW_CELLS).map_err(|_| Error::NoMemory)?;
+        shown.try_reserve_exact(count).map_err(|_| Error::NoMemory)?;
+        window.resize(text::WINDOW_CELLS, Unit::Blank);
+        shown.resize(count, BLANK);
+        Ok(Self {
+            doc: loader.finish(),
+            top: 0,
+            left: 0,
+            size: None,
+            cursor: None,
+            asking: false,
+            notice: None,
+            window,
+            shown,
+        })
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// The loader always finishes at version zero. Undo can return there.
+    pub fn changed(&self) -> bool {
+        self.doc.version() != 0
+    }
+
+    /// Bytes reserved on the heap. The editor itself lives on the stack.
+    pub fn allocated(&self) -> usize {
+        self.doc.allocated()
+            + self.window.capacity() * size_of::<Unit>()
+            + self.shown.capacity() * size_of::<Cell>()
+    }
+
+    /// Return true only when leaving. Any response other than lowercase y
+    /// cancels the prompt and is consumed without editing the document.
+    pub fn key(&mut self, k: u8) -> bool {
+        let Some((width, height)) = self.size else { return false };
+        if self.asking {
+            self.asking = false;
+            return k == b'y';
+        }
+        if k == QUIT {
+            self.asking = self.changed();
+            self.notice = None;
+            return !self.asking;
+        }
+        if width < MIN_WIDTH || height < MIN_HEIGHT {
+            return false;
+        }
+        let result = match k {
+            key::LEFT => self.move_by(Motion::Left, 1),
+            key::RIGHT => self.move_by(Motion::Right, 1),
+            key::UP => self.move_by(Motion::Up, 1),
+            key::DOWN => self.move_by(Motion::Down, 1),
+            key::HOME => self.move_by(Motion::Home, 1),
+            key::END => self.move_by(Motion::End, 1),
+            key::PAGE_UP => self.move_by(Motion::Up, height - 3),
+            key::PAGE_DOWN => self.move_by(Motion::Down, height - 3),
+            key::DELETE => self.doc.delete(),
+            key::BACKSPACE => self.doc.backspace(),
+            UNDO => self.doc.undo(),
+            REDO => self.doc.redo(),
+            // Enter inserts LF. Existing line endings are never normalized.
+            key::ENTER | key::TAB | 32..=126 => self.doc.insert(&[k]).map(|_| true),
+            _ => return false,
+        };
+        self.notice = match result {
+            Err(error) => Some(reason(error)),
+            Ok(false) if k == UNDO => Some("Nothing more to undo."),
+            Ok(false) if k == REDO => Some("Nothing more to redo."),
+            _ => None,
+        };
+        false
+    }
+
+    fn move_by(&mut self, motion: Motion, count: usize) -> Result<bool, Error> {
+        for _ in 0..count {
+            let was = self.doc.cursor();
+            self.doc.move_cursor(motion);
+            if was == self.doc.cursor() {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Offer complete changed rows, in order, with a (column, row) cursor.
+    /// The sink returns false if a row did not reach the requested screen.
+    pub fn picture(
+        &mut self,
+        size: (usize, usize),
+        mut send: impl FnMut(usize, &[Cell], Option<(usize, usize)>) -> bool,
+    ) -> Result<(), Failure> {
+        let repaint = self.size.take() != Some(size);
+        let (width, height) = size;
+        if width == 0 || height == 0 || width > MAX_COLUMNS || height > MAX_ROWS {
+            return Err(Failure::Text(Error::BadWindow));
+        }
+        let small = width < MIN_WIDTH || height < MIN_HEIGHT;
+        let mut cursor = None;
+        let mut position = (0, 0);
+        if !small {
+            position = self.doc.position();
+            let (line, col) = position;
+            self.top = follow(self.top, line, height - 2);
+            self.left = follow(self.left, col, width);
+            self.doc
+                .window(self.top, self.left, width, height - 2, &mut self.window)
+                .map_err(Failure::Text)?;
+            if !self.asking {
+                cursor = Some((col - self.left, line - self.top));
+            }
+        }
+        let mut sent = false;
+        for y in 0..height {
+            let mut line = Line::blank();
+            let start = width * y;
+            if small {
+                if y == 0 {
+                    if self.asking {
+                        line.label("y/n? Leave without keeping changes?", row::BAD);
+                    } else {
+                        line.label("Small screen. Ctrl+Q leaves.", row::ACCENT);
+                    }
+                }
+            } else if y == height - 1 {
+                let (r, c) = position;
+                let state = if self.changed() { "changed" } else { "not changed" };
+                let _ = write!(line, "Line {} Col {}  {}", r + 1, c + 1, state);
+            } else if y == height - 2 {
+                if self.asking {
+                    line.label(LEAVE, row::BAD);
+                } else if let Some(text) = self.notice {
+                    line.label(text, row::BAD);
+                } else {
+                    line.label(HELP, row::DIM);
+                }
+            } else {
+                for (out, unit) in line.cells.iter_mut().zip(&self.window[start..start + width]) {
+                    *out = match unit {
+                        Unit::Letter(b) => row::cell(*b as char, row::PLAIN),
+                        Unit::Protected => row::cell('?', row::BAD),
+                        Unit::Tab => row::cell('>', row::ACCENT),
+                        Unit::Blank => BLANK,
+                    };
+                }
+            }
+            let next = &line.cells[..width];
+            let last = &mut self.shown[start..start + width];
+            // A zero-length ROW only asks for size. Carry a cursor-only
+            // change on the last row if no other row carries it.
+            if repaint || next != last || (!sent && y == height - 1 && cursor != self.cursor) {
+                if !send(y, next, cursor) {
+                    return Err(Failure::Output);
+                }
+                last.copy_from_slice(next);
+                sent = true;
+            }
+        }
+        self.cursor = cursor;
+        self.size = Some(size);
+        Ok(())
+    }
+}
+
+fn follow(first: usize, at: usize, span: usize) -> usize {
+    if at < first {
+        at
+    } else if at - first >= span {
+        at + 1 - span
+    } else {
+        first
+    }
+}
+
+struct Line {
+    cells: [Cell; MAX_COLUMNS],
+    used: usize,
+}
+
+impl Line {
+    fn blank() -> Self {
+        Self { cells: [BLANK; MAX_COLUMNS], used: 0 }
+    }
+
+    fn label(&mut self, text: &str, color: u8) {
+        for (out, b) in self.cells[self.used..].iter_mut().zip(text.bytes()) {
+            *out = row::cell(b as char, color);
+            self.used += 1;
+        }
+    }
+}
+
+impl fmt::Write for Line {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.label(text, row::PLAIN);
+        Ok(())
+    }
+}

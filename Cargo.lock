@@ -58,6 +58,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "edit"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "rt",
+ "text",
+]
+
+[[package]]
+name = "editor"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "text",
+]
+
+[[package]]
 name = "family"
 version = "0.1.0"
 dependencies = [

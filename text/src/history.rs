@@ -62,7 +62,6 @@ impl History {
         ))
     }
 
-    #[cfg(test)]
     pub fn allocated(&self) -> usize {
         self.bytes.capacity() + self.changes.capacity() * core::mem::size_of::<Change>()
     }

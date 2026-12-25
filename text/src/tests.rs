@@ -55,10 +55,32 @@ fn peak_storage() {
     doc.window(0, LIMIT - WINDOW_CELLS, WINDOW_CELLS, 1, &mut cells).unwrap();
     assert_eq!(cells.last(), Some(&Cell::Letter(b'x')));
     assert_eq!(doc.pieces().map(<[u8]>::len).sum::<usize>(), LIMIT);
-    assert_eq!(doc.bytes.capacity() + doc.history.allocated(), reserved);
+    assert_eq!(doc.allocated(), reserved);
     let core = reserved + size_of::<Document>().max(size_of::<Loader>());
     let caller =
         cells.capacity() * size_of::<Cell>() + size_of_val(&cells) + piece.capacity() + size_of_val(&piece);
     std::println!("reserved={reserved}, core={core}, window + piece={caller}, total={} bytes", core + caller);
     assert!(core + caller <= 2_500_000);
+}
+
+#[test]
+fn ascii_distances_match_unit_steps() {
+    for bytes in [b"e\xcc\x81Z\nx\r\n".as_slice(), b"a\tb\x00c\rd\n", b"x\xffy", b"abc"] {
+        let mut at = 0;
+        loop {
+            let mut next = at;
+            for count in 0..=bytes.len() + 1 {
+                assert_eq!(units::advance(bytes, at, count), next);
+                if next < bytes.len() && !units::ending(bytes[next]) {
+                    assert_eq!(units::distance(bytes, at, next), count);
+                    next = units::next(bytes, next);
+                }
+            }
+            assert_eq!(units::advance(bytes, at, usize::MAX), next);
+            if at == bytes.len() {
+                break;
+            }
+            at = units::next(bytes, at);
+        }
+    }
 }

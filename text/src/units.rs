@@ -125,7 +125,15 @@ pub fn end(bytes: &[u8], mut at: usize) -> usize {
 }
 
 pub fn column(bytes: &[u8], at: usize) -> usize {
-    let mut i = start(bytes, at);
+    distance(bytes, start(bytes, at), at)
+}
+
+/// Both offsets are stops on the same line. ASCII then costs one cell per
+/// byte, including tabs and protected controls.
+pub fn distance(bytes: &[u8], mut i: usize, at: usize) -> usize {
+    if bytes[i..at].is_ascii() {
+        return at - i;
+    }
     let mut count = 0;
     while i < at {
         i = next(bytes, i);
@@ -135,6 +143,12 @@ pub fn column(bytes: &[u8], at: usize) -> usize {
 }
 
 pub fn advance(bytes: &[u8], mut at: usize, mut count: usize) -> usize {
+    // Check the far boundary too. The last ASCII letter in this prefix
+    // could still be part of a protected unit with the next byte.
+    let limit = at + count.min(bytes.len() - at);
+    if bytes[at..limit].is_ascii() && !joins(&bytes[..limit], &bytes[limit..]) {
+        return end(&bytes[..limit], at);
+    }
     while count > 0 && at < bytes.len() && !ending(bytes[at]) {
         at = next(bytes, at);
         count -= 1;

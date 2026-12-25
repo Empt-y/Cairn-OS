@@ -121,6 +121,11 @@ pub struct Document {
 }
 
 impl Document {
+    /// Heap capacity in bytes for the document and both history buffers.
+    pub fn allocated(&self) -> usize {
+        self.bytes.capacity() + self.history.allocated()
+    }
+
     pub fn len(&self) -> usize {
         self.bytes.len()
     }
@@ -297,14 +302,14 @@ impl Document {
         let mut at = 0;
         let mut row = 0;
         loop {
-            let end = units::end(&self.bytes, at);
+            let end = units::end(&self.bytes[..self.cursor], at);
             if end >= self.cursor {
                 break;
             }
             row += 1;
             at = units::next(&self.bytes, end);
         }
-        (row, units::column(&self.bytes, self.cursor))
+        (row, units::distance(&self.bytes, at, self.cursor))
     }
 
     /// Draw a rectangular slice, without wrapping, into caller-owned cells in row

@@ -40,6 +40,7 @@ pub const APPS: &[App] = &[
     app!("guess", "A number guessing game", [Screen, Keyboard]),
     App { takes: "names", ..app!("files", "Shows what is in a folder: files Photos", [Screen, Keyboard]) },
     App { takes: "file", ..app!("show", "Shows a text: show Letters/hello.txt", [Screen, Keyboard]) },
+    app!("edit", "Edit a practice text. Changes are not kept.", [Screen, Keyboard]),
     App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
     App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
     FILES,

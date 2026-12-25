@@ -1,0 +1,12 @@
+[package]
+name = "edit"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+editor.workspace = true
+rt.workspace = true
+text.workspace = true
