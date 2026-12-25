@@ -12,6 +12,7 @@ mod session;
 #[derive(Default)]
 struct Device {
     keys: VecDeque<u8>,
+    reads: Vec<(usize, Vec<String>)>,
     calls: usize,
     row_count: usize,
     screen: Vec<String>,
@@ -31,6 +32,9 @@ enum Change {
     ResizeOnQuery(usize),
     ResizeOnRow(usize),
     WipeOnRow(usize),
+    Busy {
+        resize: bool,
+    },
     FailRows,
 }
 
@@ -45,19 +49,18 @@ impl Device {
     }
 }
 pub struct Screen(std::rc::Rc<RefCell<Device>>);
-pub struct Keyboard;
+pub struct Keyboard(std::rc::Rc<RefCell<Device>>);
 pub struct App {
     pub screen: Option<Screen>,
     pub keyboard: Option<Keyboard>,
     pub argument: String,
 }
-thread_local! {
-    static INPUT: RefCell<VecDeque<u8>> = RefCell::new(VecDeque::new());
-}
-
 impl Keyboard {
     fn key(&self) -> Result<u8, ()> {
-        INPUT.with(|queue| queue.borrow_mut().pop_front().ok_or(()))
+        let mut d = self.0.borrow_mut();
+        let frame = (d.row_count, d.screen.clone());
+        d.reads.push(frame);
+        d.keys.pop_front().ok_or(())
     }
 }
 impl Screen {
@@ -97,6 +100,16 @@ impl Screen {
             d.messages.push(line.clone());
         }
         d.screen[y] = line;
+        if let Change::Busy { resize } = d.change {
+            if (4..24).contains(&d.reads.len()) {
+                d.screen.fill("unrelated".into());
+                if resize {
+                    d.width = if d.width == 80 { 52 } else { 80 };
+                } else {
+                    d.revision += 1;
+                }
+            }
+        }
         Ok((d.width, 16, d.revision))
     }
 }
@@ -110,22 +123,19 @@ fn run(visible: bool, arg: &str, keys: &[u8]) -> Device {
 
 fn changed_screen(visible: bool, arg: &str, keys: &[u8], change: Change) -> Device {
     let s = std::rc::Rc::new(RefCell::new(Device {
-        keys: VecDeque::new(),
-        calls: 0,
-        row_count: 0,
+        keys: keys.iter().copied().collect(),
         screen: vec![String::new(); if visible { 16 } else { 0 }],
-        messages: Vec::new(),
-        output: String::new(),
         change,
         width: 80,
         revision: 100,
-        restarts: 0,
+        ..Device::default()
     }));
-    INPUT.with(|queue| *queue.borrow_mut() = keys.iter().copied().collect());
-    session::run(App { screen: Some(Screen(s.clone())), keyboard: Some(Keyboard), argument: arg.into() });
-    let mut d = s.take();
-    d.keys = INPUT.with(|q| q.take());
-    d
+    session::run(App {
+        screen: Some(Screen(s.clone())),
+        keyboard: Some(Keyboard(s.clone())),
+        argument: arg.into(),
+    });
+    s.take()
 }
 
 #[test]
@@ -199,4 +209,31 @@ fn retry_incomplete_frames_before_reading_keys() {
     assert_eq!(d.keys, VecDeque::from([b'x']));
     assert_eq!(d.row_count, 3);
     assert_eq!(d.output, "Screen failed. Changes were not kept.\n");
+}
+
+#[test]
+fn keep_text_and_history_across_twenty_spoiled_keys() {
+    let mut keys = vec![b'X', b'Z', UNDO, QUIT];
+    keys.extend([b'y'; 20]);
+    keys.extend([REDO, UNDO, UNDO, REDO, REDO, QUIT, b'Y', b'!']);
+    for resize in [false, true] {
+        let d = changed_screen(true, "", &keys, Change::Busy { resize });
+        assert_eq!(d.output, "Practice ended. Nothing was kept.\n");
+        assert_eq!(d.keys, VecDeque::from([b'!']));
+        for i in 4..24 {
+            assert_eq!(d.reads[i].0 - d.reads[i - 1].0, 3);
+            assert!(d.reads[i].1.iter().all(|s| s == "unrelated"));
+        }
+        let (count, recovered) = &d.reads[24];
+        assert_eq!(count - d.reads[23].0, 16);
+        let mut expected = d.reads[3].1.clone();
+        expected[14] = format!("{:<80}", "Screen changed. Key ignored.");
+        assert_eq!(recovered, &expected);
+        assert!(recovered[0].starts_with("XThis"));
+        assert!(recovered[15].starts_with("Line 1 Col 2  changed"));
+        assert!(d.reads[25].1[0].starts_with("XZThis"));
+        assert!(d.reads[27].1[0].starts_with("This"));
+        assert!(d.reads[27].1[15].starts_with("Line 1 Col 1  not changed"));
+        assert!(d.screen[0].starts_with("XZThis"));
+    }
 }

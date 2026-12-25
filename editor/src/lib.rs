@@ -1,5 +1,5 @@
 //! The practice editor. Only construction allocates. A picture must reach the
-//! screen before the next key is read. A failed row invalidates the whole cache.
+//! screen before a key can be applied. A failed row invalidates the whole cache.
 #![no_std]
 
 extern crate alloc;

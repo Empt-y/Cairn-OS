@@ -68,6 +68,9 @@ pub mod call {
     /// (console, row, address of cells, count, cursor column, cursor row)
     /// Answers with (columns, rows, display revision). Each successful
     /// nonempty ROW or WRITE advances it once. Count zero only queries.
+    /// The shared revision reveals output activity to other screen holders.
+    /// A query after a key cannot reserve the display. Another writer may
+    /// still draw between that query and the app acting on the key.
     /// Both cursor coordinates set to u64::MAX hide it. See row.
     pub const ROW: u64 = 22;
 }

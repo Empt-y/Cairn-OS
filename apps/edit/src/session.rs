@@ -37,6 +37,27 @@ pub fn run(app: App) {
     rt::show(&screen, "\n");
 }
 
+type View = (usize, usize, u64);
+
+// Ok(None) means a working screen changed during the picture. The next
+// attempt must start over, but another writer must never end the session.
+fn draw(current: &mut Editor, screen: &Screen, view: Option<View>) -> Result<Option<View>, Failure> {
+    let (w, h, mut revision) = view.ok_or(Failure::Output)?;
+    let mut changed = false;
+    let result = current.picture((w, h), |y, cells, cursor| {
+        let Some(expected) = revision.checked_add(1) else { return false };
+        let Ok(actual) = screen.row(y, cells, cursor) else { return false };
+        changed = actual != (w, h, expected);
+        revision = expected;
+        !changed
+    });
+    match result {
+        Ok(()) => Ok(Some((w, h, revision))),
+        Err(Failure::Output) if changed => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn session(screen: &Screen, keyboard: &Keyboard) -> &'static str {
     let Ok(initial) = screen.size() else { return "Edit needs a screen." };
     let mut next = Some(initial);
@@ -44,37 +65,35 @@ fn session(screen: &Screen, keyboard: &Keyboard) -> &'static str {
         Ok(editor) => editor,
         Err(error) => return reason(error),
     };
+    let mut refusals = 0;
     loop {
         let mut drawn = None;
         for _ in 0..3 {
-            let Some((w, h, mut revision)) = next.take().or_else(|| screen.size().ok()) else { continue };
-            let picture = current.picture((w, h), |y, cells, cursor| {
-                let Some(expected) = revision.checked_add(1) else { return false };
-                if screen.row(y, cells, cursor) != Ok((w, h, expected)) {
-                    return false;
+            let view = next.take().or_else(|| screen.size().ok());
+            match draw(&mut current, screen, view) {
+                Ok(frame) => {
+                    refusals = 0;
+                    drawn = frame;
+                    if drawn.is_some() {
+                        break;
+                    }
                 }
-                revision = expected;
-                true
-            });
-            match picture {
-                Ok(()) => {
-                    drawn = Some((w, h, revision));
-                    break;
+                Err(Failure::Output | Failure::Text(Error::BadWindow)) => {
+                    refusals += 1;
+                    if refusals == 3 {
+                        return "Screen failed. Changes were not kept.";
+                    }
                 }
-                // A refused or interrupted row invalidates the cache. Retry
-                // the whole picture with fresh dimensions before reading.
-                Err(Failure::Output | Failure::Text(Error::BadWindow)) => continue,
                 Err(Failure::Text(error)) => return reason(error),
             }
         }
-        if drawn.is_none() {
-            return "Screen failed. Changes were not kept.";
-        }
+        // After three spoiled attempts wait for and discard one key. This
+        // bounds work per key even when another app writes continuously.
         let Ok(key) = keyboard.key() else { return "Edit stopped. Changes were not kept." };
         // Another writer can have covered the text or a pending question
         // while the app was waiting. Never apply this key to unseen text.
         next = screen.size().ok();
-        if next != drawn {
+        if drawn.is_none() || next != drawn {
             current.interrupted();
             continue;
         }

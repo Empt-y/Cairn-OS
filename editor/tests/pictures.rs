@@ -46,6 +46,23 @@ impl Picture {
 }
 
 #[test]
+fn interrupted_small_question_is_cancelled() {
+    let mut e = open(b"A");
+    let mut p = Picture::new(80, 10);
+    p.draw(&mut e);
+    e.key(b'x');
+    let mut small = Picture::new(36, 3);
+    small.draw(&mut e);
+    assert!(!e.key(QUIT));
+    small.draw(&mut e);
+    small.check(&[(0, "y/n? Leave without keeping changes?", 3)], None);
+    e.interrupted();
+    small.draw(&mut e);
+    small.check(&[(0, "40x4 needed. Key ignored. Ctrl+Q leaves.", 3)], None);
+    assert!(!e.key(b'y'));
+}
+
+#[test]
 fn exact_quit_and_return_after_refusal() {
     let mut e = open(b"A");
     let mut p = Picture::new(80, 10);

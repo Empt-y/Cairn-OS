@@ -34,9 +34,21 @@ fn scale_on_upright_screens() {
     assert_eq!(scale(768, 1366, 6), 1);
     assert_eq!(scale(1920, 1080, 6), 2);
     assert_eq!(scale(3840, 2160, 6), 5);
+    for (w, h, expected) in [
+        (1280, 800, 2),
+        (1600, 1200, 3),
+        (2560, 2048, 5),
+        (1080, 1920, 2),
+        (1366, 768, 1),
+        (1024, 768, 1),
+        (800, 600, 1),
+    ] {
+        assert_eq!(scale(w, h, 6), expected, "{w} by {h}");
+    }
     for w in 504..=2160 {
         let factor = scale(w, 2160, 6);
         assert!(w / (factor * 6) >= 84);
+        assert!((factor + 1) * 6 * 84 > w);
     }
 }
 
