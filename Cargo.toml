@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "virtio", "zstd", "apps/*"]
+members = ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "text", "virtio", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ hal = { path = "hal" }
 lines = { path = "lines" }
 permits = { path = "permits" }
 rt = { path = "rt" }
+text = { path = "text" }
 virtio = { path = "virtio" }
 
 # The memory-safety rule. Only `hal`, `heap`, `rt` and the `breakout` test app

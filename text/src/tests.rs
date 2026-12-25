@@ -1,0 +1,52 @@
+extern crate std;
+
+use super::*;
+use core::mem::{size_of, size_of_val};
+
+#[test]
+fn counter_exhaustion_is_atomic() {
+    let mut doc = Loader::new().unwrap().finish();
+    doc.insert(b"A").unwrap();
+    doc.edits = u64::MAX - 1;
+    doc.insert(b"B").unwrap();
+    assert_eq!(doc.undo(), Err(Error::CounterFull));
+    assert_eq!(doc.insert(b"C"), Err(Error::CounterFull));
+    assert_eq!(doc.backspace(), Err(Error::CounterFull));
+    assert_eq!(doc.cursor(), 2);
+    assert_eq!(doc.version(), u64::MAX);
+    assert_eq!(doc.bytes, b"AB");
+}
+
+#[test]
+fn peak_storage() {
+    // Count actual vector capacities, not lengths. The only reservations are
+    // in Loader::new. Charge the caller for a maximum window AND an I/O piece.
+    let mut loader = Loader::new().unwrap();
+    let reserved = loader.bytes.capacity() + loader.history.allocated();
+    let batch = HISTORY_BYTES / HISTORY_STEPS;
+    let piece = alloc::vec![b'x'; PIECE];
+    let mut left = LIMIT - HISTORY_BYTES;
+    while left > 0 {
+        let n = left.min(PIECE);
+        loader.push(&piece[..n]).unwrap();
+        left -= n;
+    }
+    let mut doc = loader.finish();
+    doc.move_cursor(Motion::Finish);
+    for _ in 0..HISTORY_STEPS {
+        doc.insert(&piece[..batch]).unwrap();
+    }
+    assert_eq!(doc.len(), LIMIT);
+    assert!(doc.undo().unwrap());
+    assert!(doc.redo().unwrap());
+    let mut cells = alloc::vec![Cell::Blank; WINDOW_CELLS];
+    doc.window(0, LIMIT - WINDOW_CELLS, WINDOW_CELLS, 1, &mut cells).unwrap();
+    assert_eq!(cells.last(), Some(&Cell::Letter(b'x')));
+    assert_eq!(doc.pieces().map(<[u8]>::len).sum::<usize>(), LIMIT);
+    assert_eq!(doc.bytes.capacity() + doc.history.allocated(), reserved);
+    let core = reserved + size_of::<Document>().max(size_of::<Loader>());
+    let caller =
+        cells.capacity() * size_of::<Cell>() + size_of_val(&cells) + piece.capacity() + size_of_val(&piece);
+    std::println!("reserved={reserved}, core={core}, window + piece={caller}, total={} bytes", core + caller);
+    assert!(core + caller <= 2_500_000);
+}
