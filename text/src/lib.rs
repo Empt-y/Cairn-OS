@@ -5,8 +5,9 @@
 //! including history. Compare version() with the value at the last confirmed save.
 //!
 //! Printable ASCII and tabs are editable. LF, CR and CRLF each take one step.
-//! Other control bytes and runs of non-ASCII bytes are protected, including a possible
-//! combining mark's base (see units.rs). A placeholder is never saved as text.
+//! Other controls and non-ASCII text are protected. Known neighbours get
+//! separate markers. A possible mark stays with its base and any immediately
+//! following non-ASCII scalar (see units.rs). Markers are never saved as text.
 //! The flat byte buffer trades linear edits and line scans for a fixed footprint.
 //! No per-line or per-character index grows with input complexity.
 
@@ -37,7 +38,8 @@ pub enum Error {
     NoMemory,
     /// The complete piece or edit would exceed LIMIT.
     TooLarge,
-    /// Split the insertion into batches of at most PIECE bytes.
+    /// Split the insertion into batches of at most PIECE bytes. Keep CRLF
+    /// together or the next batch starting with LF will be refused.
     InsertTooLong,
     /// Input contains something other than printable ASCII, a tab or a line end.
     CannotDisplay,
@@ -83,9 +85,14 @@ pub struct Loader {
 impl Loader {
     /// Reserve the full working set before accepting any input.
     pub fn new() -> Result<Self, Error> {
+        Self::reserve(LIMIT, HISTORY_STEPS, HISTORY_BYTES)
+    }
+
+    // Tests can force each reservation to fail without exhausting the host.
+    fn reserve(limit: usize, steps: usize, payload: usize) -> Result<Self, Error> {
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(LIMIT).map_err(|_| Error::NoMemory)?;
-        Ok(Self { bytes, history: History::new()? })
+        bytes.try_reserve_exact(limit.max(LIMIT)).map_err(|_| Error::NoMemory)?;
+        Ok(Self { bytes, history: History::new(steps, payload)? })
     }
 
     /// A refused piece leaves the whole previous prefix intact.
@@ -228,7 +235,9 @@ impl Document {
         if at == end {
             return Ok(false);
         }
-        if !units::ending(self.bytes[at]) && units::cell(&self.bytes, at, end) == Cell::Protected {
+        if units::cell(&self.bytes, at, end) == Cell::Protected
+            && !self.bytes[at..end].iter().copied().all(units::ending)
+        {
             return Err(Error::Protected);
         }
         if units::joins(&self.bytes[..at], &self.bytes[end..]) {

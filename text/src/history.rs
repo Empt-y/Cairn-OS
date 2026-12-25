@@ -23,11 +23,11 @@ pub struct History {
 }
 
 impl History {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(steps: usize, payload: usize) -> Result<Self, Error> {
         let mut changes = VecDeque::new();
-        changes.try_reserve_exact(HISTORY_STEPS).map_err(|_| Error::NoMemory)?;
+        changes.try_reserve_exact(steps.max(HISTORY_STEPS)).map_err(|_| Error::NoMemory)?;
         let mut bytes = VecDeque::new();
-        bytes.try_reserve_exact(HISTORY_BYTES).map_err(|_| Error::NoMemory)?;
+        bytes.try_reserve_exact(payload.max(HISTORY_BYTES)).map_err(|_| Error::NoMemory)?;
         Ok(Self { changes, bytes, applied: 0, used: 0 })
     }
 

@@ -267,3 +267,183 @@ fn full_document_long_line_and_piece_limits() {
     assert_eq!(empty.insert(&vec![b'a'; PIECE + 1]), Err(Error::InsertTooLong));
     assert!(empty.is_empty());
 }
+
+#[test]
+fn punctuation_leaves_printable_neighbours_editable() {
+    for ch in "’–…€“Яά漢あア한🔒".chars() {
+        let raw = format!("n{ch}t");
+        let mut doc = open(raw.as_bytes());
+        let mut cells = [Cell::Blank; 3];
+        doc.window(0, 0, 3, 1, &mut cells).unwrap();
+        assert_eq!(cells, [Cell::Letter(b'n'), Cell::Protected, Cell::Letter(b't')], "{ch}");
+        doc.seek(1).unwrap();
+        assert!(doc.backspace().unwrap());
+        assert_eq!(doc.delete(), Err(Error::Protected));
+        doc.insert(b" ").unwrap();
+        assert_eq!(contents(&doc), format!(" {ch}t").as_bytes());
+    }
+}
+
+#[test]
+fn combining_and_malformed_prefixes() {
+    let cases: &[(&[u8], bool)] = &[
+        (b"\xcc\x80", true),
+        (b"\xcd\xaf", true),
+        (b"\xe2\x83\x9d", true),
+        (b"\xef\xb8\x8f", true),
+        (b"\xf3\xa0\x84\x80", true),
+        (b"\xcb\xbf", false),
+        (b"\xcc!", false),
+        (b"\xe2\x83", false),
+        (b"\xff", false),
+        (b"\xe0\x80\x80", false),
+        (b"\xed\xa0\x80", false),
+        (b"\xf0\x80\x80\x80", false),
+        (b"\xf4\x90\x80\x80", false),
+        (b"\xf5\x80\x80\x80", false),
+    ];
+    for &(bytes, locks) in cases {
+        let raw = [b"a".as_slice(), bytes, b"b"].concat();
+        let mut doc = open(&raw);
+        assert_eq!(doc.seek(1), if locks { Err(Error::InsideUnit) } else { Ok(()) }, "{bytes:x?}");
+        doc.move_cursor(Start);
+        assert_eq!(doc.delete(), if locks { Err(Error::Protected) } else { Ok(true) });
+        if !locks {
+            doc.undo().unwrap();
+        }
+        doc.seek(1 + bytes.len()).unwrap();
+        assert!(doc.delete().unwrap());
+        assert_eq!(contents(&doc), &raw[..raw.len() - 1]);
+        let mut leading = open(bytes);
+        assert_eq!(leading.insert(b"x"), if locks { Err(Error::WouldJoin) } else { Ok(()) });
+    }
+}
+
+#[test]
+fn separators_do_not_absorb_marks() {
+    for sep in [b"\n".as_slice(), b"\r", b"\r\n", b"\t"] {
+        for back in [false, true] {
+            for prefix in [b"a".as_slice(), b""] {
+                let raw = [prefix, sep, b"\xcc\x81b"].concat();
+                let mut doc = open(&raw);
+                doc.seek(prefix.len()).unwrap();
+                if back {
+                    doc.move_cursor(Right);
+                    assert_eq!(doc.cursor(), prefix.len() + sep.len());
+                }
+                let result = if back { doc.backspace() } else { doc.delete() };
+                if prefix.is_empty() {
+                    assert_eq!(result, Ok(true));
+                    assert_eq!(contents(&doc), b"\xcc\x81b");
+                    assert!(doc.undo().unwrap());
+                } else {
+                    assert_eq!(result, Err(Error::WouldJoin));
+                    assert_eq!(doc.edits(), 0);
+                }
+                assert_eq!(contents(&doc), raw);
+            }
+        }
+    }
+}
+
+#[test]
+fn one_byte_left_rejects_whole_batch_and_keeps_redo() {
+    let prefix = vec![b'x'; LIMIT - 1];
+    let mut loader = Loader::new().unwrap();
+    loader.push(&prefix).unwrap();
+    assert_eq!(loader.push(b"AB"), Err(Error::TooLarge));
+    loader.push(b"Z").unwrap();
+    let mut doc = loader.finish();
+    let mut expected = prefix.clone();
+    expected.push(b'Z');
+    assert_eq!(contents(&doc), expected);
+    doc.move_cursor(Finish);
+    assert!(doc.backspace().unwrap());
+    doc.insert(b"A").unwrap();
+    assert!(doc.undo().unwrap());
+    let before = (doc.edits(), doc.version(), doc.cursor());
+    assert_eq!(doc.insert(b"BC"), Err(Error::TooLarge));
+    assert_eq!((doc.edits(), doc.version(), doc.cursor()), before);
+    assert_eq!(contents(&doc), prefix);
+    assert!(doc.redo().unwrap());
+    expected[LIMIT - 1] = b'A';
+    assert_eq!(contents(&doc), expected);
+    assert!(doc.undo().unwrap());
+    doc.insert(b"B").unwrap();
+    expected[LIMIT - 1] = b'B';
+    assert_eq!(contents(&doc), expected);
+}
+
+#[test]
+fn every_single_byte() {
+    for byte in 0..=255u8 {
+        let mut doc = open(&[byte]);
+        let expected = match byte {
+            32..=126 => Cell::Letter(byte),
+            9 => Cell::Tab,
+            10 | 13 => Cell::Blank,
+            _ => Cell::Protected,
+        };
+        let mut cells = [Cell::Letter(0)];
+        doc.window(0, 0, 1, 1, &mut cells).unwrap();
+        assert_eq!(cells[0], expected, "{byte}");
+        if expected == Cell::Protected {
+            assert_eq!(doc.delete(), Err(Error::Protected));
+            assert_eq!(doc.insert(&[byte]), Err(Error::CannotDisplay));
+            assert_eq!(doc.edits(), 0);
+        } else {
+            assert!(doc.delete().unwrap());
+            assert!(doc.is_empty());
+            doc.insert(&[byte]).unwrap();
+        }
+        assert_eq!(contents(&doc), [byte]);
+    }
+}
+
+#[test]
+fn only_separate_two_known_scalars() {
+    // An extra continuation or a lone lead makes the suffix incomplete.
+    for left in [b"\xc3\xa9\x80".as_slice(), b"\xc3", b"\xff", b"\x80\x80\x80\x80"] {
+        let raw = [left, b"x\xc3\xa9"].concat();
+        let mut doc = open(&raw);
+        doc.seek(left.len()).unwrap();
+        assert_eq!(doc.delete(), Err(Error::WouldJoin));
+        assert_eq!(contents(&doc), raw);
+    }
+    let cases: &[(&str, &[usize])] = &[
+        ("\u{1f469}\u{200d}\u{1f4bb}", &[0, 11]),
+        ("\u{1100}\u{ac00}", &[0, 6]),
+        ("\u{0600}é", &[0, 4]),
+        ("\u{1f1ec}\u{1f1e7}", &[0, 8]),
+        ("\u{1f44d}\u{1f3fd}", &[0, 8]),
+        ("été", &[0, 2, 3, 5]),
+        ("мир", &[0, 2, 4, 6]),
+        ("e\u{301}é", &[0, 5]),
+        ("🔒🔒", &[0, 4, 8]),
+        ("é€Я🔒", &[0, 2, 5, 7, 11]),
+    ];
+    for &(s, stops) in cases {
+        let mut doc = open(s.as_bytes());
+        for at in 0..=doc.len() {
+            let expected = if stops.contains(&at) { Ok(()) } else { Err(Error::InsideUnit) };
+            assert_eq!(doc.seek(at), expected, "{s:?} at {at}");
+        }
+        for &at in stops.iter().rev().skip(1) {
+            doc.move_cursor(Left);
+            assert_eq!(doc.cursor(), at);
+        }
+        for &at in &stops[1..] {
+            doc.move_cursor(Right);
+            assert_eq!(doc.cursor(), at);
+        }
+    }
+    let mut doc = open("été".as_bytes());
+    doc.seek(2).unwrap();
+    assert!(doc.delete().unwrap());
+    assert_eq!(contents(&doc), "éé".as_bytes());
+    let mut cells = [Cell::Blank; 2];
+    doc.window(0, 0, 2, 1, &mut cells).unwrap();
+    assert_eq!(cells, [Cell::Protected; 2]);
+    assert!(doc.undo().unwrap());
+    assert_eq!(contents(&doc), "été".as_bytes());
+}

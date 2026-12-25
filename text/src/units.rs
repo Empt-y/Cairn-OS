@@ -11,21 +11,55 @@ pub fn printable(b: u8) -> bool {
     (b' '..=b'~').contains(&b)
 }
 
-/// Protect the base of a possible combining sequence as well as the unseen bytes.
-/// Cairn has no Unicode tables. Err on the side of keeping too much: the first
-/// valid scalar from U+0300 upwards may extend the character to its left.
-/// A malformed lead byte by itself must not lock the preceding ASCII letter.
-fn may_extend(right: &[u8]) -> bool {
-    let size = match right.first() {
-        Some(0xcc..=0xdf) => 2,
-        Some(0xe0..=0xef) => 3,
-        Some(0xf0..=0xf4) => 4,
-        _ => return false,
+/// Decode only the first non-ASCII scalar. An incomplete or invalid prefix
+/// must not lock a printable letter on its left.
+fn scalar(bytes: &[u8]) -> Option<(u32, usize)> {
+    let &lead = bytes.first()?;
+    let (size, minimum, mask) = match lead {
+        0xc2..=0xdf => (2, 0x80, 0x1f),
+        0xe0..=0xef => (3, 0x800, 0x0f),
+        0xf0..=0xf4 => (4, 0x10000, 7),
+        _ => return None,
     };
-    match right.get(..size) {
-        Some(bytes) => core::str::from_utf8(bytes).is_ok(),
-        None => false,
+    let mut value = u32::from(lead & mask);
+    for &b in bytes.get(1..size)? {
+        if b & 0xc0 != 0x80 {
+            return None;
+        }
+        value = (value << 6) | u32::from(b & 0x3f);
     }
+    if value < minimum || (0xd800..=0xdfff).contains(&value) || value > 0x10ffff {
+        return None;
+    }
+    Some((value, size))
+}
+
+/// Protect possible combining marks with their base. Above U+02FF allow
+/// only selected ranges without marks or format characters (Unicode 16).
+/// This is a conservative editing rule, not full grapheme segmentation.
+fn known(value: u32) -> bool {
+    matches!(value,
+        0x80..=0x02ff | 0x0370..=0x0482 | 0x048a..=0x052f | 0x1e00..=0x1fff |
+        0x2010..=0x2027 | 0x2030..=0x205e | 0x20a0..=0x20cf | 0x2100..=0x2bff |
+        0x3041..=0x3096 | 0x30a1..=0x30fa | 0x4e00..=0x9fff | 0xac00..=0xd7a3 |
+        0x1f300..=0x1f3fa | 0x1f400..=0x1faff
+    )
+}
+
+/// Check at most four bytes. A valid scalar followed by an extra continuation
+/// byte is not a valid suffix.
+fn ends_known(left: &[u8]) -> bool {
+    let mut at = left.len();
+    while at > left.len().saturating_sub(4) {
+        at -= 1;
+        if left[at] & 0xc0 != 0x80 {
+            return match scalar(&left[at..]) {
+                Some((value, size)) => at + size == left.len() && known(value),
+                None => false,
+            };
+        }
+    }
+    false
 }
 
 /// Would these neighbours form one unit? Never create a new join at a splice.
@@ -33,7 +67,16 @@ fn may_extend(right: &[u8]) -> bool {
 pub fn joins(left: &[u8], right: &[u8]) -> bool {
     match (left.last(), right.first()) {
         (Some(b'\r'), Some(b'\n')) => true,
-        (Some(&a), Some(&b)) if b >= 128 => a >= 128 || (printable(a) && may_extend(right)),
+        (Some(&a), Some(&b)) if b >= 128 => {
+            let Some((value, _)) = scalar(right) else { return a >= 128 };
+            if a >= 128 {
+                // Checking both sides keeps joined emoji intact. A mark also
+                // keeps the next non-ASCII character in the same protected cell.
+                !known(value) || !ends_known(left)
+            } else {
+                printable(a) && !known(value)
+            }
+        }
         _ => false,
     }
 }

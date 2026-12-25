@@ -179,3 +179,110 @@ fn run(seed: u64) {
         assert!(doc.pieces().flatten().eq(state.text.iter()), "seed {seed} step {n}");
     }
 }
+
+// Record actual boundaries before a splice. Predict the new ones using only
+// the splice length. No Unicode classification is shared with the editor.
+fn boundaries(doc: &mut text::Document) -> Vec<usize> {
+    doc.move_cursor(Start);
+    let mut result = vec![0];
+    while doc.cursor() < doc.len() {
+        let before = doc.cursor();
+        doc.move_cursor(Right);
+        assert!(doc.cursor() > before);
+        result.push(doc.cursor());
+    }
+    result
+}
+
+#[test]
+fn edits_preserve_other_stops() {
+    let tokens: &[&[u8]] = &[
+        b"t",
+        b" ",
+        b"\t",
+        b"\0",
+        b"\r",
+        b"\n",
+        b"\r\n",
+        b"\xc3",
+        b"\xa9",
+        b"\xff",
+        b"\xe2\x83",
+        b"\x80",
+        "é".as_bytes(),
+        "’".as_bytes(),
+        "мир".as_bytes(),
+        "\u{301}".as_bytes(),
+        "\u{200d}".as_bytes(),
+        "👩‍💻".as_bytes(),
+        "👍🏽".as_bytes(),
+    ];
+    for seed in [71, 9321, 0xcea5e, 0xf00d] {
+        let mut rng = seed;
+        let mut accepted = 0;
+        for case in 0..100 {
+            let mut bytes = Vec::new();
+            for _ in 0..20 {
+                bytes.extend_from_slice(tokens[random(&mut rng) % tokens.len()]);
+            }
+            let mut loader = Loader::new().unwrap();
+            loader.push(&bytes).unwrap();
+            let mut doc = loader.finish();
+            let mut stops = boundaries(&mut doc);
+            for step in 0..80 {
+                let i = random(&mut rng) % stops.len();
+                let at = stops[i];
+                doc.seek(at).unwrap();
+                let edits = doc.edits();
+                let insertions: &[&[u8]] = &[b"x", b"\t", b"\n", b"\r", b"\r\n"];
+                let op = random(&mut rng) % 10;
+                let changed = if op < insertions.len() {
+                    let data = insertions[op];
+                    match doc.insert(data) {
+                        Ok(()) => {
+                            bytes.splice(at..at, data.iter().copied());
+                            for stop in &mut stops[i + 1..] {
+                                *stop += data.len();
+                            }
+                            stops.insert(i + 1, at + data.len());
+                            assert_eq!(doc.cursor(), at + data.len());
+                            true
+                        }
+                        Err(Error::WouldJoin) => false,
+                        other => panic!("unexpected insert {other:?}"),
+                    }
+                } else {
+                    let back = op % 2 == 0;
+                    match if back { doc.backspace() } else { doc.delete() } {
+                        Ok(true) => {
+                            let j = if back { i - 1 } else { i };
+                            let start = stops[j];
+                            let end = stops.remove(j + 1);
+                            assert!(matches!(
+                                &bytes[start..end],
+                                [b'\r', b'\n'] | [b'\t' | b'\n' | b'\r' | 32..=126]
+                            ));
+                            bytes.drain(start..end);
+                            for stop in &mut stops[j + 1..] {
+                                *stop -= end - start;
+                            }
+                            assert_eq!(doc.cursor(), start);
+                            true
+                        }
+                        Err(Error::Protected | Error::WouldJoin) | Ok(false) => false,
+                        other => panic!("unexpected deletion {other:?}"),
+                    }
+                };
+                if changed {
+                    accepted += 1;
+                } else {
+                    assert_eq!(doc.cursor(), at);
+                }
+                assert_eq!(doc.edits(), edits + u64::from(changed));
+                assert!(doc.pieces().flatten().eq(bytes.iter()));
+                assert_eq!(boundaries(&mut doc), stops, "seed {seed} case {case} step {step}");
+            }
+        }
+        assert!(accepted > 2000, "seed {seed} accepted only {accepted} changes");
+    }
+}

@@ -4,6 +4,18 @@ use super::*;
 use core::mem::{size_of, size_of_val};
 
 #[test]
+fn every_failed_reservation_returns_no_memory() {
+    // Capacity overflow exercises the real try_reserve_exact error path.
+    for sizes in [
+        (usize::MAX, HISTORY_STEPS, HISTORY_BYTES),
+        (LIMIT, usize::MAX, HISTORY_BYTES),
+        (LIMIT, HISTORY_STEPS, usize::MAX),
+    ] {
+        assert!(matches!(Loader::reserve(sizes.0, sizes.1, sizes.2), Err(Error::NoMemory)));
+    }
+}
+
+#[test]
 fn counter_exhaustion_is_atomic() {
     let mut doc = Loader::new().unwrap().finish();
     doc.insert(b"A").unwrap();
