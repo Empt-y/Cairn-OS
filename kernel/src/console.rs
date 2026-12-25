@@ -1,7 +1,7 @@
 //! Text on the screen, copied to the serial port.
 use crate::font;
 use abi::{row::{self, Cell, BLANK}, Error};
-use terminal::{display::{echo, Shown}, Grid};
+use terminal::{display::{echo, scale, Shown}, Grid};
 use alloc::vec::Vec;
 use hal::Framebuffer;
 
@@ -41,6 +41,7 @@ struct Screen {
     margin: (usize, usize),
     grid: Grid,
     shown: Vec<Shown>,
+    revision: u64,
 }
 pub struct Console { screen: Option<Screen> }
 
@@ -51,7 +52,7 @@ fn time_left(start: u64) -> bool {
 impl Console {
     pub fn new(pixels: Option<Framebuffer>) -> Self {
         let screen = pixels.and_then(|mut pixels| {
-            let scale = (pixels.height / 400).clamp(1, 6);
+            let scale = scale(pixels.width, pixels.height, font::WIDTH);
             let (w, h) = (font::WIDTH * scale, font::HEIGHT * scale);
             let (cols, rows, margin) = app_area(pixels.width, pixels.height, w, h);
             let grid = Grid::new(cols, rows).ok()?;
@@ -59,17 +60,22 @@ impl Console {
             shown.try_reserve_exact(grid.cells().len()).ok()?;
             shown.resize(grid.cells().len(), Shown::new(BLANK, false));
             pixels.fill(BACKGROUND);
-            Some(Screen { pixels, scale, margin, grid, shown })
+            Some(Screen { pixels, scale, margin, grid, shown, revision: 0 })
         });
         Console { screen }
     }
 
-    pub fn size(&self) -> Result<(usize, usize), Error> {
-        self.screen.as_ref().map(|s| s.grid.size()).ok_or(Error::NotFound)
+    pub fn size(&self) -> Result<(usize, usize, u64), Error> {
+        let screen = self.screen.as_ref().ok_or(Error::NotFound)?;
+        // Never let a stale cached picture become current on wraparound.
+        if screen.revision == u64::MAX { return Err(Error::LimitReached); }
+        let (cols, rows) = screen.grid.size();
+        Ok((cols, rows, screen.revision))
     }
 
     pub fn row(&mut self, y: usize, cells: &[Cell], cursor: Option<(usize, usize)>) -> Result<(), Error> {
         let screen = self.screen.as_mut().ok_or(Error::NotFound)?;
+        if screen.revision >= u64::MAX - 1 { return Err(Error::LimitReached); }
         screen.grid.row(y, cells, cursor)?;
         if !cells.is_empty() {
             screen.show();
@@ -89,8 +95,8 @@ impl Console {
             if let Some(s) = &mut self.screen { s.grid.put(b); }
             shown += 1;
         }
-        if let Some(s) = &mut self.screen {
-            s.show();
+        if shown != 0 {
+            if let Some(s) = &mut self.screen { s.show(); }
         }
         shown
     }
@@ -98,6 +104,9 @@ impl Console {
 impl Screen {
     /// Redraw only the characters that changed.
     fn show(&mut self) {
+        // Advance for each accepted nonempty ROW or WRITE, even if the
+        // pixels compare equal. G2 must also invalidate after trusted UI.
+        self.revision = self.revision.saturating_add(1);
         let (cols, _) = self.grid.size();
         let (w, h) = (font::WIDTH * self.scale, font::HEIGHT * self.scale);
         let mut line = [0u32; font::WIDTH * 6];

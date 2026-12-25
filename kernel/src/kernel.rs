@@ -529,9 +529,10 @@ impl Kernel {
 
     fn screen_row(&mut self, i: usize, a: [u64; 6]) -> Answer {
         use abi::row;
-        let (cols, rows) = self.console.size()?;
-        let answer = [cols as u64, rows as u64, 0, 0];
-        let Some(request) = terminal::Row::request((cols, rows), a)? else { return Ok(answer) };
+        let (cols, rows, revision) = self.console.size()?;
+        let Some(request) = terminal::Row::request((cols, rows), a)? else {
+            return Ok([cols as u64, rows as u64, revision, 0]);
+        };
         let mut bytes = [0; 4 * row::MAX_COLUMNS];
         let data = &mut bytes[..4 * request.count];
         let body = self.containers[i].as_ref().and_then(|c| c.body.as_ref()).ok_or(Error::BadRequest)?;
@@ -541,7 +542,8 @@ impl Kernel {
             *cell = u32::from_le_bytes(*chunk);
         }
         self.console.row(request.y, &cells[..request.count], request.cursor)?;
-        Ok(answer)
+        let (_, _, revision) = self.console.size()?;
+        Ok([cols as u64, rows as u64, revision, 0])
     }
 
     fn read_bytes(&self, i: usize, at: u64, length: u64) -> Result<Vec<u8>, Error> {

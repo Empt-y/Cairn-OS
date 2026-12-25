@@ -66,7 +66,8 @@ pub mod call {
     /// (number) Cut a line that leads here, for everyone who has it.
     pub const CUT: u64 = 21;
     /// (console, row, address of cells, count, cursor column, cursor row)
-    /// Answers with (columns, rows). Count zero only queries the size.
+    /// Answers with (columns, rows, display revision). Each successful
+    /// nonempty ROW or WRITE advances it once. Count zero only queries.
     /// Both cursor coordinates set to u64::MAX hide it. See row.
     pub const ROW: u64 = 22;
 }

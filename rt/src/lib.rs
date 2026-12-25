@@ -386,15 +386,17 @@ pub fn serve_with_rights(mut reply: impl FnMut(bool, &[u8]) -> (Vec<u8>, bool)) 
 }
 
 impl Screen {
-    /// Usable columns and rows, or NotFound on a serial-only machine.
-    pub fn size(&self) -> Result<(usize, usize), Error> {
+    /// Usable columns, rows and display revision, or NotFound without a screen.
+    pub fn size(&self) -> Result<(usize, usize, u64), Error> {
         self.row(0, &[], None)
     }
 
     /// Replace a row, padding it with spaces. Cursor is (column, row) or
     /// hidden. An empty slice only queries the size. Send one row::BLANK to
     /// erase a row. The first subsequent stream write clears the display.
-    pub fn row(&self, y: usize, cells: &[row::Cell], cursor: Option<(usize, usize)>) -> Result<(usize, usize), Error> {
+    /// The returned revision includes this write. Check for skipped revisions
+    /// to detect other output between rows.
+    pub fn row(&self, y: usize, cells: &[row::Cell], cursor: Option<(usize, usize)>) -> Result<(usize, usize, u64), Error> {
         if cells.len() > row::MAX_COLUMNS {
             return Err(Error::BadRequest);
         }
@@ -405,7 +407,7 @@ impl Screen {
             Some(_) => return Err(Error::BadRequest),
         };
         let result = request(call::ROW, [self.0, y as u64, cells.as_ptr() as u64, cells.len() as u64, x, line])?;
-        Ok((result[0] as usize, result[1] as usize))
+        Ok((result[0] as usize, result[1] as usize, result[2]))
     }
 }
 

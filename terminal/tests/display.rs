@@ -9,10 +9,13 @@ fn cursor_inverts_letter_and_keeps_cache_identity() {
     assert_ne!(cursor, plain);
     assert_ne!(cursor, Shown::new(cell('l', row::GOOD), true));
     assert_eq!(cursor.code(), u32::from('e'));
-    assert_eq!(cursor.color(), row::ACCENT);
+    assert_eq!(cursor.color(), row::GOOD);
+    assert_eq!(Shown::new(cell('?', row::BAD), true).color(), row::BAD);
+    assert_eq!(Shown::new(cell('>', row::PLAIN), true).color(), row::PLAIN);
     assert_eq!(plain.color(), row::GOOD);
     assert_eq!(Shown::new(cell('€', row::BAD), true).code(), 0x20ac);
     let blank = Shown::new(row::BLANK, true);
+    assert_eq!(blank.color(), row::ACCENT);
     for y in 0..11 {
         for x in 0..6 {
             let block = x <= 4 && y >= 1 && y <= 8;
@@ -22,6 +25,18 @@ fn cursor_inverts_letter_and_keeps_cache_identity() {
                 assert_eq!(cursor.dot(x, y, glyph), if block { !glyph } else { glyph });
             }
         }
+    }
+}
+
+#[test]
+fn scale_on_upright_screens() {
+    use terminal::display::scale;
+    assert_eq!(scale(768, 1366, 6), 1);
+    assert_eq!(scale(1920, 1080, 6), 2);
+    assert_eq!(scale(3840, 2160, 6), 5);
+    for w in 504..=2160 {
+        let factor = scale(w, 2160, 6);
+        assert!(w / (factor * 6) >= 84);
     }
 }
 

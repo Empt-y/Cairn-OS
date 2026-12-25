@@ -162,7 +162,7 @@ fn undo_every_step_and_confirm_quit() {
     }
     assert!(!e.key(REDO));
     draw(&mut e);
-    for cancel in [b'n', b'Y', key::ESCAPE, QUIT, b'x'] {
+    for cancel in [b'n', b'N', key::ESCAPE] {
         assert!(!e.key(QUIT));
         draw(&mut e);
         assert!(!e.key(cancel));
@@ -176,7 +176,7 @@ fn undo_every_step_and_confirm_quit() {
         true
     })
     .unwrap();
-    assert!(e.key(b'y'));
+    assert!(e.key(b'Y'));
 }
 
 #[test]
@@ -240,9 +240,9 @@ fn navigation_and_corrections() {
         (key::DELETE, 1),
         (b'B', 2),
         (key::TAB, 3),
-        (key::ENTER, 4),
+        (key::ENTER, 5),
         (key::BACKSPACE, 3),
-        (UNDO, 4),
+        (UNDO, 5),
         (REDO, 3),
     ] {
         assert!(!e.key(k));

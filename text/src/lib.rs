@@ -198,6 +198,32 @@ impl Document {
         };
     }
 
+    /// Split this line using its terminator. At EOF inherit the previous one.
+    /// LF immediately after a lone CR would merge two breaks, so use CR there.
+    pub fn newline(&mut self) -> Result<(), Error> {
+        let at = self.cursor;
+        let end = units::end(&self.bytes, at);
+        let mut ending: &[u8] = if end < self.len() {
+            &self.bytes[end..units::next(&self.bytes, end)]
+        } else {
+            let start = units::start(&self.bytes, at);
+            if start == 0 {
+                b"\n"
+            } else {
+                &self.bytes[units::previous(&self.bytes, start)..start]
+            }
+        };
+        if ending == b"\n" && self.bytes[..at].ends_with(b"\r") {
+            ending = b"\r";
+        }
+        // Use static slices so the document is not borrowed during insertion.
+        match ending {
+            b"\r\n" => self.insert(b"\r\n"),
+            b"\r" => self.insert(b"\r"),
+            _ => self.insert(b"\n"),
+        }
+    }
+
     /// Insert a single undoable batch of at most PIECE bytes. Supply the exact
     /// line endings wanted. Empty input is a no-op.
     pub fn insert(&mut self, data: &[u8]) -> Result<(), Error> {
@@ -324,14 +350,31 @@ impl Document {
         height: usize,
         cells: &mut [Cell],
     ) -> Result<(), Error> {
+        self.window_with_edges(top, left, width, height, cells, &mut [])
+    }
+
+    /// As window(), optionally reporting hidden cells to the left and right
+    /// of each row. Blank padding and empty lines never count as hidden text.
+    pub fn window_with_edges(
+        &self,
+        top: usize,
+        left: usize,
+        width: usize,
+        height: usize,
+        cells: &mut [Cell],
+        edges: &mut [(bool, bool)],
+    ) -> Result<(), Error> {
         let count = width.checked_mul(height).ok_or(Error::BadWindow)?;
-        if count > WINDOW_CELLS || count > cells.len() {
+        if count > WINDOW_CELLS || count > cells.len() || (!edges.is_empty() && edges.len() < height) {
             return Err(Error::BadWindow);
         }
         if count == 0 {
             return Ok(());
         }
         cells[..count].fill(Cell::Blank);
+        if !edges.is_empty() {
+            edges[..height].fill((false, false));
+        }
         let bytes = &self.bytes;
         let mut at = 0;
         let mut line = 0;
@@ -339,11 +382,13 @@ impl Document {
             at = units::next(bytes, units::end(bytes, at));
             line += 1;
         }
-        for row in cells[..count].chunks_mut(width) {
+        for (index, row) in cells[..count].chunks_mut(width).enumerate() {
             if at == bytes.len() {
                 break;
             }
+            let start = at;
             at = units::advance(bytes, at, left);
+            let hidden = at != start;
             for cell in row {
                 if at == bytes.len() || units::ending(bytes[at]) {
                     break;
@@ -351,6 +396,9 @@ impl Document {
                 let end = units::next(bytes, at);
                 *cell = units::cell(bytes, at, end);
                 at = end;
+            }
+            if let Some(edge) = edges.get_mut(index) {
+                *edge = (hidden, at < bytes.len() && !units::ending(bytes[at]));
             }
             at = units::next(bytes, units::end(bytes, at));
         }

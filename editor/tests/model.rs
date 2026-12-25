@@ -12,44 +12,179 @@ fn random(state: &mut u32) -> usize {
     (*state >> 8) as usize
 }
 
-// The fixture has isolated broken bytes, NUL and precomposed e-acute.
-// No generated key adds a high byte. Deleting a separator between two
-// malformed runs is refused, so no new malformed run can form.
-fn lines(bytes: &[u8], cursor: usize) -> (Vec<Vec<Cell>>, usize, usize) {
-    let mut rows = vec![Vec::new()];
-    let mut at = 0;
-    let mut stop = None;
-    loop {
-        if at == cursor {
-            stop = Some((rows.len() - 1, rows.last().unwrap().len()));
-        }
-        if at == bytes.len() {
-            break;
-        }
-        let b = bytes[at];
-        if matches!(b, b'\r' | b'\n') {
-            if bytes[at..].starts_with(b"\r\n") {
-                at += 1;
-            }
-            rows.push(Vec::new());
-        } else {
-            let c = match b {
-                32..=126 => row::cell(b as char, 0),
-                b'\t' => row::cell('>', 4),
-                0 | 0xff => row::cell('?', 3),
-                0xc3 => {
-                    assert_eq!(bytes[at + 1], 0xa9);
-                    at += 1;
-                    row::cell('?', 3)
-                }
-                _ => panic!("unexpected fixture byte {b}"),
-            };
-            rows.last_mut().unwrap().push(c);
-        }
-        at += 1;
+// One independent token per stop. In this fixture the only high bytes are
+// precomposed e-acute and single FF. No key inserts another high byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Token {
+    Byte(u8),
+    Accent,
+    Broken,
+    CrLf,
+}
+use Token::*;
+
+impl Token {
+    fn ending(self) -> bool {
+        matches!(self, Byte(b'\r' | b'\n') | CrLf)
     }
-    let (r, c) = stop.unwrap();
-    (rows, r, c)
+    fn len(self) -> usize {
+        if matches!(self, Accent | CrLf) {
+            2
+        } else {
+            1
+        }
+    }
+    fn cell(self) -> Cell {
+        match self {
+            Byte(b'\t') => row::cell('>', 4),
+            Byte(b @ 32..=126) => row::cell(b as char, 0),
+            _ => row::cell('?', 3),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct State {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+impl State {
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for &t in &self.tokens {
+            match t {
+                Byte(b) => bytes.push(b),
+                Accent => bytes.extend([0xc3, 0xa9]),
+                Broken => bytes.push(0xff),
+                CrLf => bytes.extend([13, 10]),
+            }
+        }
+        bytes
+    }
+    fn starts(&self) -> Vec<usize> {
+        let mut result = vec![0];
+        for (i, t) in self.tokens.iter().enumerate() {
+            if t.ending() {
+                result.push(i + 1);
+            }
+        }
+        result
+    }
+    fn position(&self) -> (usize, usize) {
+        let starts = self.starts();
+        let r = starts.partition_point(|&i| i <= self.at) - 1;
+        (r, self.at - starts[r])
+    }
+}
+
+struct Model {
+    state: State,
+    changes: Vec<(State, State)>,
+    done: usize,
+    goal: Option<usize>,
+    message: Option<&'static str>,
+}
+
+impl Model {
+    fn apply(&mut self, k: u8, height: usize) {
+        let mut next = self.state.clone();
+        let at = next.at;
+        let tokens = &mut next.tokens;
+        let len = tokens.len();
+        let mut edit = false;
+        let mut vertical = false;
+        let mut message = None;
+        match k {
+            key::RIGHT => next.at = (at + 1).min(len),
+            key::LEFT => next.at = at.saturating_sub(1),
+            key::HOME | key::END | key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN => {
+                let (r, c) = self.state.position();
+                let starts = self.state.starts();
+                let lines = starts.len();
+                let delta = if k == key::PAGE_UP || k == key::PAGE_DOWN { height - 3 } else { 1 };
+                let target = match k {
+                    key::UP | key::PAGE_UP => r.saturating_sub(delta),
+                    key::DOWN | key::PAGE_DOWN => (r + delta).min(lines - 1),
+                    _ => r,
+                };
+                let start = starts[target];
+                let end = if target + 1 == lines { len } else { starts[target + 1] - 1 };
+                next.at = match k {
+                    key::HOME => start,
+                    key::END => end,
+                    _ => {
+                        vertical = true;
+                        (start + *self.goal.get_or_insert(c)).min(end)
+                    }
+                };
+            }
+            UNDO if self.done > 0 => {
+                self.done -= 1;
+                next = self.changes[self.done].0.clone();
+            }
+            REDO if self.done < self.changes.len() => {
+                next = self.changes[self.done].1.clone();
+                self.done += 1;
+            }
+            UNDO | REDO => {
+                self.message =
+                    Some(if k == UNDO { "Nothing more to undo." } else { "Nothing more to redo." });
+                return;
+            }
+            key::ENTER | key::TAB | 32..=126 => {
+                let mut t = Byte(k);
+                if k == key::ENTER {
+                    t = tokens[at..]
+                        .iter()
+                        .find(|t| t.ending())
+                        .or_else(|| tokens[..at].iter().rev().find(|t| t.ending()))
+                        .copied()
+                        .unwrap_or(Byte(10));
+                    if t == Byte(10) && tokens[..at].last() == Some(&Byte(13)) {
+                        t = Byte(13);
+                    }
+                }
+                tokens.insert(at, t);
+                next.at += 1;
+                edit = true;
+            }
+            key::BACKSPACE | key::DELETE => {
+                let back = k == key::BACKSPACE;
+                if (back && at == 0) || (!back && at == len) {
+                    self.message = None;
+                    return;
+                }
+                let i = if back { at - 1 } else { at };
+                let neighbours = (tokens[..i].last(), tokens.get(i + 1));
+                if matches!(tokens[i], Broken | Accent | Byte(0)) {
+                    message = Some("Cannot delete protected text.");
+                } else if matches!(
+                    neighbours,
+                    (Some(Byte(13)), Some(Byte(10)))
+                        | (Some(Broken), Some(Broken | Accent))
+                        | (Some(Accent), Some(Broken))
+                ) {
+                    message = Some("Edit would join letters or line ends.");
+                } else {
+                    tokens.remove(i);
+                    next.at = i;
+                    edit = true;
+                }
+            }
+            _ => return,
+        }
+        if edit {
+            self.changes.truncate(self.done);
+            self.changes.push((self.state.clone(), next.clone()));
+            self.done += 1;
+        }
+        if !vertical && message.is_none() {
+            self.goal = None;
+        }
+        self.state = next;
+        self.message = message;
+    }
 }
 
 fn label(buffer: &mut [Cell], s: &str, color: u8) {
@@ -61,8 +196,9 @@ fn label(buffer: &mut [Cell], s: &str, color: u8) {
 #[test]
 fn changed_rows_match_fresh_picture() {
     let choices = [
-        b'a',
-        b'x',
+        b'~',
+        b'z',
+        b'}',
         b'?',
         b'>',
         b' ',
@@ -81,26 +217,52 @@ fn changed_rows_match_fresh_picture() {
         UNDO,
         REDO,
         key::ESCAPE,
-        0x85,
+        key::DELETE,
         0,
         255,
     ];
     for seed in [17, 0x610c, 0xbad5eed, 0xc001cafe] {
         let mut rng = seed;
-        let mut loader = Loader::new().unwrap();
-        loader.push(b"abc\t>\xffx\0caf\xc3\xa9?\r\nsecond\n\r").unwrap();
-        loader.push(&[b'L'; 180]).unwrap();
+        let mut tokens = vec![
+            Byte(b'a'),
+            Byte(b'?'),
+            Byte(b'\t'),
+            Byte(b'>'),
+            Broken,
+            Byte(b'x'),
+            Byte(0),
+            Accent,
+            Byte(b'?'),
+            CrLf,
+            Byte(b'b'),
+            Byte(10),
+            Byte(13),
+        ];
+        tokens.extend([Byte(b'L'); 180]);
         for _ in 0..16 {
-            loader.push(b"\r\none\ntwo").unwrap();
+            tokens.push(CrLf);
+            tokens.extend(b"one\ntwo".iter().copied().map(Byte));
         }
+        let mut model =
+            Model { state: State { tokens, at: 0 }, changes: Vec::new(), done: 0, goal: None, message: None };
+        let mut loader = Loader::new().unwrap();
+        loader.push(&model.state.bytes()).unwrap();
         let mut e = Editor::new(loader).unwrap();
         let mut size = (40, 5);
         let mut screen = Vec::new();
         let mut cursor = None;
-        let (mut top, mut left) = (0, 0);
-        let mut message = None;
-        let mut depth = 0usize;
-        for step in 0..3000 {
+        let (mut top, mut left) = (0usize, 0usize);
+        for step in 0..=3000 {
+            if step > 0 {
+                let k = choices[random(&mut rng) % choices.len()];
+                model.apply(k, size.1);
+                assert!(!e.key(k));
+            }
+            let expected_bytes = model.state.bytes();
+            let byte_at: usize = model.state.tokens[..model.state.at].iter().map(|t| t.len()).sum();
+            assert_eq!(e.document().cursor(), byte_at, "seed {seed} step {step}");
+            assert!(e.document().pieces().flatten().eq(expected_bytes.iter()), "seed {seed} step {step}");
+            assert_eq!(e.changed(), model.done != 0);
             let next =
                 if step % 37 == 0 { (40 + random(&mut rng) % 81, 4 + random(&mut rng) % 14) } else { size };
             let resize = screen.is_empty() || size != next;
@@ -124,56 +286,43 @@ fn changed_rows_match_fresh_picture() {
                 true
             })
             .unwrap();
-            let bytes: Vec<_> = e.document().pieces().flatten().copied().collect();
-            let at = e.document().cursor();
-            let (all, r, c) = lines(&bytes, at);
+            let (r, c) = model.state.position();
+            let lines: Vec<_> = model.state.tokens.split(|t| t.ending()).collect();
             let height = h - 2;
             top = top.clamp((r + 1).saturating_sub(height), r);
-            left = left.clamp((c + 1).saturating_sub(w), c);
+            if c < w {
+                left = usize::from(c == w - 1 && lines[r].len() > w);
+            } else if c < left + 9 {
+                left = c - 9;
+            } else if c >= left + w - 1 {
+                left = c + 2 - w;
+            }
             assert_eq!(cursor, Some((c - left, r - top)), "seed {seed} step {step}");
+            if c > 0 {
+                let x = c - left;
+                assert!(x > 0 && (left == 0 || x >= 9));
+                assert_eq!(screen[r - top][x - 1], lines[r][c - 1].cell(), "hidden before cursor");
+            }
             let mut expected = vec![vec![BLANK; w]; h];
-            for (out, line) in expected.iter_mut().take(height).zip(all.iter().skip(top)) {
-                for (target, actual) in out.iter_mut().zip(line.iter().skip(left)) {
-                    *target = *actual;
+            for (out, line) in expected.iter_mut().take(height).zip(lines.iter().skip(top)) {
+                for (target, t) in out.iter_mut().zip(line.iter().skip(left)) {
+                    *target = t.cell();
+                }
+                if left > 0 && !line.is_empty() {
+                    out[0] = row::cell('<', 2);
+                }
+                if line.len() > left + w {
+                    out[w - 1] = row::cell('+', 2);
                 }
             }
-            match message {
+            match model.message {
                 Some(s) => label(&mut expected[h - 2], s, 3),
                 None => label(&mut expected[h - 2], "Ctrl+Q leave  Ctrl+Z undo  Ctrl+Y redo", 1),
             }
-            let state = if depth == 0 { "not changed" } else { "changed" };
+            let state = if model.done == 0 { "not changed" } else { "changed" };
             label(&mut expected[h - 1], &format!("Line {} Col {}  {state}", r + 1, c + 1), 0);
             for y in 0..h {
                 assert_eq!(screen[y], expected[y], "seed {seed} step {step} row {y}");
-            }
-            let k = choices[random(&mut rng) % choices.len()];
-            let edits = e.document().edits();
-            assert!(!e.key(k));
-            if edits != e.document().edits() {
-                if k == UNDO {
-                    depth -= 1;
-                } else {
-                    depth += 1;
-                }
-                message = None;
-            } else {
-                message = match k {
-                    UNDO => Some("Nothing more to undo."),
-                    REDO => Some("Nothing more to redo."),
-                    key::DELETE if at == bytes.len() => None,
-                    key::BACKSPACE if at == 0 => None,
-                    key::DELETE | key::BACKSPACE => {
-                        let b = bytes[if k == key::DELETE { at } else { at - 1 }];
-                        if b == 0 || b >= 128 {
-                            Some("Cannot delete protected text.")
-                        } else {
-                            Some("Edit would join separate characters.")
-                        }
-                    }
-                    key::ENTER => Some("Edit would join separate characters."),
-                    key::ESCAPE | 0 | 255 => message,
-                    _ => None,
-                }
             }
         }
     }

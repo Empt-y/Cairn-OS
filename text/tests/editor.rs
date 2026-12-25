@@ -486,3 +486,40 @@ fn only_separate_two_known_scalars() {
     assert!(doc.undo().unwrap());
     assert_eq!(contents(&doc), "été".as_bytes());
 }
+
+#[test]
+fn enter_at_every_stop_of_mixed_lines() {
+    let raw = b"abc\r\nXYZ\rb\nc\n\r\nend";
+    // Expected terminator on each line, including the unterminated last one.
+    for (line, (start, end, ending)) in [
+        (0, 3, b"\r\n".as_slice()),
+        (5, 8, b"\r"),
+        (9, 10, b"\n"),
+        (11, 12, b"\n"),
+        (13, 13, b"\r\n"),
+        (15, 18, b"\r\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for at in start..=end {
+            let mut doc = open(raw);
+            doc.seek(at).unwrap();
+            let inserted = if at == 9 { b"\r".as_slice() } else { ending };
+            doc.newline().unwrap();
+            assert_eq!(contents(&doc), [&raw[..at], inserted, &raw[at..]].concat());
+            assert_eq!(doc.position(), (line + 1, 0));
+            doc.move_cursor(Finish);
+            assert_eq!(doc.position().0, 6);
+            assert!(doc.undo().unwrap());
+            assert_eq!(doc.cursor(), at);
+            assert_eq!(contents(&doc), raw);
+            assert!(!doc.undo().unwrap());
+            assert!(doc.redo().unwrap());
+            assert_eq!(doc.position(), (line + 1, 0));
+        }
+    }
+    let mut empty = open(b"");
+    empty.newline().unwrap();
+    assert_eq!(contents(&empty), b"\n");
+}

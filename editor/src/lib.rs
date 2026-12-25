@@ -17,6 +17,7 @@ pub const REDO: u8 = 25;
 pub const UNDO: u8 = 26;
 const HELP: &str = "Ctrl+Q leave  Ctrl+Z undo  Ctrl+Y redo";
 const LEAVE: &str = "Leave? Your changes are not kept. y/n";
+const INTERRUPTED: &str = "Screen changed. Key ignored.";
 // The longest message fits 40 columns. Two text rows leave a one-line
 // overlap when paging. Bound the work even if given a nonsensical size.
 const MIN_WIDTH: usize = 40;
@@ -30,7 +31,7 @@ pub fn reason(error: Error) -> &'static str {
         Error::InsertTooLong => "Cannot insert that much at once.",
         Error::CannotDisplay => "Cannot insert an unseen character.",
         Error::Protected => "Cannot delete protected text.",
-        Error::WouldJoin => "Edit would join separate characters.",
+        Error::WouldJoin => "Edit would join letters or line ends.",
         Error::InsideUnit => "Cannot move inside a character.",
         Error::Outside => "Cannot move past the text.",
         Error::BadWindow => "Cannot draw. Invalid window size.",
@@ -49,7 +50,6 @@ pub struct Editor {
     top: usize,
     left: usize,
     size: Option<(usize, usize)>,
-    cursor: Option<(usize, usize)>,
     asking: bool,
     notice: Option<&'static str>,
     window: Vec<Unit>,
@@ -70,7 +70,6 @@ impl Editor {
             top: 0,
             left: 0,
             size: None,
-            cursor: None,
             asking: false,
             notice: None,
             window,
@@ -94,13 +93,24 @@ impl Editor {
             + self.shown.capacity() * size_of::<Cell>()
     }
 
-    /// Return true only when leaving. Any response other than lowercase y
-    /// cancels the prompt and is consumed without editing the document.
+    /// Force a fresh picture. An interrupted question is cancelled. Only
+    /// a new quit request can ask it again.
+    pub fn interrupted(&mut self) {
+        self.size = None;
+        self.asking = false;
+        self.notice = Some(INTERRUPTED);
+    }
+
+    /// Return true only when leaving. Consume all keys during confirmation.
     pub fn key(&mut self, k: u8) -> bool {
         let Some((width, height)) = self.size else { return false };
         if self.asking {
-            self.asking = false;
-            return k == b'y';
+            match k {
+                b'y' | b'Y' => return true,
+                b'n' | b'N' | key::ESCAPE => self.asking = false,
+                _ => {}
+            }
+            return false;
         }
         if k == QUIT {
             self.asking = self.changed();
@@ -123,8 +133,8 @@ impl Editor {
             key::BACKSPACE => self.doc.backspace(),
             UNDO => self.doc.undo(),
             REDO => self.doc.redo(),
-            // Enter inserts LF. Existing line endings are never normalized.
-            key::ENTER | key::TAB | 32..=126 => self.doc.insert(&[k]).map(|_| true),
+            key::ENTER => self.doc.newline().map(|_| true),
+            key::TAB | 32..=126 => self.doc.insert(&[k]).map(|_| true),
             _ => return false,
         };
         self.notice = match result {
@@ -162,19 +172,30 @@ impl Editor {
         let small = width < MIN_WIDTH || height < MIN_HEIGHT;
         let mut cursor = None;
         let mut position = (0, 0);
+        let mut edges = [(false, false); MAX_ROWS];
         if !small {
             position = self.doc.position();
             let (line, col) = position;
             self.top = follow(self.top, line, height - 2);
-            self.left = follow(self.left, col, width);
-            self.doc
-                .window(self.top, self.left, width, height - 2, &mut self.window)
-                .map_err(Failure::Text)?;
+            // Reserve one cell for each continuation sign when scrolled.
+            // The previous eight characters stay visible when moving left.
+            self.left = if col < width { 0 } else { self.left.clamp(col + 2 - width, col - 9) };
+            loop {
+                self.doc
+                    .window_with_edges(self.top, self.left, width, height - 2, &mut self.window, &mut edges)
+                    .map_err(Failure::Text)?;
+                // The column just fits, but its letter would be covered by
+                // the right marker. Shift once to leave room for both.
+                if col - self.left == width - 1 && edges[line - self.top].1 {
+                    self.left += 1;
+                } else {
+                    break;
+                }
+            }
             if !self.asking {
                 cursor = Some((col - self.left, line - self.top));
             }
         }
-        let mut sent = false;
         for y in 0..height {
             let mut line = Line::blank();
             let start = width * y;
@@ -182,8 +203,10 @@ impl Editor {
                 if y == 0 {
                     if self.asking {
                         line.label("y/n? Leave without keeping changes?", row::BAD);
+                    } else if self.notice == Some(INTERRUPTED) {
+                        line.label("40x4 needed. Key ignored. Ctrl+Q leaves.", row::BAD);
                     } else {
-                        line.label("Small screen. Ctrl+Q leaves.", row::ACCENT);
+                        line.label("40x4 needed. Ctrl+Q leaves.", row::ACCENT);
                     }
                 }
             } else if y == height - 1 {
@@ -207,20 +230,24 @@ impl Editor {
                         Unit::Blank => BLANK,
                     };
                 }
+                if edges[y].0 {
+                    line.cells[0] = row::cell('<', row::GOOD);
+                }
+                if edges[y].1 {
+                    line.cells[width - 1] = row::cell('+', row::GOOD);
+                }
             }
             let next = &line.cells[..width];
             let last = &mut self.shown[start..start + width];
-            // A zero-length ROW only asks for size. Carry a cursor-only
-            // change on the last row if no other row carries it.
-            if repaint || next != last || (!sent && y == height - 1 && cursor != self.cursor) {
+            // Movement changes the status. Showing or hiding the cursor
+            // for a question changes the message row.
+            if repaint || next != last {
                 if !send(y, next, cursor) {
                     return Err(Failure::Output);
                 }
                 last.copy_from_slice(next);
-                sent = true;
             }
         }
-        self.cursor = cursor;
         self.size = Some(size);
         Ok(())
     }

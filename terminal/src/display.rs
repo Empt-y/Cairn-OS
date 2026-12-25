@@ -5,6 +5,14 @@ use abi::row::{self, Cell};
 // Valid palette indices are 0..=4. Bit 31 is private to the redraw cache.
 const CURSOR: u32 = 1 << 31;
 
+/// Prefer the old height-based scale, reducing it if 80 columns plus
+/// margins would otherwise be lost on a narrow display.
+pub fn scale(width: usize, height: usize, letter_width: usize) -> usize {
+    let ideal = (height / 400).clamp(1, 6);
+    let fit = (width / 84) / letter_width.max(1);
+    ideal.min(fit.max(1))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shown(Cell);
 
@@ -18,10 +26,10 @@ impl Shown {
     }
 
     pub fn color(self) -> u8 {
-        if self.0 & CURSOR != 0 {
+        if self.0 & CURSOR != 0 && self.code() == 32 {
             row::ACCENT
         } else {
-            row::color(self.0)
+            row::color(self.0 & !CURSOR)
         }
     }
 
