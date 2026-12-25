@@ -9,8 +9,16 @@ use crate::{memory::{Frame, PAGE}, pci::Device, Global};
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::ffi::c_void;
+use core::sync::atomic::{fence, Ordering::SeqCst};
 
-struct Unit { base: u64, found: Found, levels: u32, root: Frame, buses: Vec<(u8, Frame)>, _interrupts: Frame, busy: Vec<Device> }
+struct Unit {
+    base: u64, found: Found, levels: u32, root: Frame, buses: Vec<(u8, Frame)>, _interrupts: Frame,
+    /// The devices in use, each with the number of its domain. The unit remembers what a device
+    /// may reach under this number, so no two may share one, wherever they are.
+    busy: Vec<(Device, u64)>,
+    /// How many numbers the unit can tell apart.
+    domains: u64,
+}
 static UNIT: Global<Option<Unit>> = Global::new(None);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,8 +49,14 @@ pub(crate) unsafe fn find(rsdp: *const c_void) -> Option<Found> {
             return None;
         }
         let list = get64(rsdp as u64 + 24);
-        let mut tables = (36..(get32(list + 4) as u64).saturating_sub(7)).step_by(8).map(|at| get64(list + at));
+        if list == 0 {
+            return None;
+        }
+        let mut tables = (36..(get32(list + 4) as u64).saturating_sub(7)).step_by(8).map(|at| get64(list + at)).filter(|t| *t != 0);
         let dmar = tables.find(|t| get32(*t) == u32::from_le_bytes(*b"DMAR"))?;
+        if get32(dmar + 4) < 48 {
+            return None;
+        }
         // Bits 0 and 1 together: the firmware asks for the older interrupt mode to stay.
         if get8(dmar + 37) & 3 == 3 {
             crate::cpu::keep_apic_mode();
@@ -83,7 +97,11 @@ pub(crate) unsafe fn find(rsdp: *const c_void) -> Option<Found> {
                     }
                     scope += size;
                 }
-                units.push(Found { base: get64(at + 8), all: get32(at + 4) & 1 == 1, listed });
+                let base = get64(at + 8);
+                if base == 0 || base % PAGE as u64 != 0 {
+                    return None;
+                }
+                units.push(Found { base, all: get32(at + 4) & 1 == 1, listed });
             }
             at += length;
         }
@@ -147,6 +165,8 @@ fn clean(table: Frame) -> Frame {
         // SAFETY: as above.
         unsafe { asm!("clflush [{}]", in(reg) table.address() + line, options(nostack, preserves_flags)) };
     }
+    // All of it has to be out before the unit is told where the table is.
+    fence(SeqCst);
     table
 }
 
@@ -187,7 +207,7 @@ pub(crate) unsafe fn init(found: Found) -> bool {
         // which skips the table. QEMU 8.2 lets them through in any case.
         && command(base, 23, false);
     if started {
-        UNIT.with(|u| *u = Some(Unit { base, found, levels, root, buses: Vec::new(), _interrupts: interrupts, busy: Vec::new() }));
+        UNIT.with(|u| *u = Some(Unit { base, found, levels, root, buses: Vec::new(), _interrupts: interrupts, busy: Vec::new(), domains: 1 << (4 + 2 * (can & 7)) }));
     } else {
         // The unit may still use these pages, so never give them out again.
         core::mem::forget((root, interrupts));
@@ -231,9 +251,11 @@ impl Attached {
             if !u.found.covers(device) {
                 return Err(AttachError::NoProtection);
             }
-            if u.busy.contains(&device) {
+            if u.busy.iter().any(|b| b.0 == device) {
                 return Err(AttachError::InUse);
             }
+            // 0 means "none" to some units.
+            let domain = (1..u.domains).find(|n| u.busy.iter().all(|b| b.1 != *n)).ok_or(AttachError::NoProtection)?;
             let root = clean(Frame::new().ok_or(AttachError::NoMemory)?);
             let bus = (device.0 >> 8) as u8;
             if !u.buses.iter().any(|b| b.0 == bus) {
@@ -243,11 +265,9 @@ impl Attached {
             }
             let (_, table) = u.buses.iter_mut().find(|b| b.0 == bus).ok_or(AttachError::NoMemory)?;
             let entry = (device.0 & 0xFF) as usize * 2;
-            // Each device is a domain of its own, numbered by its place, plus one.
-            let domain = (device.0 & 0xFF) as u64 + 1;
             set(table, entry + 1, domain << 8 | (u.levels - 2) as u64);
             set(table, entry, root.address() | 1);
-            u.busy.push(device);
+            u.busy.push((device, domain));
             forget(u.base);
             device.set_active(true);
             Ok(Attached { device, root, tables: Vec::new(), levels: u.levels, pages: 0 })
@@ -299,7 +319,7 @@ impl Drop for Attached {
             // If the unit no longer answers, the device might still hold on to
             // pages that are about to be freed. Then nothing is safe any more.
             assert!(forget(u.base), "the IOMMU stopped answering");
-            u.busy.retain(|d| *d != self.device);
+            u.busy.retain(|b| b.0 != self.device);
         });
     }
 }

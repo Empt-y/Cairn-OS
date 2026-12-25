@@ -1,6 +1,6 @@
 //! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
 //! what is up to the crate `permits`.
-use crate::{tree, About, Answer, Kind, Listing, Problem, Question, ROOM};
+use crate::{messages::is_name, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
 use permits::{Act, Permits, Refusal, Row, ROWS};
 
@@ -71,7 +71,7 @@ impl Desk {
         };
         let id = self.permits().may(number, act)?;
         // Nothing has such a name, whatever the disk says.
-        if matches!(what, Question::Open(name) if matches!(name, "" | "." | "..") || name.contains(['/', '\0'])) {
+        if matches!(what, Question::Open(name) if !is_name(name)) {
             return Err(Problem::NotFound);
         }
         let answer = reader(&tree::about(id, &what));
@@ -79,11 +79,7 @@ impl Desk {
         // What comes back is passed on only if it is what was asked for.
         let is_right = answer.len() <= ROOM && match what {
             Question::About => About::parse(known).is_some(),
-            // Names in order, all behind the last one: otherwise a list could go on for ever.
-            Question::List { after, .. } => Listing::parse(known).is_some_and(|list| {
-                let mut last = after;
-                list.entries.iter().all(|entry| core::mem::replace(&mut last, &entry.name) < entry.name.as_str())
-            }),
+            Question::List { after, .. } => Listing::parse(known).is_some_and(|list| is_sound(&list, after)),
             Question::Read { length, .. } => known.len() <= length,
             _ => true,
         };
@@ -105,6 +101,15 @@ impl Desk {
         about.write(&mut out);
         Ok(Reply::Line(out, new))
     }
+}
+/// Whether an app can do something with this part of a list. Each part gets further and has
+/// something in it, otherwise a list could go round, or go on without a word. And an app has to
+/// have room for it.
+fn is_sound(list: &Listing, after: u64) -> bool {
+    let has_something = !list.entries.is_empty() || list.left_out > 0 || list.lost.is_some();
+    (list.next == 0 || list.next > after && has_something)
+        && list.entries.len() <= MOST_ENTRIES
+        && list.entries.iter().all(|entry| is_name(&entry.name))
 }
 impl From<Refusal> for Problem {
     fn from(refusal: Refusal) -> Problem {

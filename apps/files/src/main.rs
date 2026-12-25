@@ -26,7 +26,8 @@ fn main(mut app: App) {
     if let Err(trouble) = result {
         say!(screen, "{BAD}I can't see all of it: {}.{PLAIN}", trouble.meaning());
     }
-    let left_out = result.unwrap_or(0);
+    let missing = result.unwrap_or_default();
+    let left_out = missing.left_out;
     // Those that look the same are numbered in the folder's own order, as the shell does.
     let labels = labels(entries.iter().map(|e| e.name.as_str()));
     let mut all: Vec<(Entry, String)> = entries.into_iter().zip(labels).collect();
@@ -34,11 +35,14 @@ fn main(mut app: App) {
     all.sort_by_cached_key(|(e, _)| (e.kind != Kind::Folder, shown(&e.name).to_ascii_lowercase()));
     let count = |which: &[Kind]| all.iter().filter(|(e, _)| which.contains(&e.kind)).count();
     let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let too_long = |n: u64| format!("{BAD}{n} more {} too long for me to show.{PLAIN}", if n == 1 { "has a name that is" } else { "have names that are" });
+    let unusable = |n: u64| format!("{BAD}{n} more {} that Cairn can't use.{PLAIN}", if n == 1 { "has a name" } else { "have names" });
+    if let Some(problem) = missing.lost {
+        say!(screen, "{BAD}Part of this folder can't be read, so something may be missing here: {}.{PLAIN}", problem.meaning());
+    }
     if all.is_empty() {
         if left_out > 0 {
-            say!(screen, "{}", too_long(left_out));
-        } else if result.is_ok() {
+            say!(screen, "{}", unusable(left_out));
+        } else if result.is_ok() && missing.lost.is_none() {
             say!(screen, "This folder is empty.");
         }
         return;
@@ -65,13 +69,14 @@ fn main(mut app: App) {
             return;
         }
     }
-    if left_out > 0 && !pages.line(&too_long(left_out)) {
+    if left_out > 0 && !pages.line(&unusable(left_out)) {
         return;
     }
     let with = |problem| all.iter().filter(|(e, _)| e.problem == Some(problem)).count();
-    let (damaged, large) = (with(Problem::Damaged), with(Problem::TooLarge));
-    let other = all.iter().filter(|(e, _)| e.problem.is_some()).count() - damaged - large;
-    for (n, what) in [(damaged, "can't be read, because the disk is damaged there"), (other, "can't be read at the moment, because the disk drive reported an error"),
+    let (damaged, drive, large) = (with(Problem::Damaged), with(Problem::Drive), with(Problem::TooLarge));
+    let other = all.iter().filter(|(e, _)| e.problem.is_some()).count() - damaged - drive - large;
+    for (n, what) in [(damaged, "can't be read, because the disk is damaged there"), (drive, "can't be read at the moment, because the disk drive reported an error"),
+                      (other, "can't be looked at, and I don't know why"),
                       (large, "can't be used by this version of Cairn, but nothing is wrong there")] {
         if n > 0 && !pages.line(&format!("{BAD}{n} of them {what}.{PLAIN}")) {
             return;

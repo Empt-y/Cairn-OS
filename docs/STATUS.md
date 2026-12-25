@@ -11,9 +11,10 @@ virtio disks, files and folders that are handed to apps one at a time, a shell, 
 `tests/run.py` passes in QEMU. Cairn also runs in Hyper-V (`tests/hyperv.ps1`, tried by hand). `tests/no_c.py` finds no C in Cairn.
 
 **Cairn reads LCHFS disks**, with the closed file service: `LCHFS=folder ./build.sh` includes it.
-A disk made and filled on Linux in the normal way, with 12,667 files, folders and links and one
-file of 1.4 GB, reads the same in Cairn as on Linux. On damaged ones, what was damaged was named,
-and all the rest was right. Without that service, `samples` has a few files to try things with.
+A disk made on Linux with 14,987 files, folders and links reads the same in Cairn as on Linux.
+On damaged ones, what was damaged was named, and all the rest was right. A disk with 59,000 files
+and 8 GB gives its first answer in 0.04 seconds, and the service needs 3 MB for that.
+Without that service, `samples` has a few files to try things with.
 
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
@@ -50,17 +51,20 @@ Rust ones, without proofs.
 - **The closed reader could give the contents of another file** than the one asked for, and nobody
   outside can check its source. It can't write, has no line to anything but the disk service,
   answers only `desk`, isn't told who asks, and can give nobody more rights.
-- It answers one question at a time. On a prepared disk, others waited for up to 0.2 seconds.
-  It can take longer if somebody prepares a disk with very large tables of files, since it reads one
-  of those without a pause.
+- It answers one question at a time, and others wait until it is done. It gives what it has after
+  reading about 512 KB, so that isn't long, unless the drive takes long to report errors.
+- If the file service itself turned hostile, it could make a list that goes on for ever, one name
+  at a time. Ctrl+C ends that. The shell says that it is still looking, `files` and `check` don't.
 - That `desk` uses the proved rules rightly, and passes on from the reader only what was asked
   for, is tested, not proved, and so are the limits on how many lines an app may have.
 - What an app in the background was handed is taken back at your next command after it ended,
   not at once. The same goes for any app if the service is busy at that moment.
 - An app that was given a folder can keep what it read, and pass on the contents. While it runs,
   whatever it passed a line to can use that line as well.
-- A disk is opened by going through all that is on it: 2 seconds for 200 MB in small files, 45
-  for 13 GB. About 400,000 files, or 2 million pieces, are too much. It says so then.
+- A disk may have up to 4 TB. The file service refuses larger ones, and says so.
+- LCHFS disks from before December 2026 can't be read any more. Cairn calls them another version.
+- `files` sorts what it shows, but only up to 5000 things. In a larger folder it shows any 5000,
+  and says so.
 - Text files are taken for UTF-8, and what isn't plain English shows as `?`.
 - An app that sets no time limit waits for as long as a service takes. The apps here set
   none for `notes` and `disk`. Ctrl+C ends the wait.

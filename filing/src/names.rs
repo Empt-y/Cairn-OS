@@ -51,6 +51,13 @@ pub fn labels<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     labels
 }
 
+/// Whether nothing else can look like what was typed for this name. If part of a folder can't
+/// be read, there may be others there that look the same, and then the numbers don't fit.
+pub fn is_certain(name: &str, typed: &str) -> bool {
+    let is_cut = name.len() == LONGEST_SHOWN && name.ends_with("...");
+    name == typed && !name.contains(['?', '/']) && harmless(name) == name && !is_cut
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub enum Found {
     /// The name on the disk.

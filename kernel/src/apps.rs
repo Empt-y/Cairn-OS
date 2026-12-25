@@ -29,6 +29,7 @@ macro_rules! app {
 }
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
 const FAMILY: App = app!("family", "", [Screen]);
+const SNOOP: App = app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "tree", "notes", "stash"]);
 /// Who has the files. LCHFS is a closed part, which build.sh adds if it is told where it is.
 #[cfg(feature = "lchfs")]
 const FILES: App = App { megabytes: 96, ..app!("library", "Reads files for other apps", [], "tree", ["disk"]) };
@@ -53,7 +54,10 @@ pub const APPS: &[App] = &[
     app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),
     app!("family", "Runs apps that cheat each other, to check that they can't", [Screen, Launcher]),
     App { name: "cousin", about: "One of those, for family to start", uses: &["left", "right"], ..FAMILY },
-    App { takes: "folder", ..app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "tree", "notes", "stash"]) },
+    App { takes: "folder", ..SNOOP },
+    App { name: "snoop-names", about: "The same with only the names in a folder", takes: "names", uses: &[], ..SNOOP },
+    App { name: "snoop-file", about: "The same with only one file", takes: "file", uses: &[], ..SNOOP },
+    App { name: "snoop-about", about: "The same with only the size and date of something", takes: "about", uses: &[], ..SNOOP },
     app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", ["tree"]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
 ];

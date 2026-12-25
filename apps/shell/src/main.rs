@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::files::{self, clean, shown, Finder, Found, Place, Problem, State, Takes, Trouble};
+use rt::files::{self, clean, is_certain, reason, shown, Finder, Found, Place, Problem, State, Takes, Trouble};
 use rt::{ask, say, text, App, Ask, Available, Ending, Error, Give, Keyboard, Kind, Launcher, Line, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
@@ -40,6 +40,8 @@ fn uses(app: &Available) -> impl Iterator<Item = &String> {
     app.uses.iter().filter(|u| *u != "files" && *u != "tree")
 }
 const ALL_FILES: &str = "read everything on your disk, including all your files";
+/// Whoever holds the drive itself, and not just a line to its driver, can write to it as well.
+const WHOLE_DISK: &str = "read, change and erase everything on your disk, including all your files";
 /// Whoever can use the disk can read every file on it, so that has to be said, each time.
 fn needs_disk(app: &Available) -> bool {
     app.wants().iter().any(|w| w.0 == Kind::Disk) || app.uses.iter().any(|u| u == "disk")
@@ -48,7 +50,8 @@ fn needs_disk(app: &Available) -> bool {
 fn wishes(app: &Available) -> Vec<String> {
     let kinds = app.wants().into_iter().filter(|w| !matches!(w.0, Kind::Screen | Kind::Keyboard | Kind::Disk)).map(|w| w.1.into());
     let services = uses(app).filter(|u| *u != "disk").map(|u| format!("use your {u}"));
-    kinds.chain(services).chain(needs_disk(app).then(|| ALL_FILES.into())).collect()
+    let disk = if app.wants().iter().any(|w| w.0 == Kind::Disk) { WHOLE_DISK } else { ALL_FILES };
+    kinds.chain(services).chain(needs_disk(app).then(|| disk.into())).collect()
 }
 
 fn main(mut app: App) {

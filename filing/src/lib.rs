@@ -17,7 +17,7 @@ pub mod tree;
 
 pub use desk::{Desk, Reply};
 pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, ROOM};
-pub use names::{clean, labels, near, shown, Finder, Found, LONGEST_SHOWN};
+pub use names::{clean, is_certain, labels, near, shown, Finder, Found, LONGEST_SHOWN};
 pub use permits::{FOR_APPS, IN_ALL, PER_ACCOUNT};
 pub use plain::{date, size};
 pub use state::State;
@@ -142,6 +142,22 @@ impl Problem {
     }
 }
 
+/// Which of two reasons to tell, if there is only room for one. An error of the drive may be
+/// for a moment only, so nobody should read that something is damaged instead.
+pub fn reason(one: Option<Problem>, other: Option<Problem>) -> Option<Problem> {
+    if other == Some(Problem::Drive) { other } else { one.or(other) }
+}
+
+/// What is at a place in a folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Seen<'a> {
+    Entry(&'a str, Kind),
+    /// Something with a name that can't be used here.
+    Unusable,
+    /// Names that can't be read, and nobody knows how many.
+    Lost(Problem),
+}
+
 /// Where the files are. A `u64` stands for one file, folder or link. The names that
 /// go in were checked. Of what comes back, `Desk` checks the form, not whether it is true.
 pub trait Tree {
@@ -150,9 +166,10 @@ pub trait Tree {
     fn about(&mut self, id: u64) -> Result<About, Problem>;
     /// Where a link leads.
     fn target(&mut self, link: u64) -> Result<String, Problem>;
-    /// What is in a folder, in the order of the names' bytes, behind the name `after`. It
-    /// goes on for as long as `each` says so.
-    fn list(&mut self, folder: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem>;
+    /// What is in a folder, behind the place `after`, for as long as `each` says so. Each
+    /// thing comes with its place. Those are above 0 and rise, and one that is still there keeps
+    /// its place when others come and go. Nobody may rely on any other order.
+    fn list(&mut self, folder: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem>;
     fn find(&mut self, folder: u64, name: &str) -> Result<u64, Problem>;
     /// Reads from `offset` on, and says how much. That can be less than asked for, but
     /// nothing only at the end.

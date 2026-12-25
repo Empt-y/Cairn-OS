@@ -40,6 +40,15 @@ impl Trouble {
 const NONSENSE: Trouble = Trouble::Problem(Problem::BadQuestion);
 const _: () = assert!(ROOM <= MAX_MESSAGE);
 
+/// What `Place::list` could not give.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Missing {
+    /// So many have names that can't be used here.
+    pub left_out: u64,
+    /// Part of the folder can't be read, for this reason.
+    pub lost: Option<Problem>,
+}
+
 /// An open file or folder. Dropping it closes it.
 pub struct Place(Line);
 impl From<Line> for Place {
@@ -71,23 +80,22 @@ impl Place {
         let (about, target) = About::parse(&answer).ok_or(NONSENSE)?;
         Ok((about, String::from_utf8_lossy(target).into()))
     }
-    /// Some of what is in a folder, behind the name `after`.
-    pub fn part(&self, after: &str, sizes: bool) -> Result<Listing, Trouble> {
+    /// Some of what is in a folder, behind the place `after`, or 0 for the start.
+    pub fn part(&self, after: u64, sizes: bool) -> Result<Listing, Trouble> {
         let (answer, _) = self.ask(Question::List { after, sizes }, ROOM)?;
         Listing::parse(&answer).ok_or(NONSENSE)
     }
-    /// Go through what is in a folder, for as long as `each` says so. Says how many it left
-    /// out, because their names are too long to be used.
-    pub fn list(&self, sizes: bool, mut each: impl FnMut(Entry) -> bool) -> Result<u64, Trouble> {
-        let (mut after, mut left_out) = (String::new(), 0);
+    /// Go through what is in a folder, for as long as `each` says so. The order means nothing,
+    /// but it stays the same.
+    pub fn list(&self, sizes: bool, mut each: impl FnMut(Entry) -> bool) -> Result<Missing, Trouble> {
+        let (mut after, mut missing) = (0, Missing::default());
         loop {
-            let listing = self.part(&after, sizes)?;
-            left_out += listing.left_out as u64;
-            if let Some(last) = listing.entries.last() {
-                after.clone_from(&last.name);
-            }
-            if !listing.entries.into_iter().all(&mut each) || !listing.more {
-                return Ok(left_out);
+            let listing = self.part(after, sizes)?;
+            missing.left_out = missing.left_out.saturating_add(listing.left_out as u64);
+            missing.lost = reason(missing.lost, listing.lost);
+            after = listing.next;
+            if !listing.entries.into_iter().all(&mut each) || after == 0 {
+                return Ok(missing);
             }
         }
     }

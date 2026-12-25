@@ -3,7 +3,16 @@ use super::*;
 use files::Kind;
 
 /// What is at the end of a path. No place means the top.
-struct Target { place: Option<Place>, kind: Kind, target: String }
+struct Target {
+    place: Option<Place>,
+    kind: Kind,
+    target: String,
+    /// Another one may look the same, because part of the folder can't be read.
+    unsure: Option<Problem>,
+}
+
+/// After so many answers about one folder, people get to know what takes so long.
+const MANY: u64 = 1000;
 
 impl Shell {
     /// None if there is nothing to hand over. Whoever typed it knows why by then.
@@ -32,9 +41,14 @@ impl Shell {
                 // Quotes aren't needed, since all that was typed is one path, and they can be part
                 // of a name. What is shown with them is meant first.
                 let first = typed.split('/').next().unwrap_or("");
-                let as_it_is = quoted.is_some() && !path.is_empty() && matches!(look(&top, first)?, Found::One(_) | Found::Several(_));
+                let with_them = if quoted.is_some() && !path.is_empty() { Some(look(&screen, &top, first)?) } else { None };
+                let as_it_is = with_them.as_ref().is_some_and(|l| matches!(l.found, Found::One(_) | Found::Several(_)));
                 let path = if as_it_is { parts(typed).unwrap_or_default() } else { path.clone() };
-                let found = find(&screen, &top, &path)?;
+                let mut found = find(&screen, &top, &path)?;
+                // It may be there with them, in the part that can't be read.
+                if let (Some(found), Some(l), false) = (&mut found, with_them, as_it_is) {
+                    found.unsure = reason(found.unsure, l.lost);
+                }
                 Ok(Some((top, found)))
             });
             let (top, found) = match found {
@@ -49,6 +63,11 @@ impl Shell {
                 Err(trouble) => return none(say!(screen, "{BAD}I can't look for it: {}.{PLAIN}", why(trouble))),
             };
             let name = typed;
+            if let Some(problem) = found.unsure {
+                if !self.confirm(&format!("{BAD}Part of the folder can't be read, so there may be others that look like {name}: {}.{PLAIN} Take the one that I found?", problem.meaning())) {
+                    return None;
+                }
+            }
             match (takes, found.kind) {
                 (Takes::About, _) | (Takes::File, Kind::File) | (Takes::Folder | Takes::Names, Kind::Folder) => {}
                 (_, Kind::Folder) => return none(say!(screen, "{name} is a folder. To see what is in it: {ACCENT}files {name}{PLAIN}")),
@@ -154,20 +173,37 @@ fn parts(path: &str) -> Result<Vec<&str>, &'static str> {
     Ok(parts)
 }
 
-fn look(folder: &Place, typed: &str) -> Result<Found, Trouble> {
-    let mut finder = Finder::new(typed);
-    folder.list(false, |entry| {
-        finder.look(&entry.name);
-        true
-    })?;
-    Ok(finder.done())
+struct Looked {
+    found: Found,
+    /// Part of the folder can't be read, for this reason. So it may be something else.
+    lost: Option<Problem>,
+    /// So many have names that can't be used, and it may be one of them.
+    left_out: u64,
+}
+
+fn look(screen: &Screen, folder: &Place, typed: &str) -> Result<Looked, Trouble> {
+    let (mut finder, mut lost, mut left_out, mut after) = (Finder::new(typed), None, 0u64, 0);
+    for answers in 1u64.. {
+        let part = folder.part(after, false)?;
+        part.entries.iter().for_each(|entry| finder.look(&entry.name));
+        lost = reason(lost, part.lost);
+        left_out = left_out.saturating_add(part.left_out as u64);
+        after = part.next;
+        if after == 0 {
+            break;
+        }
+        if answers == MANY {
+            say!(screen, "{DIM}There is very much in that folder, so I'm still looking for {typed}. Ctrl+C stops it.{PLAIN}");
+        }
+    }
+    Ok(Looked { found: finder.done(), lost, left_out })
 }
 
 /// Follow a path from the top. Whatever goes wrong with a name is said here.
 fn find(screen: &Screen, top: &Place, path: &[&str]) -> Result<Option<Target>, Trouble> {
     let mut place: Option<Place> = None;
     let mut kind = Kind::Folder;
-    let mut so_far = String::new();
+    let (mut so_far, mut unsure) = (String::new(), None);
     for typed in path {
         // What to type is always the whole path.
         let up_to = if so_far.is_empty() { String::new() } else { format!("{so_far}/") };
@@ -178,15 +214,25 @@ fn find(screen: &Screen, top: &Place, path: &[&str]) -> Result<Option<Target>, T
             _ => return Ok(none(say!(screen, "{so_far} isn't a folder, so there is nothing in it."))),
         }
         let folder = place.as_ref().unwrap_or(top);
-        let name = match look(folder, typed)? {
-            Found::One(name) => name,
-            Found::Several(n) => return Ok(none(say!(screen, "{n} things {before} look like {typed}. Say which: {ACCENT}{up_to}{typed}  #1{PLAIN} to {ACCENT}{up_to}{typed}  #{n}{PLAIN}"))),
-            Found::None(Some(guess)) => return Ok(none(say!(screen, "There is no {typed} {before}. Did you mean {ACCENT}{up_to}{guess}{PLAIN}?"))),
-            // As people know it from elsewhere.
-            Found::None(None) if typed.contains('\\') => return Ok(none(say!(screen, "There is no {typed} {before}. Did you mean {ACCENT}{up_to}{}{PLAIN}?", typed.replace('\\', "/")))),
-            Found::None(None) if typed.starts_with('\'') => return Ok(none(say!(screen, "There is no {typed} {before}. Names don't need quotes, but these work: {ACCENT}\"{PLAIN}"))),
-            Found::None(None) => return Ok(none(say!(screen, "There is no {typed} {before}."))),
+        let Looked { found, lost, left_out } = look(screen, folder, typed)?;
+        let or = match left_out {
+            0 => String::new(),
+            1 => " One thing there has a name that Cairn can't use, so it may be that.".into(),
+            n => format!(" {n} things there have names that Cairn can't use, so it may be one of them."),
         };
+        let name = match found {
+            Found::One(name) => name,
+            Found::None(_) if let Some(problem) = lost => return Ok(none(say!(screen, "{BAD}I can't find {typed} {before}, but part of that folder can't be read: {}.{PLAIN}", problem.meaning()))),
+            Found::Several(n) => return Ok(none(say!(screen, "{n} things {before} look like {typed}. Say which: {ACCENT}{up_to}{typed}  #1{PLAIN} to {ACCENT}{up_to}{typed}  #{n}{PLAIN}"))),
+            Found::None(Some(guess)) => return Ok(none(say!(screen, "There is no {typed} {before}. Did you mean {ACCENT}{up_to}{guess}{PLAIN}?{or}"))),
+            // As people know it from elsewhere.
+            Found::None(None) if typed.contains('\\') => return Ok(none(say!(screen, "There is no {typed} {before}. Did you mean {ACCENT}{up_to}{}{PLAIN}?{or}", typed.replace('\\', "/")))),
+            Found::None(None) if typed.starts_with('\'') => return Ok(none(say!(screen, "There is no {typed} {before}. Names don't need quotes, but these work: {ACCENT}\"{PLAIN}{or}"))),
+            Found::None(None) => return Ok(none(say!(screen, "There is no {typed} {before}.{or}"))),
+        };
+        if lost.is_some() && !is_certain(&name, typed) {
+            unsure = lost;
+        }
         let (next, about) = match folder.open(&name) {
             Err(Trouble::Problem(problem)) => return Ok(none(say!(screen, "{BAD}I can't open {}: {}.{PLAIN}", shown(&name), problem.meaning()))),
             other => other?,
@@ -198,5 +244,5 @@ fn find(screen: &Screen, top: &Place, path: &[&str]) -> Result<Option<Target>, T
         Some(link) if kind == Kind::Link => link.about()?.1,
         _ => String::new(),
     };
-    Ok(Some(Target { place, kind, target }))
+    Ok(Some(Target { place, kind, target, unsure }))
 }

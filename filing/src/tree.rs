@@ -1,6 +1,11 @@
 //! The side that has the files: it answers what the desk asks, about things by their number.
-use crate::{messages::LONGEST, About, Answer, Entry, Kind, Listing, Problem, Question, State, Tree, MOST_ENTRIES, ROOM};
+use crate::{messages::{is_name, LISTING}, reason, About, Answer, Entry, Kind, Listing, Problem, Question, Seen, State, Tree, MOST_ENTRIES, ROOM};
 use alloc::{vec, vec::Vec};
+
+/// So many names that can't be used are gone through for one answer.
+const MOST_LEFT_OUT: u32 = 1024;
+/// And so many places that can't be read. Each may take the drive a while.
+const MOST_GAPS: u32 = 64;
 
 /// What the desk asks: how it stands with the files as a whole, or something about one thing.
 /// Such a question is the thing's number and then the same as an app would send, apart from
@@ -52,48 +57,67 @@ fn try_to(tree: &mut impl Tree, question: &[u8]) -> Result<Vec<u8>, Problem> {
 }
 
 /// One answer's worth of what is in a folder.
-fn list(tree: &mut impl Tree, folder: u64, after: &str, sizes: bool) -> Result<Listing, Problem> {
-    let (mut entries, mut ids, mut more, mut length) = (Vec::new(), Vec::new(), false, 6);
-    // How many were left out before each entry, and since the last one.
-    let (mut before, mut since) = (Vec::new(), 0);
-    tree.list(folder, after, &mut |name, kind, id| {
-        if name.len() > LONGEST {
-            since += 1;
-            return true;
+fn list(tree: &mut impl Tree, folder: u64, after: u64, sizes: bool) -> Result<Listing, Problem> {
+    let mut list = Listing { entries: Vec::new(), next: 0, left_out: 0, lost: None };
+    // How far it was after each entry: its place, how many were left out, and what was lost.
+    let (mut marks, mut last, mut length, mut gaps, mut full) = (Vec::new(), after, 1 + LISTING, 0, false);
+    let result = tree.list(folder, after, &mut |place, seen| {
+        match seen {
+            Seen::Entry(name, kind) if is_name(name) => {
+                let entry = Entry { name: name.into(), kind, about: None, problem: None };
+                length += entry.length();
+                full = list.entries.len() == MOST_ENTRIES || length > ROOM;
+                if full {
+                    return false;
+                }
+                list.entries.push(entry);
+                marks.push((place, list.left_out, list.lost));
+            }
+            Seen::Entry(..) | Seen::Unusable => list.left_out += 1,
+            Seen::Lost(problem) => {
+                list.lost = reason(list.lost, Some(problem));
+                gaps += 1;
+            }
         }
-        let entry = Entry { name: name.into(), kind, about: None, problem: None };
-        length += entry.length();
-        more = entries.len() == MOST_ENTRIES || length > ROOM;
-        if !more {
-            entries.push(entry);
-            ids.push(id);
-            before.push(core::mem::take(&mut since));
-        }
-        !more
-    })?;
+        last = place;
+        // A folder can have very many names that nobody can use or read.
+        full = list.left_out == MOST_LEFT_OUT || gaps == MOST_GAPS;
+        !full
+    });
+    match result {
+        Err(problem) if last == after => return Err(problem),
+        // What came before it is an answer. The next question gets to the problem.
+        Err(_) => full = true,
+        Ok(()) => {}
+    }
     if sizes {
-        for i in 0..entries.len() {
+        // Finding the names may have cost all there was. If only one of them were given then,
+        // the same would be done again for each.
+        tree.begin();
+        for i in 0..list.entries.len() {
+            let entry = &mut list.entries[i];
+            // By its name, since only then the tree makes sure that the two belong together.
             // Whatever is wrong with one of them, the others can be seen.
-            match tree.about(ids[i]) {
-                Ok(about) => entries[i].about = Some(About { kind: entries[i].kind, ..about }),
-                // Those before it are an answer, and the next question gets further with it.
+            match tree.find(folder, &entry.name).and_then(|id| tree.about(id)) {
+                Ok(about) => entry.about = Some(About { kind: entry.kind, ..about }),
                 Err(Problem::NotYet) if i == 0 => return Err(Problem::NotYet),
                 Err(Problem::NotYet) => {
-                    entries.truncate(i);
-                    more = true;
-                    break;
+                    full = true;
+                    list.entries.truncate(i);
                 }
-                Err(problem) => entries[i].problem = Some(problem),
+                Err(problem) => entry.problem = Some(problem),
             }
             // The rest comes with the next answer, so that others get theirs in between.
-            if tree.spent() && i + 1 < entries.len() {
-                entries.truncate(i + 1);
-                more = true;
+            if tree.spent() && i + 1 < list.entries.len() {
+                full = true;
+                list.entries.truncate(i + 1);
+            }
+            if list.entries.len() < marks.len() {
+                (last, list.left_out, list.lost) = marks[list.entries.len() - 1];
                 break;
             }
         }
     }
-    // The next answer counts those behind the last entry.
-    let left_out = before[..entries.len()].iter().sum::<u32>() + if more { 0 } else { since };
-    Ok(Listing { entries, more, left_out })
+    list.next = if full { last } else { 0 };
+    Ok(list)
 }

@@ -32,7 +32,7 @@ impl Output {
         }
         for (x, rgb) in (x..self.width).zip(colors) {
             let dot = if self.bgr { rgb } else { rgb.swap_bytes() >> 8 };
-            // SAFETY: x < width <= stride and y < height, checked above.
+            // SAFETY: x < width and y < height, checked above, and `new` checked the rest.
             unsafe { self.base.add(y * self.stride + x).write_volatile(dot) }
         }
     }
@@ -47,7 +47,7 @@ impl Framebuffer {
     /// dots, and whether blue comes first.
     pub(crate) unsafe fn new(screens: impl Iterator<Item = (u64, usize, usize, usize, bool)>) -> Option<Self> {
         let mut outputs = [const { None }; 4];
-        for (to, (base, width, height, stride, bgr)) in outputs.iter_mut().zip(screens) {
+        for (to, (base, width, height, stride, bgr)) in outputs.iter_mut().zip(screens.filter(|s| s.0 % 4 == 0 && s.1 <= s.3)) {
             *to = Some(Output { base: base as *mut u32, width, height, stride, bgr });
         }
         let all = || outputs.iter().flatten();
@@ -173,13 +173,19 @@ impl Power {
     /// Ask the firmware to do it.
     pub fn go(self) -> ! {
         crate::boot::wake_firmware();
-        type Reset = unsafe extern "efiapi" fn(u32, usize, usize, *const u8) -> !;
+        // It shouldn't come back, but firmware has bugs.
+        type Reset = unsafe extern "efiapi" fn(u32, usize, usize, *const u8) -> usize;
+        let function = RESET.load(Relaxed);
+        if function == 0 {
+            crate::cpu::halt();
+        }
         // SAFETY: the firmware's own function, which `wake_firmware` made usable. It may use SSE.
         unsafe {
             asm!("mov {t}, cr0", "and {t}, -13", "mov cr0, {t}",
                  "mov {t}, cr4", "or {t}, 0x600", "mov cr4, {t}", t = out(reg) _);
-            let reset: Reset = core::mem::transmute(RESET.load(Relaxed));
-            reset(match self { Power::Off => 2, Power::Restart => 0 }, 0, 0, core::ptr::null())
+            let reset: Reset = core::mem::transmute(function);
+            reset(match self { Power::Off => 2, Power::Restart => 0 }, 0, 0, core::ptr::null());
         }
+        crate::cpu::halt()
     }
 }

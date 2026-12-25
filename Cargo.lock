@@ -43,6 +43,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk"
+version = "0.1.0"
+dependencies = [
+ "rt",
+]
+
+[[package]]
 name = "disk"
 version = "0.1.0"
 dependencies = [
@@ -81,6 +88,9 @@ dependencies = [
 [[package]]
 name = "filing"
 version = "0.1.0"
+dependencies = [
+ "permits",
+]
 
 [[package]]
 name = "guess"
@@ -133,6 +143,10 @@ version = "0.1.0"
 dependencies = [
  "rt",
 ]
+
+[[package]]
+name = "permits"
+version = "0.1.0"
 
 [[package]]
 name = "pest"

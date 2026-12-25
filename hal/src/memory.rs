@@ -53,7 +53,7 @@ impl Frame {
         self.0
     }
     pub fn bytes(&self) -> &[u8; PAGE] {
-        // SAFETY: we own the page. Apps that share it aren't running now.
+        // SAFETY: we own the page. At most the IOMMU looks at it as well, and that only reads.
         unsafe { &*(self.0 as *const _) }
     }
     pub fn bytes_mut(&mut self) -> &mut [u8; PAGE] {
