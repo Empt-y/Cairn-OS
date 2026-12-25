@@ -114,6 +114,7 @@ dependencies = [
  "abi",
  "hal",
  "lines",
+ "terminal",
 ]
 
 [[package]]
@@ -184,6 +185,13 @@ name = "snoop"
 version = "0.1.0"
 dependencies = [
  "rt",
+]
+
+[[package]]
+name = "terminal"
+version = "0.1.0"
+dependencies = [
+ "abi",
 ]
 
 [[package]]

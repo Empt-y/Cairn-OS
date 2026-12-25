@@ -371,7 +371,14 @@ impl Kernel {
         let not_allowed = Reply::Now(Err(Error::NotAllowed));
         match (number & 0xFFFF, thing) {
             (call::EXIT, _) => Reply::End(Ending::Exited(a[0] as u32)),
-            (call::WRITE, Thing::Screen | Thing::Keyboard) => self.read_bytes(i, a[1], a[2]).map(|bytes| one(self.console.write(&bytes) as u64)).into(),
+            // Keep both forms of output behind the same authority and future focus gate.
+            (op @ (call::WRITE | call::ROW), Thing::Screen | Thing::Keyboard) => {
+                if op == call::ROW {
+                    self.screen_row(i, a).into()
+                } else {
+                    self.read_bytes(i, a[1], a[2]).map(|bytes| one(self.console.write(&bytes) as u64)).into()
+                }
+            }
             (call::READ, Thing::Keyboard) if a[2] > 0 => Reply::Later(State::Reading { at: a[1], length: a[2].min(MAX_TEXT) as usize }),
             (call::READ, Thing::Keyboard) => Err(Error::BadRequest).into(),
             (call::SLEEP, _) if a[0] == 0 => Reply::Pass,
@@ -483,7 +490,7 @@ impl Kernel {
                 }
                 Reply::Now(Ok([0; 4]))
             }
-            (call::WRITE | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
+            (call::WRITE | call::ROW | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
              | call::APP | call::POWER | call::MEMORY, _) => not_allowed,
             _ => Err(Error::BadRequest).into(),
         }
@@ -518,6 +525,23 @@ impl Kernel {
             let ticks = milliseconds.saturating_mul(TICKS_PER_SECOND).div_ceil(1000);
             c.until = (ticks > 0).then(|| hal::ticks().saturating_add(ticks));
         }
+    }
+
+    fn screen_row(&mut self, i: usize, a: [u64; 6]) -> Answer {
+        use abi::row;
+        let (cols, rows) = self.console.size()?;
+        let answer = [cols as u64, rows as u64, 0, 0];
+        let Some(request) = terminal::Row::request((cols, rows), a)? else { return Ok(answer) };
+        let mut bytes = [0; 4 * row::MAX_COLUMNS];
+        let data = &mut bytes[..4 * request.count];
+        let body = self.containers[i].as_ref().and_then(|c| c.body.as_ref()).ok_or(Error::BadRequest)?;
+        body.space.read(a[2], data).map_err(|_| Error::BadAddress)?;
+        let mut cells = [row::BLANK; row::MAX_COLUMNS];
+        for (cell, chunk) in cells.iter_mut().zip(data.as_chunks::<4>().0) {
+            *cell = u32::from_le_bytes(*chunk);
+        }
+        self.console.row(request.y, &cells[..request.count], request.cursor)?;
+        Ok(answer)
     }
 
     fn read_bytes(&self, i: usize, at: u64, length: u64) -> Result<Vec<u8>, Error> {

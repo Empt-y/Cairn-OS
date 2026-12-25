@@ -14,3 +14,4 @@ lchfs = []
 abi.workspace = true
 hal.workspace = true
 lines.workspace = true
+terminal.workspace = true

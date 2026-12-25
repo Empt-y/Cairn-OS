@@ -1,6 +1,8 @@
 //! Text on the screen, copied to the serial port.
 use crate::font;
-use alloc::{vec, vec::Vec};
+use abi::{row::{self, Cell, BLANK}, Error};
+use terminal::Grid;
+use alloc::vec::Vec;
 use hal::Framebuffer;
 
 pub struct Serial;
@@ -26,109 +28,103 @@ const BACKGROUND: u32 = 0x1C1B22;
 /// Plain, dim, good, bad, accent: the order of `abi::text`.
 const COLORS: [u32; 5] = [0xE9E4DA, 0x928D9B, 0x8CCF9A, 0xF08A7B, 0xF2C46D];
 
-type Cell = (u8, u8);
-const BLANK: Cell = (b' ', 0);
+/// The rectangle available to apps. Reserve the trusted header here in G2.
+fn app_area(width: usize, height: usize, w: usize, h: usize) -> (usize, usize, (usize, usize)) {
+    let cols = (width / w).saturating_sub(4).clamp(1, row::MAX_COLUMNS);
+    let rows = (height / h).saturating_sub(2).max(1);
+    (cols, rows, (width.saturating_sub(cols * w) / 2, height.saturating_sub(rows * h) / 2))
+}
 
 struct Screen {
     pixels: Framebuffer,
     scale: usize,
-    cols: usize,
-    rows: usize,
     margin: (usize, usize),
-    cells: Vec<Cell>,
+    grid: Grid,
     shown: Vec<Cell>,
 }
-pub struct Console { screen: Option<Screen>, row: usize, col: usize, color: u8 }
+pub struct Console { screen: Option<Screen> }
 
-const CURSOR: u8 = 255;
+// Outside every valid cell, including U+00FF.
+const CURSOR: Cell = u32::MAX;
 
 impl Console {
     pub fn new(pixels: Option<Framebuffer>) -> Self {
-        let screen = pixels.map(|mut pixels| {
+        let screen = pixels.and_then(|mut pixels| {
             let scale = (pixels.height / 400).clamp(1, 6);
             let (w, h) = (font::WIDTH * scale, font::HEIGHT * scale);
-            let cols = (pixels.width / w).saturating_sub(4).clamp(1, 120);
-            let rows = (pixels.height / h).saturating_sub(2).max(1);
-            let margin = ((pixels.width - cols * w) / 2, (pixels.height - rows * h) / 2);
+            let (cols, rows, margin) = app_area(pixels.width, pixels.height, w, h);
+            let grid = Grid::new(cols, rows).ok()?;
+            let mut shown = Vec::new();
+            shown.try_reserve_exact(grid.cells().len()).ok()?;
+            shown.resize(grid.cells().len(), BLANK);
             pixels.fill(BACKGROUND);
-            Screen { pixels, scale, cols, rows, margin,
-                     cells: vec![BLANK; cols * rows], shown: vec![BLANK; cols * rows] }
+            Some(Screen { pixels, scale, margin, grid, shown })
         });
-        Console { screen, row: 0, col: 0, color: 0 }
+        Console { screen }
     }
+
+    pub fn size(&self) -> Result<(usize, usize), Error> {
+        self.screen.as_ref().map(|s| s.grid.size()).ok_or(Error::NotFound)
+    }
+
+    pub fn row(&mut self, y: usize, cells: &[Cell], cursor: Option<(usize, usize)>) -> Result<(), Error> {
+        let screen = self.screen.as_mut().ok_or(Error::NotFound)?;
+        screen.grid.row(y, cells, cursor)?;
+        if !cells.is_empty() {
+            screen.show();
+            // Lab serial mirror. Never emit arbitrary cell bytes before validation.
+            for &cell in cells {
+                let code = row::code(cell);
+                serial(if code < 128 { code as u8 } else { b'?' });
+            }
+            serial(b'\n');
+        }
+        Ok(())
+    }
+
     /// Show the first part of this, as much as one millisecond allows, and say how much that
     /// was. A serial port can be slow, and nobody else runs meanwhile.
     pub fn write(&mut self, bytes: &[u8]) -> usize {
         let (start, mut shown) = (hal::cycles(), 0);
         while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || hal::cycles().saturating_sub(start) < hal::cycles_per_ms()) {
             serial(b);
-            self.put(b);
+            if let Some(s) = &mut self.screen { s.grid.put(b); }
             shown += 1;
         }
         if let Some(s) = &mut self.screen {
-            s.show(self.row * s.cols + self.col);
+            s.show();
         }
         shown
-    }
-    fn put(&mut self, byte: u8) {
-        let Some(s) = &mut self.screen else { return };
-        match byte {
-            b'\n' => {
-                self.col = 0;
-                self.row += 1;
-            }
-            8 if self.col > 0 => {
-                self.col -= 1;
-                s.cells[self.row * s.cols + self.col] = BLANK;
-            }
-            8 if self.row > 0 => {
-                self.row -= 1;
-                self.col = s.cols - 1;
-                s.cells[self.row * s.cols + self.col] = BLANK;
-            }
-            12 => {
-                s.cells.fill(BLANK);
-                (self.row, self.col) = (0, 0);
-            }
-            0x10..=0x14 => self.color = byte - 0x10,
-            32..=126 => {
-                s.cells[self.row * s.cols + self.col] = (byte, self.color);
-                self.col += 1;
-                if self.col == s.cols {
-                    self.col = 0;
-                    self.row += 1;
-                }
-            }
-            _ => {}
-        }
-        if self.row == s.rows {
-            s.cells.copy_within(s.cols.., 0);
-            let last = s.cells.len() - s.cols;
-            s.cells[last..].fill(BLANK);
-            self.row -= 1;
-        }
     }
 }
 impl Screen {
     /// Redraw only the characters that changed.
-    fn show(&mut self, cursor: usize) {
+    fn show(&mut self) {
+        let (cols, _) = self.grid.size();
         let (w, h) = (font::WIDTH * self.scale, font::HEIGHT * self.scale);
         let mut line = [0u32; font::WIDTH * 6];
-        for i in 0..self.cells.len() {
-            let mut cell = self.cells[i];
-            if i == cursor {
-                cell = (CURSOR, 4);
+        for (i, mut cell) in self.grid.cells().iter().copied().enumerate() {
+            if Some(i) == self.grid.cursor() {
+                cell = CURSOR;
             }
             if self.shown[i] == cell {
                 continue;
             }
             self.shown[i] = cell;
-            let (x, y) = (self.margin.0 + i % self.cols * w, self.margin.1 + i / self.cols * h);
+            let (x, y) = (self.margin.0 + i % cols * w, self.margin.1 + i / cols * h);
+            let code = row::code(cell);
+            let color = if cell == CURSOR { row::ACCENT } else { row::color(cell) };
             for row in 0..h {
                 for (col, p) in line[..w].iter_mut().enumerate() {
                     let (fx, fy) = (col / self.scale, row / self.scale);
-                    let on = if cell.0 == CURSOR { (1..9).contains(&fy) && fx < 5 } else { font::dot(cell.0, fx, fy) };
-                    *p = if on { COLORS[cell.1 as usize] } else { BACKGROUND };
+                    let on = if cell == CURSOR {
+                        (1..9).contains(&fy) && fx < 5
+                    } else if code < 128 {
+                        font::dot(code as u8, fx, fy)
+                    } else {
+                        (2..=8).contains(&fy) && fx <= 4 && (fx == 0 || fx == 4 || fy == 2 || fy == 8)
+                    };
+                    *p = if on { COLORS[color as usize] } else { BACKGROUND };
                 }
                 self.pixels.draw(x, y + row, &line[..w]);
             }
