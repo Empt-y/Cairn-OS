@@ -63,7 +63,7 @@ Cairn has a few sample files instead.
 - **A container for local AI.** Built in, for running AI models on your own machine, and
   detachable from the rest of the system.
 
-[The design](docs/DESIGN.md) has the reasons and the stages, and [the status](docs/STATUS.md)
+[The guide](docs/GUIDE.md) shows how to use Cairn. [The design](docs/DESIGN.md) has the reasons and the stages, and [the status](docs/STATUS.md)
 says what works, what comes next and what is known to be missing.
 
 ## Build and run
