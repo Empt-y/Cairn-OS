@@ -1,0 +1,45 @@
+-- Storage: what each step does to what is known.
+from RattleGenerated.Prelude use ThisTarget
+mod Storing ⦃this_target : ThisTarget⦄ where
+use Rattle.finish.crate.needs as needs
+from Rattle.finish.crate.proofs.Lemmas use accepted, again, among_first, checked_up_to, not_yet, published, said_no, up_to
+from Rattle.finish.types use Evidence, Reason
+from RattleGenerated.Prelude use ◌≡◌
+
+pub storage-impl-Storage-accept-returns-clause-next {𝓁} : needs.storage-impl-Storage-accept-returns-clause-next-goal {𝓁}
+storage-impl-Storage-accept-returns-clause-next known = λ is.
+    (grind, grind, λ p r before.
+      let none = not_yet known.args.self.old p r known.args.order.ticket before (grind) (grind) (grind) in
+      (none.0, none.1, accepted known.args.self.old known.args.self.new p r known.args.order.ticket before (grind) (grind) (grind) (grind) (grind) (grind) (grind) (grind) (grind)))
+pub storage-impl-Storage-accept-returns-then-current-base-clause-changed {𝓁} : needs.storage-impl-Storage-accept-returns-then-current-base-clause-changed-goal {𝓁}
+storage-impl-Storage-accept-returns-then-current-base-clause-changed known = λ a is. (grind, grind, grind, λ p r before.
+    let old = known.args.self.old in
+    let none = not_yet old p r known.args.order.ticket before (grind) (grind) (grind) in
+    let it : a ≡ record { ticket = known.args.order.ticket; evidence = Evidence.Refused Reason.Changed } = grind in
+    rw it (none.0, said_no known.args.self.new p r known.args.order.ticket Reason.Changed (grind) (grind) (grind, grind) (grind) (let was = before.births in grind)
+      (λ x among. let way = up_to old.stage old x (grind) (before.published_over x among) in grind)
+      (λ x among. let way = up_to old.stage old x (grind) (before.refused_over x among) in grind) before.apart none.0))
+pub storage-impl-Storage-refuse-returns-clause-honest {𝓁} : needs.storage-impl-Storage-refuse-returns-clause-honest-goal {𝓁}
+storage-impl-Storage-refuse-returns-clause-honest known = λ a is p r before.
+    let old = known.args.self.old in let ticket = known.args.ticket in
+    let none = before.fresh (grind) ticket (grind) in
+    let it : a ≡ record { ticket = ticket; evidence = Evidence.Refused Reason.NoSpace } = grind in
+    rw it (none.0, said_no known.args.self.new p r ticket Reason.NoSpace (grind) (grind) (grind, grind) (grind) (let was = before.births in grind)
+      (λ x among. let way = checked_up_to old.stage old x (grind) (before.published_over x among) in grind)
+      (λ x among. let way = checked_up_to old.stage old x (grind) (before.refused_over x among) in grind) before.apart none.0)
+pub storage-impl-Storage-publish-returns-clause-once {𝓁} : needs.storage-impl-Storage-publish-returns-clause-once-goal {𝓁}
+storage-impl-Storage-publish-returns-clause-once known = λ is p r before.
+    let none = before.fresh (grind) known.args.ticket (grind) in
+    (none.0, none.1, published known.args.self.old known.args.self.new p r known.args.ticket before (grind) (grind) (grind) (grind) (grind) (grind) (grind))
+pub storage-impl-Storage-probe-returns-then-current-clause-honest {𝓁} : needs.storage-impl-Storage-probe-returns-then-current-clause-honest-goal {𝓁}
+storage-impl-Storage-probe-returns-then-current-clause-honest known = λ a is p r before.
+    let same : known.args.self.new ≡ known.args.self.old = grind in
+    rw same (again known.args.self.old p r a.ticket a.evidence before (grind))
+pub storage-impl-Storage-probe-returns-clause-honest {𝓁} : needs.storage-impl-Storage-probe-returns-clause-honest-goal {𝓁}
+storage-impl-Storage-probe-returns-clause-honest known = λ a is p r before.
+    let old = known.args.self.old in
+    let none = not_yet old p r known.args.ticket before (grind) (grind) (grind) in
+    let it : a ≡ record { ticket = known.args.ticket; evidence = Evidence.Refused Reason.NeverBegan } = grind in
+    rw it (none.0, said_no known.args.self.new p r known.args.ticket Reason.NeverBegan (grind) (grind) (grind, grind) (grind) (let was = before.births in grind)
+      (λ x among. let way = up_to old.stage old x (grind) (before.published_over x among) in grind)
+      (λ x among. let way = up_to old.stage old x (grind) (before.refused_over x among) in grind) before.apart none.0)

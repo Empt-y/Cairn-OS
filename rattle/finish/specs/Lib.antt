@@ -1,0 +1,79 @@
+-- What the claims in `finish/src` say, written for people to read. A claim is only worth what this file says.
+from Rattle.finish.types use Answer, Evidence, Ticket, storage-Stage, storage-Storage
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌
+from std.List use ◌∷◌
+from native.List use get_elem?
+
+-- ---- Storage: what was written, and what it said
+
+-- Tickets, in any order. The proofs carry two such lists along, whatever happens: the finishes that were ever
+-- published, which is from before the first write, and those that were ever answered with "not saved".
+abbrev pub Past : Type 0
+Past = List Ticket
+abbrev pub Among : Ticket → Past → Type 0
+Among ticket past = (at : ℕ) × (get_elem? past at ≡ Some ticket)
+abbrev pub more : Ticket → Past → Past
+more ticket past = ticket ∷ past
+-- Nothing was both.
+abbrev pub Apart : Past → Past → Type 0
+Apart published refused = (ticket : Ticket) → Among ticket published → Among ticket refused → ⊥
+-- All from streams up to this one.
+abbrev pub Before : Past → ℕ → Type 0
+Before past birth = (ticket : Ticket) → Among ticket past → ticket.stream ≤ birth
+
+-- An answer adds to the second list if it says "not saved".
+abbrev pub told_as : Evidence → Ticket → Past → Past
+told_as (Evidence.Refused _) ticket refused = more ticket refused
+told_as (Evidence.Confirmed _) _ refused = refused
+told_as Evidence.Pending _ refused = refused
+told_as Evidence.Doubt _ refused = refused
+told_as Evidence.Settled _ refused = refused
+abbrev pub told : Answer → Past → Past
+told answer refused = told_as answer.evidence answer.ticket refused
+-- "Saved" is only said of what was published, and "not saved" only of what never was. Storage says nothing else.
+abbrev pub Honest : Evidence → Ticket → Past → Type 0
+Honest (Evidence.Confirmed _) ticket published = Among ticket published
+Honest (Evidence.Refused _) ticket published = Among ticket published → ⊥
+Honest Evidence.Pending _ _ = ⊥
+Honest Evidence.Doubt _ _ = ⊥
+Honest Evidence.Settled _ _ = ⊥
+
+-- The finish that storage is at.
+abbrev pub IsAt : Ticket → storage-Storage → Type 0
+IsAt ticket it = (ticket.stream ≡ it.stream) × (ticket.serial ≡ it.highest)
+abbrev pub UpTo : Ticket → storage-Storage → Type 0
+UpTo ticket it = (ticket.stream < it.stream) ⊎ ((ticket.stream ≡ it.stream) × (ticket.serial ≤ it.highest))
+-- That a ticket can never be taken again. After a restart, its stream is over once the next one begins.
+abbrev pub Over : storage-Stage → Ticket → storage-Storage → Type 0
+Over storage-Stage.Ready ticket it = UpTo ticket it
+Over storage-Stage.Checked ticket it = UpTo ticket it
+Over storage-Stage.Publishing ticket it = UpTo ticket it
+Over storage-Stage.Restart ticket it = ticket.stream ≤ it.birth
+Over storage-Stage.Barrier ticket it = ticket.stream < it.birth
+Over storage-Stage.Doubt _ _ = ⊤
+
+abbrev pub IsOpen : storage-Stage → Type 0
+IsOpen storage-Stage.Ready = ⊤
+IsOpen storage-Stage.Checked = ⊤
+IsOpen storage-Stage.Publishing = ⊥
+IsOpen storage-Stage.Restart = ⊥
+IsOpen storage-Stage.Barrier = ⊥
+IsOpen storage-Stage.Doubt = ⊥
+
+-- What is always so between storage and these two lists.
+pub record Knows (it : storage-Storage) (published refused : Past) : Type 0 where
+  pub published_over : (ticket : Ticket) → Among ticket published → Over it.stage ticket it
+  pub refused_over : (ticket : Ticket) → Among ticket refused → Over it.stage ticket it
+  pub apart : Apart published refused
+  -- What was accepted and not yet published is in neither.
+  pub fresh : it.stage ≡ storage-Stage.Checked → (ticket : Ticket) → IsAt ticket it → (Among ticket published → ⊥) × (Among ticket refused → ⊥)
+  pub writing : it.stage ≡ storage-Stage.Publishing → (ticket : Ticket) → IsAt ticket it → Among ticket published
+  -- An answer that it remembers is about the finish that it is at, and true.
+  pub last : (answer : Answer) → it.last ≡ Some answer → (it.stage ≡ storage-Stage.Ready) × IsAt answer.ticket it × Honest answer.evidence answer.ticket published
+  -- Nothing is outstanding while it can take a finish or refuse one.
+  pub clean : IsOpen it.stage → it.outstanding ≡ false
+  pub births : it.stream ≤ it.birth
+
+-- Nothing that anybody asks for ends a doubt.
+abbrev pub StaysInDoubt : storage-Storage → storage-Storage → Type 0
+StaysInDoubt old new = old.stage ≡ storage-Stage.Doubt → new.stage ≡ storage-Stage.Doubt

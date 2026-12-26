@@ -16,6 +16,14 @@ struct Partial {
     got: usize,
 }
 
+/// A sum that stays right in any state, also one that can't come about.
+fn plus(a: usize, b: usize) -> usize {
+    if b > usize::MAX - a {
+        return usize::MAX;
+    }
+    a + b
+}
+
 #[cfg_attr(test, derive(Clone))]
 pub struct Desk {
     stream: u64,
@@ -107,7 +115,7 @@ impl Desk {
         let mut i = 0;
         while i < DRAFTS {
             if let Some(Some(p)) = self.drafts.get(i) {
-                total += p.save.bytes;
+                total = plus(total, p.save.bytes);
             }
             i += 1;
         }
@@ -136,13 +144,13 @@ impl Desk {
         while i < DRAFTS {
             match self.drafts.get(i) {
                 Some(Some(p)) if p.save.owner == save.owner => free = i,
-                Some(Some(p)) => used += p.save.bytes,
+                Some(Some(p)) => used = plus(used, p.save.bytes),
                 Some(None) if free == DRAFTS => free = i,
                 _ => {}
             }
             i += 1;
         }
-        if save.bytes > RESERVED - used {
+        if used > RESERVED || save.bytes > RESERVED - used {
             return Err(Error::Full);
         }
         let Some(row) = self.drafts.get_mut(free) else { return Err(Error::Full) };

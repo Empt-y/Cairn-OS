@@ -311,7 +311,9 @@ impl Read {
     }
 }
 
-fn fits(got: usize, length: usize, offset: usize, size: usize) -> bool {
+fn fits(got: usize, length: usize, offset: usize, size: usize) -> bool
+    //@ ensures { result ≡ true → (offset ≡ got) × (size ≢ 0) × (size ≤ 57344) × ((got + size) ≤ length) }
+{
     offset == got && size != 0 && size <= PIECE && got <= length && size <= length - got
 }
 

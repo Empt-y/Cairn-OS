@@ -1,0 +1,124 @@
+-- What the proofs need to know about lists of tickets.
+from Rattle.finish.specs use Among, Apart, Honest, IsAt, IsOpen, Knows, Over, Past, UpTo, more, told_as
+from Rattle.finish.types use Answer, Evidence, Reason, Ticket, storage-Stage, storage-Storage
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌≤◌
+from RattleGenerated.Prelude use None, Some, false, true, ◌≡◌, ◌⊎◌
+from std.Logic use inl, inr
+from std.Path use refl, sym
+
+pub among_first : (ticket : Ticket) (past : Past) → Among ticket (more ticket past)
+among_first ticket past = (0, refl)
+pub among_next : (ticket new : Ticket) (past : Past) → Among ticket past → Among ticket (more new past)
+among_next ticket new past (at, found) = (suc at, found)
+pub among_back : (ticket new : Ticket) (past : Past) → Among ticket (more new past) → (ticket ≡ new) ⊎ Among ticket past
+among_back ticket new past (zero, found) = inl (grind only found)
+among_back ticket new past (suc at, found) = inr (at, found)
+
+-- ---- Each kind of step of storage, for any two lists
+
+pub up_to : (stage : storage-Stage) (it : storage-Storage) (ticket : Ticket) → stage ≡ storage-Stage.Ready → Over stage ticket it → UpTo ticket it
+up_to storage-Stage.Ready _ _ _ over = over
+up_to storage-Stage.Checked _ _ _ over = over
+up_to storage-Stage.Publishing _ _ _ over = over
+up_to storage-Stage.Restart _ _ is _ = absurd (grind only (is))
+up_to storage-Stage.Barrier _ _ is _ = absurd (grind only (is))
+up_to storage-Stage.Doubt _ _ is _ = absurd (grind only (is))
+
+pub checked_up_to : (stage : storage-Stage) (it : storage-Storage) (ticket : Ticket) → stage ≡ storage-Stage.Checked → Over stage ticket it → UpTo ticket it
+checked_up_to storage-Stage.Ready _ _ _ over = over
+checked_up_to storage-Stage.Checked _ _ _ over = over
+checked_up_to storage-Stage.Publishing _ _ _ over = over
+checked_up_to storage-Stage.Restart _ _ is _ = absurd (grind only (is))
+checked_up_to storage-Stage.Barrier _ _ is _ = absurd (grind only (is))
+checked_up_to storage-Stage.Doubt _ _ is _ = absurd (grind only (is))
+
+pub busy : (stage : storage-Stage) → stage ≡ storage-Stage.Publishing → IsOpen stage → ⊥
+busy storage-Stage.Ready is _ = grind only (is)
+busy storage-Stage.Checked is _ = grind only (is)
+busy storage-Stage.Publishing _ idle = idle
+busy storage-Stage.Restart _ idle = idle
+busy storage-Stage.Barrier _ idle = idle
+busy storage-Stage.Doubt _ idle = idle
+
+-- What comes next was in neither list.
+pub not_yet : (it : storage-Storage) (p r : Past) (ticket : Ticket) → Knows it p r → it.stage ≡ storage-Stage.Ready
+    → ticket.stream ≡ it.stream → ticket.serial ≡ it.highest + 1 → (Among ticket p → ⊥) × (Among ticket r → ⊥)
+not_yet it p r ticket known is stream serial =
+  ( λ among. let way = up_to it.stage it ticket is (known.published_over ticket among) in grind
+  , λ among. let way = up_to it.stage it ticket is (known.refused_over ticket among) in grind)
+
+-- One was refused that was never published.
+pub said_no : (new : storage-Storage) (p r : Past) (ticket : Ticket) (why : Reason)
+    → new.stage ≡ storage-Stage.Ready → new.last ≡ Some (record { ticket = ticket; evidence = Evidence.Refused why })
+    → IsAt ticket new → new.outstanding ≡ false → new.stream ≤ new.birth
+    → ((x : Ticket) → Among x p → UpTo x new) → ((x : Ticket) → Among x r → UpTo x new)
+    → Apart p r → (Among ticket p → ⊥) → Knows new p (more ticket r)
+said_no new p r ticket why stage last at clean births ps rs apart never = record {
+  published_over = λ x among. rw stage (ps x among);
+  refused_over = λ x among. rw stage (elim (among_back x ticket r among) [
+    | inl same ↦ grind
+    | inr before ↦ rs x before
+  ]);
+  apart = λ x one two. elim (among_back x ticket r two) [
+    | inl same ↦ never (rw (sym same) one)
+    | inr before ↦ apart x one before
+  ];
+  fresh = λ is. absurd (grind);
+  writing = λ is. absurd (grind);
+  last = λ answer is. let same : answer ≡ record { ticket = ticket; evidence = Evidence.Refused why } = grind in rw same (stage, at, never);
+  clean = λ _. clean;
+  births = births;
+}
+
+-- The next one was accepted, and nothing is written yet.
+pub accepted : (old new : storage-Storage) (p r : Past) (ticket : Ticket) → Knows old p r → old.stage ≡ storage-Stage.Ready
+    → ticket.stream ≡ old.stream → ticket.serial ≡ old.highest + 1 → new.stage ≡ storage-Stage.Checked → new.last ≡ None
+    → new.outstanding ≡ old.outstanding → new.stream ≡ old.stream → new.highest ≡ ticket.serial → new.birth ≡ old.birth → Knows new p r
+accepted old new p r ticket known is stream serial stage last clean same highest birth =
+  let none = not_yet old p r ticket known is stream serial in
+  record {
+    published_over = λ x among. rw stage (let way = up_to old.stage old x is (known.published_over x among) in grind);
+    refused_over = λ x among. rw stage (let way = up_to old.stage old x is (known.refused_over x among) in grind);
+    apart = known.apart;
+    fresh = λ _ x at. let it : x ≡ ticket = grind in rw it none;
+    writing = λ is. absurd (grind only (is, stage));
+    last = λ answer is. absurd (grind only (is, last));
+    clean = λ _. let was = known.clean (rw is tt) in grind;
+    births = let was = known.births in grind;
+  }
+
+-- It is about to be written.
+pub published : (old new : storage-Storage) (p r : Past) (ticket : Ticket) → Knows old p r → old.stage ≡ storage-Stage.Checked
+    → IsAt ticket old → new.stage ≡ storage-Stage.Publishing → new.last ≡ old.last
+    → new.stream ≡ old.stream → new.highest ≡ old.highest → new.birth ≡ old.birth → Knows new (more ticket p) r
+published old new p r ticket known is at stage last same highest birth =
+  let none = known.fresh is ticket at in
+  record {
+    published_over = λ x among. rw stage (elim (among_back x ticket p among) [
+      | inl it ↦ inr (grind, grind)
+      | inr before ↦ let way = checked_up_to old.stage old x is (known.published_over x before) in grind
+    ]);
+    refused_over = λ x among. rw stage (let way = checked_up_to old.stage old x is (known.refused_over x among) in grind);
+    apart = λ x one two. elim (among_back x ticket p one) [
+      | inl it ↦ none.1 (rw (sym it) two)
+      | inr before ↦ known.apart x before two
+    ];
+    fresh = λ now. absurd (grind only (now, stage));
+    writing = λ _ x now. let it : x ≡ ticket = grind in rw it (among_first ticket p);
+    last = λ answer now. let was = known.last answer (grind) in absurd (grind only (was.0, is));
+    clean = λ idle. absurd (busy new.stage stage idle);
+    births = let was = known.births in grind;
+  }
+
+-- What is said again stays true, and changes nothing.
+pub again : (it : storage-Storage) (p r : Past) (ticket : Ticket) (evidence : Evidence) → Knows it p r
+    → it.last ≡ Some (record { ticket = ticket; evidence = evidence }) → Honest evidence ticket p × Knows it p (told_as evidence ticket r)
+again it p r ticket (Evidence.Confirmed _) known last = ((known.last _ last).2, known)
+again it p r ticket (Evidence.Refused why) known last =
+  let was = known.last _ last in
+  (was.2, said_no it p r ticket why was.0 last was.1 (known.clean (rw was.0 tt)) known.births
+    (λ x among. up_to it.stage it x was.0 (known.published_over x among)) (λ x among. up_to it.stage it x was.0 (known.refused_over x among))
+    known.apart was.2)
+again it p r ticket Evidence.Pending known last = absurd ((known.last _ last).2)
+again it p r ticket Evidence.Doubt known last = absurd ((known.last _ last).2)
+again it p r ticket Evidence.Settled known last = absurd ((known.last _ last).2)

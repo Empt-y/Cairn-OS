@@ -11,8 +11,11 @@ if [[ ${3:-} != inside ]]; then
   [[ -e $O/core.logic ]] || cp -a $R/library-proofs/. $O/
   cp -r "$here/../$crate/src" "$here/$crate/proofs" "$here/$crate/specs" $L/; cp "$0" $L/prove.sh
   # What is claimed of the whole crate, which a .rs file can't say.
-  { grep '^//!' $L/src/lib.rs; echo '#![total]'; echo '#![dialect(Rust)]'; grep -v -e '^//!' -e '^#!\[' $L/src/lib.rs | sed 's#^\( *\)//@ #\1#'; } > $L/src/lib.rt
+  { grep '^//!' $L/src/lib.rs; echo '#![total]'; echo '#![dialect(Rust)]'; grep -v -e '^//!' -e '^#!\[' -e '^#\[cfg_attr(test, .*)\]$' $L/src/lib.rs | sed 's#^\( *\)//@ #\1#'; } > $L/src/lib.rt
+  # A test module that lies elsewhere isn't part of what is proved.
+  perl -0pi -e 's/#\[cfg\(test\)\]\n#\[path = [^\n]*\nmod \w+;\n//g' $L/src/lib.rt
   rm $L/src/lib.rs
+  for f in $L/src/*.rs; do [[ ! -e $f ]] || { sed -e 's#^\( *\)//@ #\1#' -e '/^#\[cfg_attr(test, .*)\]$/d' $f > ${f%.rs}.rt; rm $f; }; done
   systemctl reset-failed rattle-proof 2>/dev/null || true; : > $L/log; r=0
   systemd-run --unit=rattle-proof --wait --collect --quiet -p MemoryMax=14G -p MemorySwapMax=1G -p CPUQuota=800% -p Nice=15 \
     -p IOSchedulingClass=idle -p RuntimeMaxSec=${2:-600} -p PrivateNetwork=yes -p NoNewPrivileges=yes -p PrivateTmp=yes \
