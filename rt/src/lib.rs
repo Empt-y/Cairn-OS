@@ -4,7 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub extern crate alloc;
-pub use abi::{key, text, Ending, Error, Gift, Kind, MAX_MESSAGE};
+pub use abi::{key, row, text, Ending, Error, Gift, Kind, MAX_MESSAGE};
 
 pub mod files;
 pub mod pages;
@@ -382,6 +382,32 @@ pub fn serve_with_rights(mut reply: impl FnMut(bool, &[u8]) -> (Vec<u8>, bool)) 
             Ok(Event::Dropped(_)) => {}
             Err(_) => return,
         }
+    }
+}
+
+impl Screen {
+    /// Usable columns, rows and display revision, or NotFound without a screen.
+    pub fn size(&self) -> Result<(usize, usize, u64), Error> {
+        self.row(0, &[], None)
+    }
+
+    /// Replace a row, padding it with spaces. Cursor is (column, row) or
+    /// hidden. An empty slice only queries the size. Send one row::BLANK to
+    /// erase a row. The first subsequent stream write clears the display.
+    /// The returned revision includes this write. Check for skipped revisions
+    /// to detect other output between rows.
+    pub fn row(&self, y: usize, cells: &[row::Cell], cursor: Option<(usize, usize)>) -> Result<(usize, usize, u64), Error> {
+        if cells.len() > row::MAX_COLUMNS {
+            return Err(Error::BadRequest);
+        }
+        let (x, line) = match cursor {
+            _ if cells.is_empty() => (u64::MAX, u64::MAX),
+            None => (u64::MAX, u64::MAX),
+            Some((x, line)) if x < row::MAX_COLUMNS => (x as u64, line as u64),
+            Some(_) => return Err(Error::BadRequest),
+        };
+        let result = request(call::ROW, [self.0, y as u64, cells.as_ptr() as u64, cells.len() as u64, x, line])?;
+        Ok((result[0] as usize, result[1] as usize, result[2]))
     }
 }
 

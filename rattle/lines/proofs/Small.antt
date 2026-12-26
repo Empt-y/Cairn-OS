@@ -56,6 +56,8 @@ impl-Lines-set_open-returns-clause-waits known = elim known.after-match-get_mut.
       rw is (sets_wait seats known.args.who new Wait.Nothing found refl refl)
   | inr way ↦ grind
 ]
+pub impl-Lines-set_open-returns-clause-there {𝓁} : needs.impl-Lines-set_open-returns-clause-there-goal {𝓁}
+impl-Lines-set_open-returns-clause-there known = grind (wait_there)
 pub impl-Lines-is_waiting-returns {𝓁} : needs.impl-Lines-is_waiting-returns-goal {𝓁}
 unfolding wait_of asked_of
 impl-Lines-is_waiting-returns known = grind (get_elem?-eq-none)

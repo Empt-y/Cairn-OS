@@ -1,5 +1,5 @@
 //! Shows more than fits on the screen, a page at a time.
-use crate::{ask, say, text::{DIM, PLAIN}, Keyboard, Screen};
+use crate::{ask, key, say, text::{DIM, PLAIN}, Keyboard, Screen};
 
 /// Rows on a page, and letters in a row. Every screen has room for these.
 const ROWS: usize = 20;
@@ -19,9 +19,15 @@ impl Pages {
             if let Some(keyboard) = self.keyboard {
                 const MORE: &str = "Space for more, q to stop";
                 ask!(self.screen, "{DIM}{MORE}{PLAIN}");
-                let key = keyboard.key();
+                let more = loop {
+                    match keyboard.key() {
+                        Err(_) | Ok(b'q' | b'Q' | key::ESCAPE | key::INTERRUPT) => break false,
+                        Ok(b' '..=b'~' | key::ENTER | key::DOWN | key::PAGE_DOWN) => break true,
+                        Ok(_) => continue,
+                    }
+                };
                 ask!(self.screen, "{}", "\x08".repeat(MORE.len()));
-                if !matches!(key, Ok(k) if !matches!(k, b'q' | b'Q' | crate::key::ESCAPE | crate::key::INTERRUPT)) {
+                if !more {
                     return false;
                 }
             }

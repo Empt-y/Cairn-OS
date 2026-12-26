@@ -151,10 +151,26 @@ fn random_steps_keep_the_rules() {
                     if let Ok(Some(_)) = got { given.get_mut(&holds_before.unwrap()).unwrap().insert(other); }
                 }
                 9 if random(6) == 0 => {
-                    l.leave(who);
-                    l.enter(who);
-                    given.retain(|line, _| line.0 != who);
-                    given.values_mut().for_each(|holders| { holders.remove(&who); });
+                    let mut gone = [false; PLACES];
+                    gone[who] = true;
+                    if random(2) == 0 {
+                        l.leave(who);
+                    } else {
+                        gone[other] = true;
+                        gone[random(6)] = true;
+                        l.leave_set(&gone);
+                    }
+                    for p in 0..6 {
+                        if gone[p] {
+                            assert!(!l.seats[p].open);
+                            assert_eq!(l.wait(p), Wait::Nothing);
+                            l.enter(p);
+                        } else if let Wait::Asking { to, .. } | Wait::Asked { by: to } = l.wait(p) {
+                            assert!(!gone[to]);
+                        }
+                    }
+                    given.retain(|line, _| !gone[line.0]);
+                    given.values_mut().for_each(|holders| holders.retain(|p| !gone[*p]));
                 }
                 _ => { l.dropped(who); if l.wait(who) == Wait::Closed { l.stop_waiting(who) } }
             }

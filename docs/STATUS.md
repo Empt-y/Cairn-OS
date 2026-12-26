@@ -1,6 +1,6 @@
 # Status
 
-Update this at the end of every session. Last: 2026-12-25.
+Update this at the end of every session. Last: 2026-12-26.
 
 ## Works
 
@@ -16,6 +16,14 @@ On damaged ones, what was damaged was named, and all the rest was right. A disk 
 and 8 GB gives its first answer in 0.04 seconds, and the service needs 3 MB for that.
 Without that service, `samples` has a few files to try things with.
 
+**A text editor to try**: `edit` works on a practice text and keeps nothing. Its text (`text/`), its
+keys and picture (`editor/`) and the screen's rows (`terminal/`) are crates of their own that run
+on any computer. An app draws whole rows with the request ROW, and what it drew last goes when
+somebody writes in the ordinary way.
+
+An app and all that it started end in one step. For 16 small apps in QEMU that took up to
+0.5 ms, of which 0.06 ms for their lines. An app with all of its 4 MB took up to 0.16 ms.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -27,7 +35,7 @@ Rust ones, without proofs.
 
 ## Next
 
-1. Writing files.
+1. Writing files: first `edit` over the sample files, then on a disk.
 2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
    real PCs, with the memory that the firmware says its devices still need.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
@@ -73,6 +81,11 @@ Rust ones, without proofs.
   their turn.
 - An app may start 15 others. Four such apps can still take every place, but only you can
   start four.
+- **While `edit` runs, an app in the background can still write over it.** `edit` notices, and doesn't
+  use the next key, since it was pressed without seeing the text. That key is lost.
+- The serial port gets only what 1 ms allows of each row that an app draws, so not always all of
+  it. The screen gets all. `letters` in `tests/drive.py` reads the screen for that reason.
+- 16 apps that each fill their 4 MB would take about 2.5 ms to end, by the numbers above. Not tried.
 - Text is limited to 1 ms at a time, but redrawing a large screen comes on top. Not measured
   on a real PC.
 - The first time that a device is used, one page is kept for its bus for good.

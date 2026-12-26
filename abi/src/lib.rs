@@ -65,6 +65,38 @@ pub mod call {
     pub const DEVICE: u64 = 20;
     /// (number) Cut a line that leads here, for everyone who has it.
     pub const CUT: u64 = 21;
+    /// (console, row, address of cells, count, cursor column, cursor row)
+    /// Answers with (columns, rows, display revision). Each successful
+    /// nonempty ROW or WRITE advances it once. Count zero only queries.
+    /// The shared revision reveals output activity to other screen holders.
+    /// A query after a key cannot reserve the display. Another writer may
+    /// still draw between that query and the app acting on the key.
+    /// Both cursor coordinates set to u64::MAX hide it. See row.
+    pub const ROW: u64 = 22;
+}
+
+/// A little-endian word per cell. Bits 0..23 hold a Unicode scalar, bits
+/// 24..31 a palette index. C0, DEL and C1 controls are refused. Coordinates
+/// start at zero. A short row is padded with blanks, never wrapped.
+pub mod row {
+    pub type Cell = u32;
+    pub const MAX_COLUMNS: usize = 120;
+    pub const PLAIN: u8 = 0;
+    pub const DIM: u8 = 1;
+    pub const GOOD: u8 = 2;
+    pub const BAD: u8 = 3;
+    pub const ACCENT: u8 = 4;
+    pub const BLANK: Cell = cell(' ', PLAIN);
+
+    pub const fn cell(letter: char, color: u8) -> Cell {
+        letter as u32 | ((color as u32) << 24)
+    }
+    pub const fn code(cell: Cell) -> u32 {
+        cell & 0x00ff_ffff
+    }
+    pub const fn color(cell: Cell) -> u8 {
+        (cell >> 24) as u8
+    }
 }
 /// Something that a new app gets from whoever starts it.
 #[repr(C)]
@@ -229,10 +261,16 @@ pub mod text {
 pub mod key {
     pub const INTERRUPT: u8 = 3;
     pub const BACKSPACE: u8 = 8;
+    pub const TAB: u8 = 9;
     pub const ENTER: u8 = b'\n';
     pub const ESCAPE: u8 = 27;
     pub const UP: u8 = 0x81;
     pub const DOWN: u8 = 0x82;
     pub const LEFT: u8 = 0x83;
     pub const RIGHT: u8 = 0x84;
+    pub const DELETE: u8 = 0x85;
+    pub const HOME: u8 = 0x86;
+    pub const END: u8 = 0x87;
+    pub const PAGE_UP: u8 = 0x88;
+    pub const PAGE_DOWN: u8 = 0x89;
 }

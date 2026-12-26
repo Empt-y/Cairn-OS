@@ -65,6 +65,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "edit"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "rt",
+ "text",
+]
+
+[[package]]
+name = "editor"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "text",
+]
+
+[[package]]
 name = "family"
 version = "0.1.0"
 dependencies = [
@@ -124,6 +141,7 @@ dependencies = [
  "abi",
  "hal",
  "lines",
+ "terminal",
 ]
 
 [[package]]
@@ -199,6 +217,17 @@ version = "0.1.0"
 dependencies = [
  "rt",
 ]
+
+[[package]]
+name = "terminal"
+version = "0.1.0"
+dependencies = [
+ "abi",
+]
+
+[[package]]
+name = "text"
+version = "0.1.0"
 
 [[package]]
 name = "virtio"

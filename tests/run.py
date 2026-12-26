@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -44,6 +44,14 @@ def filing(): crate("filing")
 def heap(): crate("heap")
 @part
 def lines(): crate("lines")
+@part
+def permits(): crate("permits")
+@part
+def text(): crate("text")
+@part
+def terminal(): crate("terminal")
+@part
+def editor(): crate("editor")
 @part
 def zstd(): crate("zstd")
 
@@ -64,6 +72,20 @@ def apps():
         for line in ("clear", "hello", "clock", "status"): vm.run(line)
         vm.picture(picture)
     vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
+
+@part
+def edit():
+    vm = VM(); vm.run("hello")
+    def shows(name, pattern): check(name, *vm.shows(pattern))
+    vm.send("edit\r"); shows("the editor shows its text", r"\AThis is a practice text\.$")
+    vm.send("Hi!"); shows("what is typed is on the screen", r"\AHi!This is a practice text\.$[\s\S]*^Line 1 Col 4  changed")
+    vm.keys("down", "end", "x", "home", "delete"); shows("the keys of a real keyboard work", r"^othing you change here is kept\.x$[\s\S]*^Line 2 Col 1 ")
+    vm.send("\x11"); shows("it asks before changes are lost", r"^Leave\? Your changes are not kept\. y/n")
+    vm.send("n"); shows("and goes on after a no", r"\AHi!This[\s\S]*^Line 2 Col 1  changed")
+    vm.send("\x11"); vm.shows("^Leave"); vm.send("y"); out = vm.until(); check("it leaves after a yes", "Nothing was kept" in out, out[-300:])
+    found, now = vm.shows(r"^>$"); check("and takes its text off the screen", found and "practice text" not in now, now)
+    vm.send("edit\r"); vm.shows(r"\AThis is"); vm.send("\x03"); vm.until(); check("Ctrl+C ends it, and the shell goes on", "Hello!" in vm.run("hello"))
+    found, now = vm.shows(r"Hello!"); check("in plain letters again", found and "practice text" not in now, now); vm.close()
 
 @part
 def services():
@@ -94,6 +116,7 @@ def attacks():
         check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
     out = vm.run("breakout slots"); check("attack 'slots' gets nothing", "\n0 of them worked" in "\n" + out, out)
     out = vm.run("breakout pointer"); check("attack 'pointer' fools nothing", "fooled 0 times" in out, out)
+    out = vm.run("breakout rows"); check("attack 'rows' draws nothing it may not", "fooled 0 times" in out and "drew 0 of them" in out and "Mine: true" in out, out)
     vm.run("breakout leftovers"); out = vm.run("breakout leftovers")
     check("an app finds nothing in the processor from the one before", "I found [0, 0, 0, 0]" in out, out); vm.close()
     vm = VM(syscall=True); out = vm.run("breakout syscall", "y")

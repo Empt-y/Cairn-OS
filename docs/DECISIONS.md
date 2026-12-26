@@ -84,6 +84,9 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-25 | Each device gets the lowest free number at the IOMMU, instead of one made from its place on its bus | Two drives on different buses had the same number, and the unit may then use what it remembers of one for the other. Only one drive is handed out so far, so it never happened |
 | 2026-12-25 | If part of a folder can't be read, a name in quotes gets a question too: the one with quotes in its name may be in that part | What was shown with quotes is meant first, so another file could have been opened instead without a word |
 | 2026-12-25 | `snoop` also runs with less than a folder: only names, only one file, or only size and date | Nothing noticed when the shell gave an app all rights instead of these |
+| 2026-12-26 | Apps draw whole rows of letters with a request of their own, ROW, and get no way to send commands to the screen | A letter can't mean something else there, and each request is checked in full before anything changes |
+| 2026-12-26 | Every answer to ROW has a count of what was shown so far | An editor can tell that somebody drew over its text, and doesn't use a key that was pressed without seeing it |
+| 2026-12-26 | An app ends in one step with all that it started: first their lines and waits, then their memory | One after another, a line could still be handed to an app that was about to go |
 
 ## Third-party crates
 

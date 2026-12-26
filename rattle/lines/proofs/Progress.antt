@@ -1,9 +1,10 @@
 -- What the loops of `lines/src/lib.rs` have done so far. Nothing outside the proofs relies on these.
 from Rattle.lines.specs use
-    Asks, Avoids, CutsOnly, GivesNothing, IsFree, IsRid, KeepsNumbers, Names, RowCuts, Seats, Slots, Sound, Tables,
+    Asks, Avoids, Closes, CutsOnly, CutsTo, Departs, GivesNothing, Goes, IsFree, IsLive, IsOver, IsQuiet, IsRid, KeepsNumbers, Marks, Names,
+    Quiets, Revives, RowCuts, Seats, Slots, Sound, Tables,
     asked_of, holds, row_of, target, wait_of
 from Rattle.lines.types use Entry, Thing, Wait
-from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Prim.Native.Nat use ◌+◌
 from native.List use get_elem?
 
@@ -42,3 +43,16 @@ GoneBefore slots seats who place = ((w s e : ℕ) → w < place → holds slots 
     × ((w : ℕ) → w < place → target (wait_of seats w) ≢ Some who)
 abbrev pub FreeBefore : Tables → ℕ → ℕ → Type 0
 FreeBefore entries who entry = (e : ℕ) → e < entry → row_of entries who e ≡ Entry.Free
+
+-- What a set that ends has done so far: `Before` of the first places.
+abbrev pub Marked : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → Type 0
+Marked gone old new before after waited waits = Departs gone old new × Marks gone before after × Quiets gone waited waits
+abbrev pub OverBefore : List Bool → Slots → Tables → Seats → ℕ → Type 0
+OverBefore gone slots entries seats who = (w : ℕ) → w < who → Goes gone w → IsOver slots entries seats w
+abbrev pub Restored : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → Type 0
+Restored gone old new before after waited waits = CutsTo gone old new × Revives gone before after × Closes gone waited waits
+abbrev pub LiveBefore : List Bool → Slots → Tables → Seats → ℕ → Type 0
+LiveBefore gone slots entries seats place = (w : ℕ) → w < place → (Goes gone w → ⊥)
+    → ((s : ℕ) → IsLive gone entries (holds slots w s)) × IsQuiet gone (wait_of seats w)
+abbrev pub LiveSlots : List Bool → Slots → Tables → ℕ → ℕ → Type 0
+LiveSlots gone slots entries place slot = (s : ℕ) → s < slot → IsLive gone entries (holds slots place s)

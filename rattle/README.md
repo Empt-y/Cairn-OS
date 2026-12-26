@@ -7,7 +7,8 @@ too, and twins of Rust parts, which run on Linux.
 ## Proofs
 
 `lines/` proves the crate of the same name, which decides who may ask whom, who gets the
-answer, and what happens when somebody ends. It is the very source that rustc compiles.
+answer, and what happens when an app ends with all that it started. It is the very source that
+rustc compiles.
 
     rattle/prove.sh lines       # 15 seconds and 2.5 GB, prints ALL PROVED or what is open
 
@@ -17,7 +18,10 @@ Proved, for every order of steps and with any numbers from any app:
 - An answer is only accepted from the one who took the question, for that question, once.
 - Nobody gets a line other than from its maker or from somebody who holds it.
 - Whoever cuts a line cuts it for all, and whoever waits for an answer through it is told.
-- When a container ends, nothing leads to it any more, and nobody waits for it.
+- When containers end, one (`leave`) or a whole set at once (`leave_set`), nothing leads to them any
+  more and nobody waits for them. Nobody else gains anything, and the lines of the others keep
+  their numbers. What holds always holds again after the set has gone, though not halfway through:
+  the kernel must not hand out anything in between, and doesn't.
 - No circle of questions can come about.
 - A line's number always stays the one that its maker chose.
 

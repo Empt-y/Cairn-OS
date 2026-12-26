@@ -50,6 +50,15 @@ impl Turns {
         self.end();
         self.late_start = true;
     }
+    /// Forget borrowed turns before places can be reused. The round-robin
+    /// cursors (family and last) only say where the next search starts.
+    pub fn forget(&mut self, gone: &[bool; PLACES]) {
+        if self.current.is_some_and(|i| gone[i]) {
+            self.stop();
+        } else {
+            self.givers.retain(|&i| !gone[i]);
+        }
+    }
     /// Nobody could run, up to this tick.
     pub fn idle(&mut self) {
         self.late_start = false;

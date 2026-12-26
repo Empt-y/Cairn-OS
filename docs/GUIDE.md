@@ -113,6 +113,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 - **`guess`** — plays a number-guessing game from 1 to 100 (`Higher.`, `Lower.`, `That's it!`). Example: `guess`
 - **`files`** — shows what is inside a folder (names, sizes, and types, up to 5,000 entries or 1 MB of names). It cannot open any file. Examples: `files`, `files Photos`
 - **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows non-ASCII letters as `?`. Example: `show Letters/hello.txt`
+- **`edit`** — an editor to try out. It opens a practice text, **not your files, and keeps nothing**. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if you changed something. `Ctrl+C` stops at once. Example: `edit`
 - **`about`** — shows whether something is a file, folder, or link, its size, its change date (Greenwich time), and where a link leads, without reading the file. Examples: `about Photos/cat.jpg`, `about Photos/best`
 - **`check`** — reads every file inside a folder (up to 36 levels deep, 10,000 folders, 64 GB per file). It prints a line for each file with a **checksum** (a number calculated from the file's bytes, which you can compare with a copy elsewhere). The last lines say whether everything could be read. Examples: `check Letters`, `check /`. With the sample files, `check /` is meant to end with red lines: one file there is damaged on purpose, and one folder contains itself. On a large disk, check one folder at a time, since you can't scroll back.
 - **`note`** — keeps up to 500 short notes (1 to 1,000 characters each) in memory using the `notebook` service. Notes disappear when Cairn restarts or you run `stop notebook`. Examples: `note buy milk`, `note`, `note remove 1`
@@ -121,7 +122,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 
 Background services (`desk`, `samples` or `library`, `notebook`, `disk`) start automatically when needed. Typing their name tells you: `NAME works for other apps. It starts by itself when one needs it.`
 
-**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop`, `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
+**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop` (also as `snoop-names`, `snoop-file` and `snoop-about`), `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
 
 ---
 

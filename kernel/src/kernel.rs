@@ -6,6 +6,9 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use hal::{Device, Fault, Power, Space, Trap, Wrong, TICKS_PER_SECOND};
 use lines::{Entry, Lines, Refusal, Seat, Thing, Wait, LINES, PLACES, SLOTS};
 
+#[path = "family.rs"]
+mod family;
+
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
 /// How many places an app can take, together with all that it started.
@@ -322,42 +325,8 @@ impl Kernel {
         }
     }
 
-    /// End a container and all that it started. Its memory is freed here.
-    fn end(&mut self, i: usize, ending: Ending) {
-        let Some(c) = &self.containers[i] else { return };
-        if matches!(c.state, State::Ended(_)) {
-            return;
-        }
-        for child in 0..PLACES {
-            if self.containers[child].as_ref().is_some_and(|c| c.parent == Some(i)) {
-                self.end(child, Ending::Stopped);
-                self.containers[child] = None;
-            }
-        }
-        self.lines().leave(i);
-        let Some(c) = &mut self.containers[i] else { return };
-        c.state = State::Ended(ending);
-        c.until = None;
-        c.body = None;
-        // Whoever waits for it gets the answer now. Otherwise it stays, as a
-        // name and an ending, until its parent asks.
-        match c.parent {
-            None => self.containers[i] = None,
-            Some(parent) => if let Some(State::Waiting { slot, child }) = self.state(parent) {
-                if child == i {
-                    let ending = self.collect(parent, slot, i);
-                    self.answer(parent, ending);
-                }
-            },
-        }
-        self.settle();
-    }
-    /// The parent learns of the ending, and the place is free again.
-    fn collect(&mut self, parent: usize, slot: usize, child: usize) -> Answer {
-        let Some(State::Ended(ending)) = self.state(child) else { return Err(Error::NotFound) };
-        self.lines().close(parent, slot);
-        self.containers[child] = None;
-        Ok(one(ending.encode()))
+    fn free_place(&mut self, place: usize) {
+        self.containers[place] = None;
     }
 
     // ---- Requests ----------------------------------------------------------
@@ -371,7 +340,14 @@ impl Kernel {
         let not_allowed = Reply::Now(Err(Error::NotAllowed));
         match (number & 0xFFFF, thing) {
             (call::EXIT, _) => Reply::End(Ending::Exited(a[0] as u32)),
-            (call::WRITE, Thing::Screen | Thing::Keyboard) => self.read_bytes(i, a[1], a[2]).map(|bytes| one(self.console.write(&bytes) as u64)).into(),
+            // Keep both forms of output behind the same authority and future focus gate.
+            (op @ (call::WRITE | call::ROW), Thing::Screen | Thing::Keyboard) => {
+                if op == call::ROW {
+                    self.screen_row(i, a).into()
+                } else {
+                    self.read_bytes(i, a[1], a[2]).map(|bytes| one(self.console.write(&bytes) as u64)).into()
+                }
+            }
             (call::READ, Thing::Keyboard) if a[2] > 0 => Reply::Later(State::Reading { at: a[1], length: a[2].min(MAX_TEXT) as usize }),
             (call::READ, Thing::Keyboard) => Err(Error::BadRequest).into(),
             (call::SLEEP, _) if a[0] == 0 => Reply::Pass,
@@ -483,7 +459,7 @@ impl Kernel {
                 }
                 Reply::Now(Ok([0; 4]))
             }
-            (call::WRITE | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
+            (call::WRITE | call::ROW | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
              | call::APP | call::POWER | call::MEMORY, _) => not_allowed,
             _ => Err(Error::BadRequest).into(),
         }
@@ -518,6 +494,25 @@ impl Kernel {
             let ticks = milliseconds.saturating_mul(TICKS_PER_SECOND).div_ceil(1000);
             c.until = (ticks > 0).then(|| hal::ticks().saturating_add(ticks));
         }
+    }
+
+    fn screen_row(&mut self, i: usize, a: [u64; 6]) -> Answer {
+        use abi::row;
+        let (cols, rows, revision) = self.console.size()?;
+        let Some(request) = terminal::Row::request((cols, rows), a)? else {
+            return Ok([cols as u64, rows as u64, revision, 0]);
+        };
+        let mut bytes = [0; 4 * row::MAX_COLUMNS];
+        let data = &mut bytes[..4 * request.count];
+        let body = self.containers[i].as_ref().and_then(|c| c.body.as_ref()).ok_or(Error::BadRequest)?;
+        body.space.read(a[2], data).map_err(|_| Error::BadAddress)?;
+        let mut cells = [row::BLANK; row::MAX_COLUMNS];
+        for (cell, chunk) in cells.iter_mut().zip(data.as_chunks::<4>().0) {
+            *cell = u32::from_le_bytes(*chunk);
+        }
+        self.console.row(request.y, &cells[..request.count], request.cursor)?;
+        let (_, _, revision) = self.console.size()?;
+        Ok([cols as u64, rows as u64, revision, 0])
     }
 
     fn read_bytes(&self, i: usize, at: u64, length: u64) -> Result<Vec<u8>, Error> {
