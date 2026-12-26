@@ -1,6 +1,9 @@
-#[path = "support/history.rs"]
+#[path = "history.rs"]
 mod history;
+#[path = "pair.rs"]
+mod pair;
 use history::{Client, Event, History, Message, Reply};
+use pair::Pair;
 use std::collections::HashSet;
 
 fn check_step(before: History, event: Event, after: History) {
@@ -11,6 +14,18 @@ fn check_step(before: History, event: Event, after: History) {
     assert!(after.revision >= before.revision);
     if matches!(event, Confirm | Recover(true)) {
         assert_eq!(after.revision, before.revision + 1);
+    }
+    if let Some(i) = before.owner {
+        if let Some(n) = after.notices[i] {
+            if let history::Told::Saved(rev) = n.row {
+                assert!(before.published);
+                assert_eq!(rev, before.revision);
+                assert_eq!(n.stamp, before.stamp(i));
+            }
+            if let history::Told::Refused = n.row {
+                assert!(!before.published && !before.may_have_written);
+            }
+        }
     }
     if after.revision != before.revision {
         assert!(matches!(event, Confirm | Recover(true)));
@@ -56,13 +71,18 @@ fn check_step(before: History, event: Event, after: History) {
 #[test]
 fn every_small_history() {
     let mut seen = HashSet::new();
-    let mut stack = vec![History::new()];
+    let mut stack = vec![(History::new(), Pair::new())];
+    let mut replays = [0; 2];
     let mut edges = 0;
     let mut endings = [0u16; 3];
     let mut lost = [0usize; 8];
-    while let Some(before) = stack.pop() {
+    while let Some((before, pair)) = stack.pop() {
         if !seen.insert(before) {
             continue;
+        }
+        let counts = pair.challenge(&before);
+        for i in 0..2 {
+            replays[i] += counts[i];
         }
         for event in before.events(true) {
             let stage = match before.message {
@@ -73,9 +93,10 @@ fn every_small_history() {
                 Message::Compared => 16,
                 Message::Writing => 32,
                 Message::ToDesk(_) => 64,
-                Message::Unanswered => 128,
+                Message::Unanswered(_) => 128,
                 Message::Restart => 256,
-                Message::Doubt => 512,
+                Message::Barrier => 512,
+                Message::IssuedBeforeDoubt(_) | Message::Doubt => 0,
             };
             match event {
                 Event::StorageEnds => endings[0] |= stage,
@@ -86,9 +107,9 @@ fn every_small_history() {
                 Event::LostFinish(_) => lost[2] += 1,
                 Event::LoseOrder => lost[3] += 1,
                 Event::LoseAnswer => match before.message {
-                    Message::ToDesk(Reply::Confirmed) => lost[4] += 1,
+                    Message::IssuedBeforeDoubt(_) | Message::ToDesk(Reply::Confirmed) => lost[4] += 1,
                     Message::ToDesk(Reply::Refused | Reply::Changed) => lost[5] += 1,
-                    Message::ToDesk(Reply::Fence) => lost[6] += 1,
+                    Message::ToDesk(Reply::NeverBegan) => lost[6] += 1,
                     _ => unreachable!(),
                 },
                 Event::LostToEdit => lost[7] += 1,
@@ -97,12 +118,16 @@ fn every_small_history() {
             let mut after = before;
             after.apply(event);
             check_step(before, event, after);
-            stack.push(after);
+            let mut next = pair.clone();
+            next.step(&before, event, &after);
+            stack.push((after, next));
             edges += 1;
         }
     }
     eprintln!("{} histories, {edges} transitions, losses {lost:?}", seen.len());
-    assert_eq!(endings, [511; 3]);
+    assert_eq!(endings, [1023; 3]);
+    eprintln!("same and prior stream replays {replays:?}");
+    assert!(replays.iter().all(|&n| n > 100));
     assert!(lost.iter().all(|&count| count > 0));
     assert!(seen.len() >= 20_000 && edges >= 80_000);
 }
@@ -118,7 +143,12 @@ fn choose(h: &History, seed: &mut u64) -> Event {
         (*seed % n as u64) as usize
     };
     let weight = |event: Event| match event {
-        Event::Exit(_) | Event::WriteFailed | Event::DriverEnds | Event::DeskEnds => 1,
+        Event::Exit(_)
+        | Event::WriteFailed
+        | Event::DriverEnds
+        | Event::DeskEnds
+        | Event::ExternalDoubt
+        | Event::FlushFailed => 1,
         Event::StorageEnds | Event::LostBegin(_) | Event::LostPiece(_) | Event::LostFinish(_) => 2,
         Event::Begin(i) if matches!(h.clients[i], Client::Sending(_)) => 3,
         Event::LoseAnswer | Event::LostToEdit | Event::LoseOrder | Event::Refuse | Event::Abandon(_) => 6,
@@ -140,18 +170,22 @@ fn many_saves_on_one_stream_and_across_restarts() {
     let mut longest = 0;
     for mut seed in [1, 0x8eaf_9d0b_3e13_835a, 0x96cd_312a_9311_bc29, 0x12df_239e_e211_77f9] {
         let mut state = History::new();
+        let mut pair = Pair::new();
         let mut run = 0;
         for _ in 0..25_000 {
             if state.message == Message::Doubt
                 || (state.clients == [Client::Gone; 2] && state.owner.is_none())
             {
                 state = History::new();
+                pair = Pair::new();
                 run = 0;
             }
             let event = choose(&state, &mut seed);
             let before = state;
             state.apply(event);
             check_step(before, event, state);
+            pair.step(&before, event, &state);
+            pair.challenge(&state);
             run += 1;
             longest = longest.max(run);
             match event {

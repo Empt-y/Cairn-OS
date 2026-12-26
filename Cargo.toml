@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "editor", "filing", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "virtio", "zstd", "apps/*"]
+members = ["abi", "editor", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "virtio", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ abi = { path = "abi" }
 editor = { path = "editor" }
 filing = { path = "filing" }
 font = { path = "font" }
+finish = { path = "finish" }
 heap = { path = "heap" }
 hal = { path = "hal" }
 lines = { path = "lines" }

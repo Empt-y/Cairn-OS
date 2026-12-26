@@ -1,0 +1,325 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Ready,
+    Taken,
+    Sent,
+    Recovering,
+    Doubt,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Partial {
+    number: u64,
+    save: Save,
+    got: usize,
+}
+
+#[cfg_attr(test, derive(Clone))]
+pub struct Desk {
+    stream: u64,
+    allocated: u64,
+    issued: u64,
+    drafts: [Option<Partial>; DRAFTS],
+    gate: Gate,
+    active: Option<Order>,
+    // External doubt can race a confirmation already issued on this stream.
+    // Ending the service invalidates that exception too.
+    in_flight: bool,
+    birth: u64,
+    awaiting: bool,
+}
+
+impl Desk {
+    /// Cold, healthy start only. Use end and reconnect for service loss.
+    pub fn new(stream: u64) -> Result<Self, Error> {
+        if stream == 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            stream,
+            allocated: 0,
+            issued: 0,
+            drafts: [None; DRAFTS],
+            gate: Gate::Ready,
+            active: None,
+            in_flight: false,
+            birth: stream,
+            awaiting: false,
+        })
+    }
+
+    pub fn gate(&self) -> Gate {
+        self.gate
+    }
+    pub fn stream(&self) -> u64 {
+        self.stream
+    }
+
+    fn ready(&self) -> Result<(), Error> {
+        match self.gate {
+            Gate::Ready => Ok(()),
+            Gate::Taken | Gate::Sent => Err(Error::Busy),
+            _ => Err(Error::Blocked),
+        }
+    }
+
+    fn find(&self, owner: u64, draft: Draft) -> Result<usize, Error> {
+        if self.stream != draft.stream {
+            return Err(Error::Stale);
+        }
+        let mut i = 0;
+        while i < DRAFTS {
+            if let Some(Some(p)) = self.drafts.get(i) {
+                if p.save.owner == owner && p.number == draft.number {
+                    return Ok(i);
+                }
+            }
+            i += 1;
+        }
+        Err(Error::Stale)
+    }
+
+    pub fn progress(&self, owner: u64, draft: Draft) -> Result<usize, Error> {
+        let i = self.find(owner, draft)?;
+        match self.drafts.get(i) {
+            Some(Some(p)) => Ok(p.got),
+            _ => Err(Error::Stale),
+        }
+    }
+
+    /// Logical bytes including any frozen save, which is now held by the
+    /// service even if its client has gone. At most DRAFTS * MAX_BYTES.
+    pub fn reserved(&self) -> usize {
+        let mut total = match self.active {
+            Some(o) => o.save.bytes,
+            None => 0,
+        };
+        let mut i = 0;
+        while i < DRAFTS {
+            if let Some(Some(p)) = self.drafts.get(i) {
+                total += p.save.bytes;
+            }
+            i += 1;
+        }
+        total
+    }
+
+    /// Caller has authenticated this file grant and checked physical space,
+    /// including the previous version. Failed replacement keeps the old draft.
+    pub fn begin(&mut self, save: Save, current: u64, space: bool) -> Result<Draft, Error> {
+        self.ready()?;
+        if save.owner == 0 || save.grant == 0 || save.file == 0 || save.base == 0 || save.bytes > MAX_BYTES {
+            return Err(Error::Invalid);
+        }
+        if current != save.base {
+            return Err(Error::Changed);
+        }
+        if !space {
+            return Err(Error::NoSpace);
+        }
+        if self.allocated == u64::MAX {
+            return Err(Error::Full);
+        }
+        let mut free = DRAFTS;
+        let mut used = 0;
+        let mut i = 0;
+        while i < DRAFTS {
+            match self.drafts.get(i) {
+                Some(Some(p)) if p.save.owner == save.owner => free = i,
+                Some(Some(p)) => used += p.save.bytes,
+                Some(None) if free == DRAFTS => free = i,
+                _ => {}
+            }
+            i += 1;
+        }
+        if save.bytes > RESERVED - used {
+            return Err(Error::Full);
+        }
+        let Some(row) = self.drafts.get_mut(free) else { return Err(Error::Full) };
+        self.allocated += 1;
+        *row = Some(Partial { save, number: self.allocated, got: 0 });
+        Ok(Draft { stream: self.stream, number: self.allocated })
+    }
+
+    /// Report a staged piece. A bad piece drops only the identified draft.
+    pub fn send(&mut self, owner: u64, draft: Draft, offset: usize, size: usize) -> Result<(), Error> {
+        self.ready()?;
+        let i = self.find(owner, draft)?;
+        let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
+        let Some(p) = row else { return Err(Error::Stale) };
+        if !fits(p.got, p.save.bytes, offset, size) {
+            *row = None;
+            return Err(Error::WrongPiece);
+        }
+        p.got += size;
+        Ok(())
+    }
+
+    /// Drop an unfinished save after lost pieces or a Finish never taken.
+    /// Only actual removal proves NotTaken. A missing draft proves nothing.
+    pub fn cancel(&mut self, owner: u64, draft: Draft) -> Result<Report, Error> {
+        let i = self.find(owner, draft)?;
+        let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
+        let Some(p) = *row else { return Err(Error::Stale) };
+        *row = None;
+        Ok(Report { draft, save: p.save, evidence: Evidence::Refused(Reason::NotTaken) })
+    }
+
+    pub fn exit(&mut self, owner: u64) {
+        self.remove(owner, 0);
+    }
+
+    pub fn abandon(&mut self, owner: u64, grant: u64) {
+        if grant != 0 {
+            self.remove(owner, grant);
+        }
+    }
+
+    fn remove(&mut self, owner: u64, grant: u64) {
+        let mut i = 0;
+        while i < DRAFTS {
+            if let Some(row) = self.drafts.get_mut(i) {
+                if let Some(p) = row {
+                    if p.save.owner == owner && (grant == 0 || grant == p.save.grant) {
+                        *row = None;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// Take the question only with the current change right, the same text
+    /// and all bytes staged. From this point cancellation cannot reach it.
+    pub fn take(&mut self, owner: u64, draft: Draft, grant: u64, edits: u64) -> Result<(), Error> {
+        self.ready()?;
+        let i = self.find(owner, draft)?;
+        let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
+        let Some(p) = *row else { return Err(Error::Stale) };
+        if p.save.grant != grant {
+            return Err(Error::NoRight);
+        }
+        if p.save.edits != edits {
+            return Err(Error::Changed);
+        }
+        if p.got != p.save.bytes {
+            return Err(Error::Incomplete);
+        }
+        if self.issued == u64::MAX {
+            return Err(Error::Full);
+        }
+        self.issued += 1;
+        let ticket = Ticket { stream: self.stream, serial: self.issued };
+        *row = None;
+        self.active = Some(Order { ticket, draft, save: p.save });
+        self.gate = Gate::Taken;
+        Ok(())
+    }
+
+    /// The caller retains the order for a probe, never to send it again.
+    pub fn forward(&mut self) -> Result<Order, Error> {
+        let Gate::Taken = self.gate else { return Err(Error::Blocked) };
+        let Some(order) = self.active else { return Err(Error::Stale) };
+        self.gate = Gate::Sent;
+        self.in_flight = true;
+        Ok(order)
+    }
+
+    /// A timeout, local status, or missing answer changes no state.
+    pub fn status(&self) -> Option<Report> {
+        let o = self.active?;
+        let evidence = match self.gate {
+            Gate::Doubt => Evidence::Doubt,
+            _ => Evidence::Pending,
+        };
+        Some(Report { draft: o.draft, save: o.save, evidence })
+    }
+
+    pub fn receive(&mut self, answer: Answer) -> Result<Report, Error> {
+        if !self.in_flight {
+            return Err(Error::Stale);
+        }
+        let Some(o) = self.active else { return Err(Error::Stale) };
+        if answer.ticket.stream != self.stream || answer.ticket.serial != o.ticket.serial {
+            return Err(Error::Stale);
+        }
+        self.active = None;
+        self.in_flight = false;
+        if let Gate::Sent = self.gate {
+            self.gate = Gate::Ready;
+        }
+        Ok(Report { draft: o.draft, save: o.save, evidence: answer.evidence })
+    }
+
+    /// Losing either service invalidates all drafts, but is not settlement.
+    pub fn end(&mut self) {
+        self.drafts = [None; DRAFTS];
+        self.in_flight = false;
+        self.awaiting = false;
+        if let Gate::Doubt = self.gate {
+            return;
+        }
+        self.gate = Gate::Recovering;
+    }
+
+    pub fn doubt(&mut self) {
+        self.drafts = [None; DRAFTS];
+        self.gate = Gate::Doubt;
+    }
+
+    /// Register the replacement birth before starting its storage barrier.
+    /// An interrupted barrier, even one with a delayed success, cannot
+    /// speak for the next replacement.
+    pub fn expect(&mut self, birth: u64) -> Result<(), Error> {
+        let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
+        if self.awaiting || birth <= self.birth {
+            return Err(Error::Stale);
+        }
+        self.birth = birth;
+        self.awaiting = true;
+        Ok(())
+    }
+
+    pub fn reconnect(&mut self, proof: Recovery) -> Result<Option<Report>, Error> {
+        let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
+        if !self.awaiting || proof.new != self.birth || proof.old < self.stream {
+            return Err(Error::Stale);
+        }
+        let report = match self.active {
+            Some(o) => Some(Report { draft: o.draft, save: o.save, evidence: Evidence::Settled }),
+            None => None,
+        };
+        self.stream = proof.new;
+        self.awaiting = false;
+        self.allocated = 0;
+        self.issued = 0;
+        self.gate = Gate::Ready;
+        self.active = None;
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn last_draft_and_last_dispatch_never_wrap() {
+        let mut d = Desk::new(u64::MAX).unwrap();
+        let save = Save { owner: 1, grant: 2, file: 3, base: 4, edits: u64::MAX, bytes: 0 };
+        d.allocated = u64::MAX - 1;
+        let id = d.begin(save, 4, true).unwrap();
+        assert_eq!(id.number(), u64::MAX);
+        assert_eq!(d.begin(save, 4, true), Err(Error::Full));
+        d.issued = u64::MAX;
+        assert_eq!(d.take(1, id, 2, u64::MAX), Err(Error::Full));
+        assert_eq!(d.progress(1, id), Ok(0));
+        d.issued -= 1;
+        d.take(1, id, 2, u64::MAX).unwrap();
+        assert_eq!(d.forward().unwrap().ticket().serial(), u64::MAX);
+        d.end();
+        assert_eq!(d.expect(1), Err(Error::Stale));
+    }
+}
