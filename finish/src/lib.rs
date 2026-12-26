@@ -5,14 +5,28 @@
 //! metadata only. Never fork or reset the state of a live disk. Stream births
 //! must be distinct across disks and increase across service replacements.
 //!
+//! Decoding checks form only. Authenticate origin separately. Accept Answer
+//! and Recovery only on the storage line, Order and Ticket (probe) only on
+//! the desk line, Report only from desk. Always pair a Draft from an editor
+//! with the owner named by the kernel. Route it to the same disk, including
+//! after a restart. A stream number alone cannot establish disk identity.
+//!
+//! Keep all draft pieces in memory until publish(). If G3 writes them
+//! earlier, it needs a separate outstanding mark that settle() cannot clear.
+//!
 //! Pass one Order from Desk::forward to Storage::accept. A missing answer
 //! leaves the gate closed. Carry the ticket to Storage::probe in the same
 //! ordered stream. Give only an actual Answer to Desk::receive. If delivery
 //! to edit fails, retain the resulting Report for status, without attribution.
 //!
-//! Desk death ends storage too. Deliver end events to both sides and preserve
-//! the gate and outstanding bit across replacements. On any drive doubt call
-//! doubt on both sides, including when Storage::end or confirm enters Doubt.
+//! Desk death ends storage too. Both replacements get the same last_birth,
+//! the greatest birth tried for this disk, including interrupted barriers.
+//! Only storage may be replaced alone. Preserve the kernel's drive mark.
+//! Deliver each driver loss once, and every old end before expect and barrier.
+//! A driver can outlive storage. After barrier, driver_lost means the current
+//! driver, so repeating an old loss can latch doubt on a healthy disk.
+//! On drive doubt call doubt on both sides, including when Storage::end
+//! or confirm enters Doubt.
 //! Otherwise call Desk::expect and Storage::barrier with the same new birth.
 //! Only a completed Storage::recovered can supply proof to Desk::reconnect.
 //! G2 and G3 supply the transport, editor, grants and device operations.
@@ -21,8 +35,9 @@
 
 mod desk;
 mod storage;
+mod wire;
 pub use desk::{Desk, Gate};
-pub use storage::{Stage, Storage};
+pub use storage::{Mark, Stage, Storage};
 
 pub const DRAFTS: usize = 16;
 pub const MAX_BYTES: usize = 1024 * 1024;
@@ -48,6 +63,7 @@ pub enum Error {
 /// Owner and grant are births, not slot numbers. Edits identifies the exact
 /// text being sent. It must change on every subsequent edit, including undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Save {
     pub owner: u64,
     pub grant: u64,
@@ -57,7 +73,12 @@ pub struct Save {
     pub bytes: usize,
 }
 
+fn valid(save: Save) -> bool {
+    save.owner != 0 && save.grant != 0 && save.file != 0 && save.base != 0 && save.bytes <= MAX_BYTES
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Draft {
     stream: u64,
     number: u64,
@@ -74,6 +95,7 @@ impl Draft {
 /// Finish serials are in dispatch order. Drafts can finish in a different
 /// order from Begin, so a draft number is not a Finish serial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Ticket {
     stream: u64,
     serial: u64,
@@ -88,6 +110,7 @@ impl Ticket {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Order {
     ticket: Ticket,
     draft: Draft,
@@ -106,6 +129,7 @@ impl Order {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub enum Reason {
     NotTaken,
     NeverBegan,
@@ -114,6 +138,7 @@ pub enum Reason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 enum Evidence {
     Confirmed(u64),
     Refused(Reason),
@@ -123,6 +148,7 @@ enum Evidence {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Answer {
     ticket: Ticket,
     evidence: Evidence,

@@ -2,6 +2,11 @@
 //! A file is a revision number. A client has two one-byte pieces. A committed
 //! version survives restart. A crash during publication can recover either
 //! version. No state is imported from the implementation.
+//! The graph leaves out multiple files, more than two owners, independent
+//! delivery delays between the two end notifications and byte-level media
+//! faults. It orders ends before replacement. Only the long runs allow
+//! repeated starts per editor. Overlaps, sizes and malformed wire inputs
+//! are covered by named tests outside this graph.
 use Client::*;
 use Event::*;
 use Message::*;
@@ -90,6 +95,9 @@ pub struct Notice {
 pub struct History {
     pub notices: [Option<Notice>; 2],
     pub last_birth: u64,
+    pub desk_birth: u64,
+    pub store_birth: u64,
+    pub desk_lost: bool,
     pub outstanding: bool,
     pub published: bool,
     pub clients: [Client; 2],
@@ -112,6 +120,9 @@ impl History {
             clients: [New; 2],
             notices: [None; 2],
             last_birth: 1,
+            desk_birth: 1,
+            store_birth: 1,
+            desk_lost: false,
             outstanding: false,
             published: false,
             message: NoneYet,
@@ -319,6 +330,15 @@ impl History {
                     _ => 4,
                 };
                 self.may_have_written |= self.message == Writing;
+                // The editor still has the original stream and snapshot.
+                // New services begin at the highest birth attempted so far.
+                self.store_birth = self.last_birth;
+                self.seen = 0;
+                self.sent = 0;
+                if event != StorageEnds {
+                    self.desk_birth = self.last_birth;
+                    self.desk_lost = true;
+                }
                 self.message = if (event == DriverEnds && self.outstanding)
                     || matches!(self.message, IssuedBeforeDoubt(_))
                 {
@@ -326,6 +346,9 @@ impl History {
                 } else {
                     Restart
                 };
+                if self.message == Doubt {
+                    self.outstanding = false;
+                }
             }
             StartBarrier => {
                 self.last_birth += 1;
@@ -347,6 +370,9 @@ impl History {
                     self.tell(i, row);
                 }
                 self.stream = self.last_birth;
+                self.desk_birth = self.stream;
+                self.store_birth = self.stream;
+                self.desk_lost = false;
                 self.seen = 0;
                 self.sent = 0;
                 self.allocated = 0;

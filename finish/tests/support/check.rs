@@ -4,7 +4,7 @@ mod history;
 mod pair;
 use history::{Client, Event, History, Message, Reply};
 use pair::Pair;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn check_step(before: History, event: Event, after: History) {
     use Event::*;
@@ -71,13 +71,18 @@ fn check_step(before: History, event: Event, after: History) {
 #[test]
 fn every_small_history() {
     let mut seen = HashSet::new();
+    // Intern message tuples by full equality, so the search stores each
+    // distinct tuple just once without merging different delayed messages.
+    let mut messages = HashMap::new();
     let mut stack = vec![(History::new(), Pair::new())];
     let mut replays = [0; 2];
     let mut edges = 0;
     let mut endings = [0u16; 3];
     let mut lost = [0usize; 8];
     while let Some((before, pair)) = stack.pop() {
-        if !seen.insert(before) {
+        let id = messages.len();
+        let id = *messages.entry(pair.transit()).or_insert(id);
+        if !seen.insert((before, id)) {
             continue;
         }
         let counts = pair.challenge(&before);
@@ -127,9 +132,11 @@ fn every_small_history() {
     eprintln!("{} histories, {edges} transitions, losses {lost:?}", seen.len());
     assert_eq!(endings, [1023; 3]);
     eprintln!("same and prior stream replays {replays:?}");
-    assert!(replays.iter().all(|&n| n > 100));
+    assert!(replays.iter().all(|&n| n > 50_000));
     assert!(lost.iter().all(|&count| count > 0));
-    assert!(seen.len() >= 20_000 && edges >= 80_000);
+    // Dropping in-transit messages from the key merges histories with
+    // different answers available to replay.
+    assert!(seen.len() >= 250_000 && edges >= 800_000);
 }
 
 // Weight progress heavily enough that complete saves, conflicts, losses and

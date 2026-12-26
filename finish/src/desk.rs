@@ -50,6 +50,14 @@ impl Desk {
         })
     }
 
+    /// Desk loss also ends storage. Both sides use the same highest birth
+    /// ever tried for the disk. Even a clean mark requires a new barrier.
+    pub fn replacement(last_birth: u64, in_doubt: bool) -> Result<Self, Error> {
+        let mut desk = Self::new(last_birth)?;
+        desk.gate = if in_doubt { Gate::Doubt } else { Gate::Recovering };
+        Ok(desk)
+    }
+
     pub fn gate(&self) -> Gate {
         self.gate
     }
@@ -110,7 +118,7 @@ impl Desk {
     /// including the previous version. Failed replacement keeps the old draft.
     pub fn begin(&mut self, save: Save, current: u64, space: bool) -> Result<Draft, Error> {
         self.ready()?;
-        if save.owner == 0 || save.grant == 0 || save.file == 0 || save.base == 0 || save.bytes > MAX_BYTES {
+        if !valid(save) {
             return Err(Error::Invalid);
         }
         if current != save.base {
@@ -228,13 +236,33 @@ impl Desk {
     }
 
     /// A timeout, local status, or missing answer changes no state.
-    pub fn status(&self) -> Option<Report> {
+    pub fn status(&self, owner: u64, draft: Draft) -> Option<Report> {
         let o = self.active?;
+        if owner != o.save.owner || draft.stream != o.draft.stream || draft.number != o.draft.number {
+            return None;
+        }
         let evidence = match self.gate {
             Gate::Doubt => Evidence::Doubt,
             _ => Evidence::Pending,
         };
         Some(Report { draft: o.draft, save: o.save, evidence })
+    }
+
+    /// After losing desk, the editor supplies its snapshot. Authenticate
+    /// owner independently and verify continuity of the disk. A completed
+    /// barrier excludes older work but cannot identify who wrote the bytes.
+    pub fn settled(&self, owner: u64, draft: Draft, save: Save) -> Result<Report, Error> {
+        self.ready()?;
+        if draft.stream >= self.stream {
+            return Err(Error::Stale);
+        }
+        if !valid(save) {
+            return Err(Error::Invalid);
+        }
+        if save.owner != owner {
+            return Err(Error::NoRight);
+        }
+        Ok(Report { draft, save, evidence: Evidence::Settled })
     }
 
     pub fn receive(&mut self, answer: Answer) -> Result<Report, Error> {

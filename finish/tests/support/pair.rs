@@ -3,6 +3,26 @@
 use super::history::{Client, Event, History, Message, Reply, Told};
 use crate::*;
 
+// Use the public wire boundary in both directions, even in the host model.
+macro_rules! across {
+    ($kind:ident, $value:expr) => {{
+        let value = $value;
+        let mut bytes = [0u8; crate::$kind::SIZE];
+        value.encode(&mut bytes).unwrap();
+        let delivered = crate::$kind::decode(&bytes).unwrap();
+        assert_eq!(value, delivered);
+        delivered
+    }};
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Transit {
+    drafts: [Option<Draft>; 2],
+    order: Option<Order>,
+    answer: Option<Answer>,
+    late: Option<(Order, Answer)>,
+}
+
 #[derive(Clone)]
 pub struct Pair {
     desk: Desk,
@@ -26,6 +46,10 @@ fn save(i: usize, base: u64, edits: u64) -> Save {
 }
 
 impl Pair {
+    pub fn transit(&self) -> Transit {
+        Transit { drafts: self.drafts, order: self.order, answer: self.answer, late: self.late }
+    }
+
     pub fn new() -> Self {
         Self {
             desk: Desk::new(1).unwrap(),
@@ -40,6 +64,7 @@ impl Pair {
 
     fn display(&mut self, h: &History, i: usize, report: Report, equal: bool) {
         if h.clients[i] != Client::Gone {
+            let report = across!(Report, report);
             assert_eq!(report.draft(), self.drafts[i].unwrap());
             let target = Target::Verified { draft: report.draft(), file: 11, revision: h.revision, equal };
             self.shown[i] = Some((report, target, self.desk.gate() == Gate::Doubt));
@@ -53,6 +78,7 @@ impl Pair {
                 self.shown[i] = None;
                 let stamp = before.stream * 1_000_000 + (before.allocated + 1) * 10 + i as u64;
                 let d = self.desk.begin(save(i, before.revision, stamp), before.revision, true).unwrap();
+                let d = across!(Draft, d);
                 if let Some(old) = self.drafts[i] {
                     assert!(self.desk.cancel(owner(i), old).is_err());
                 }
@@ -91,7 +117,7 @@ impl Pair {
                 assert_eq!(order.save(), save(i, before.base[i], before.stamp(i)));
                 assert_eq!(order.ticket().serial(), after.sent);
                 assert_eq!(order.ticket().stream(), before.stream);
-                self.order = Some(order);
+                self.order = Some(across!(Order, order));
             }
             LoseOrder => {} // The transport drops it. Desk still waits.
             Compare => {
@@ -115,14 +141,24 @@ impl Pair {
                 self.display(after, before.owner.unwrap(), report, before.published);
             }
             LoseAnswer => self.answer = None,
-            OrderProbe => self.answer = Some(self.store.probe(self.order.unwrap().ticket()).unwrap()),
+            OrderProbe => {
+                self.answer = Some(self.store.probe(across!(Ticket, self.order.unwrap().ticket())).unwrap())
+            }
             StorageEnds | DeskEnds | DriverEnds => {
                 if let (Some(o), Some(a)) = (self.order, self.answer.take()) {
                     self.late = Some((o, a));
                 }
                 self.store.end(event == DriverEnds);
                 self.desk.end();
-                if self.store.stage() == Stage::Doubt {
+                let mark = match self.store.stage() {
+                    Stage::Doubt => Mark::Doubt,
+                    _ if self.store.outstanding() => Mark::Outstanding,
+                    _ => Mark::Clean,
+                };
+                self.store = Storage::replacement(before.last_birth, mark).unwrap();
+                if event != StorageEnds {
+                    self.desk = Desk::replacement(before.last_birth, mark == Mark::Doubt).unwrap();
+                } else if mark == Mark::Doubt {
                     self.desk.doubt();
                 }
             }
@@ -132,17 +168,37 @@ impl Pair {
             }
             Recover(new) => {
                 let proof = self.store.recovered(before.last_birth).unwrap();
-                let report = self.desk.reconnect(proof).unwrap();
-                assert_eq!(report.is_some(), before.owner.is_some());
+                let mut report = self.desk.reconnect(across!(Recovery, proof)).unwrap();
+                assert_eq!(report.is_some(), before.owner.is_some() && !before.desk_lost);
+                if let Some(i) = before.owner {
+                    if before.desk_lost && before.clients[i] != Client::Gone {
+                        let d = across!(Draft, self.drafts[i].unwrap());
+                        let saved = save(i, before.base[i], before.stamp(i));
+                        report = Some(self.desk.settled(owner(i), d, saved).unwrap());
+                    }
+                }
                 if let Some(report) = report {
                     self.display(after, before.owner.unwrap(), report, before.published || new);
                 }
             }
         }
+        if let Some(a) = self.answer {
+            self.answer = Some(across!(Answer, a));
+        }
         if let Some(i) = after.owner {
-            let report = self.desk.status().unwrap();
-            assert_eq!(report.save(), save(i, after.base[i], after.stamp(i)));
-            self.display(after, i, report, false);
+            let draft = self.drafts[i].unwrap();
+            let report = self.desk.status(owner(i), draft);
+            assert_eq!(self.desk.status(owner(1 - i), draft), None);
+            if after.desk_lost {
+                assert!(report.is_none());
+                if let Some((_, _, doubt)) = &mut self.shown[i] {
+                    *doubt = self.desk.gate() == Gate::Doubt;
+                }
+            } else {
+                let report = report.unwrap();
+                assert_eq!(report.save(), save(i, after.base[i], after.stamp(i)));
+                self.display(after, i, report, false);
+            }
         }
         self.check(after);
     }
@@ -160,13 +216,15 @@ impl Pair {
             Doubt | IssuedBeforeDoubt(_) => (Gate::Doubt, Stage::Doubt),
         };
         assert_eq!((self.desk.gate(), self.store.stage()), (gate, stage), "{h:?}");
-        assert_eq!(self.desk.stream(), h.stream);
-        assert_eq!(self.store.stream(), h.stream);
+        assert_eq!(self.desk.stream(), h.desk_birth);
+        assert_eq!(self.store.stream(), h.store_birth);
         assert_eq!(self.store.highest(), h.seen);
         assert_eq!(self.store.outstanding(), h.outstanding);
-        assert_eq!(self.desk.status().is_some(), h.owner.is_some());
-        let mut bytes = if h.owner.is_some() { 2 } else { 0 };
+        let mut bytes = if h.owner.is_some() && !h.desk_lost { 2 } else { 0 };
         for i in 0..2 {
+            if let Some(d) = self.drafts[i] {
+                assert_eq!(self.desk.status(owner(i), d).is_some(), h.owner == Some(i) && !h.desk_lost);
+            }
             if let Client::Sending(n) = h.clients[i] {
                 let d = self.drafts[i].unwrap();
                 assert_eq!((d.stream(), d.number()), (h.stream, h.drafts[i]));

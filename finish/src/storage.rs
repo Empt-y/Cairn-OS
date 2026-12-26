@@ -1,5 +1,13 @@
 use super::*;
 
+/// The kernel's mark, retained independently of the storage container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Clean,
+    Outstanding,
+    Doubt,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Ready,
@@ -38,6 +46,19 @@ impl Storage {
             outstanding: false,
             birth: stream,
         })
+    }
+
+    /// Include the birth of any interrupted recovery. If desk ended too,
+    /// use the identical last_birth for Desk::replacement.
+    pub fn replacement(last_birth: u64, mark: Mark) -> Result<Self, Error> {
+        let mut storage = Self::new(last_birth)?;
+        storage.stage = Stage::Restart;
+        match mark {
+            Mark::Clean => {}
+            Mark::Outstanding => storage.outstanding = true,
+            Mark::Doubt => storage.doubt(),
+        }
+        Ok(storage)
     }
 
     pub fn stage(&self) -> Stage {

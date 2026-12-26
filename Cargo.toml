@@ -45,3 +45,5 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.lines]
 opt-level = 2
+[profile.dev.package.finish]
+opt-level = 2

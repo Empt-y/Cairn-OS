@@ -79,7 +79,7 @@ fn t08_one_winner_and_no_mixed_read() {
 fn t09_first_matching_row_and_lost_answers() {
     let (mut d, mut s, o) = ordered();
     let id = o.draft();
-    let pending = d.status().unwrap();
+    let pending = d.status(1, id).unwrap();
     let same = target(id, 5, true);
     assert_eq!(pending.row(false, same), Row::Pending);
     assert_eq!(pending.row(true, same), Row::Doubt);
@@ -195,7 +195,7 @@ fn t24_driver_loss_and_t33_interrupted_startup_flush_latch_doubt() {
         assert!(s.confirm(o.ticket(), 6).is_err());
         assert!(s.barrier(3).is_err());
         assert!(s.recovered(2).is_err());
-        assert_eq!(d.status().unwrap().row(false, Target::Unknown), Row::Doubt);
+        assert_eq!(d.status(1, o.draft()).unwrap().row(false, Target::Unknown), Row::Doubt);
     }
 }
 
@@ -214,7 +214,7 @@ fn t32_status_and_stale_messages_cannot_unlock_the_disk() {
     s.publish(second.ticket()).unwrap();
     assert_eq!(d.receive(old), Err(Error::Stale));
     assert!(s.probe(second.ticket()).is_err());
-    assert_eq!(d.status().unwrap().row(false, target(b, 5, false)), Row::Pending);
+    assert_eq!(d.status(2, b).unwrap().row(false, target(b, 5, false)), Row::Pending);
     assert_eq!(d.send(3, c, 0, 1), Err(Error::Busy));
     assert_eq!(d.take(3, c, 13, 31), Err(Error::Busy));
     let late = s.confirm(second.ticket(), 6).unwrap();
