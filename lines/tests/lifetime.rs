@@ -639,7 +639,6 @@ fn random_grants_against_birth_order_model() {
     assert!(steps.iter().all(|&n| n > 10));
 }
 
-
 #[test]
 fn queued_question_cannot_follow_a_reused_entry() {
     let mut tables = Tables::new();
@@ -713,7 +712,6 @@ fn queued_selection_closes_only_on_a_successful_move() {
     }
 }
 
-
 #[test]
 fn queued_loan_is_tied_to_one_slot_even_with_copies() {
     let mut tables = Tables::new();
@@ -741,7 +739,11 @@ fn queued_loan_closes_on_cut_or_expiry_before_slot_reuse() {
         let src = l.make_shared(2, 3).unwrap();
         let loan = l.put(0, l.thing(2, src)).unwrap();
         l.ask(0, desk, Some(loan), 1).unwrap();
-        if cut { l.cut(2, 3).unwrap(); } else { l.leave(2); }
+        if cut {
+            l.cut(2, 3).unwrap();
+        } else {
+            l.leave(2);
+        }
         assert_eq!(l.thing(0, loan), Thing::Cut);
         assert_eq!(l.wait(0), Wait::Closed);
         assert_eq!(l.next(1), None);
@@ -773,5 +775,281 @@ fn same_slot_for_question_and_loan_before_and_after_take() {
             assert_eq!(l.wait(0), Wait::Closed);
             assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
         }
+    }
+}
+
+// A private request from the shell to a particular child.
+fn request(l: &mut Lines, client: Id, number: u64) -> usize {
+    let src = l.make(0, number).unwrap();
+    l.hand(0, src, client).unwrap()
+}
+
+fn lend_to(l: &mut Lines, from: usize, to: usize, slot: usize) -> usize {
+    let shared = l.make_shared(to, 80).unwrap();
+    let via = l.put(from, l.thing(to, shared)).unwrap();
+    l.ask(from, via, Some(slot), 1).unwrap();
+    let q = l.take(to, from).unwrap();
+    l.answer(to, from, q.serial, None).unwrap();
+    q.lent.unwrap()
+}
+
+#[test]
+fn bound_answers_require_the_same_client_and_are_copied() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    setup(&mut l);
+    let (x, _) = launch(&mut l, 0, 2);
+    let (y, _) = launch(&mut l, 0, 3);
+    let for_x = request(&mut l, x, 1);
+    let for_y = request(&mut l, y, 2);
+    assert_eq!(l.put(3, l.thing(2, for_x)), None);
+    let gift = lend_to(&mut l, 2, 0, for_x);
+    let shared = l.make_shared(0, 9).unwrap();
+    let open = l.put(3, l.thing(0, shared)).unwrap();
+    let (_, helper) = launch(&mut l, 3, 4);
+    let child = l.reserve(3, 5).unwrap();
+    for via in [for_y, open] {
+        l.ask(3, via, None, 2).unwrap();
+        let q = l.take(0, 3).unwrap();
+        assert_eq!(l.answer(0, 3, q.serial, Some(gift)), Err(Refusal::NotAllowed));
+        let copy = l.answer(0, 3, q.serial, Some(shared)).unwrap().unwrap();
+        assert_eq!(l.scope(3, copy), Ok(Scope::Shared));
+        assert_eq!(l.scope(0, shared), Ok(Scope::Shared));
+    }
+    // A Pending reply is for a selection, even if the service holds For(x).
+    let service_gift = lend_to(&mut l, 2, 4, for_x);
+    l.ask_for(3, helper, child, 3).unwrap();
+    let q = l.take(4, 3).unwrap();
+    assert_eq!(l.answer(4, 3, q.serial, Some(service_gift)), Err(Refusal::NotAllowed));
+    l.answer(4, 3, q.serial, None).unwrap();
+    l.ask(2, for_x, None, 4).unwrap();
+    let q = l.take(0, 2).unwrap();
+    let copy = l.answer(0, 2, q.serial, Some(gift)).unwrap().unwrap();
+    assert_eq!(l.scope(0, gift), Ok(Scope::For(x)));
+    assert_eq!(l.scope(2, copy), Ok(Scope::For(x)));
+    assert_eq!(l.thing(0, gift), l.thing(2, copy));
+}
+
+#[test]
+fn pending_answer_checks_both_request_scope_and_actual_recipient() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    let desk = setup(&mut l);
+    let (x, _) = launch(&mut l, 0, 2);
+    let (y, _) = launch(&mut l, 0, 3);
+    let (helper, _) = launch(&mut l, 2, 4);
+    let for_x = request(&mut l, x, 5);
+    let for_y = request(&mut l, y, 6);
+    let helper_via_x = l.hand(2, for_x, helper).unwrap();
+    let x_via_y = lend_to(&mut l, 3, 2, for_y);
+    let y_via_x = lend_to(&mut l, 2, 3, for_x);
+    let file = select(&mut l, desk, x, 7);
+    for (asker, via) in [(4, helper_via_x), (2, x_via_y), (3, y_via_x)] {
+        l.ask(asker, via, None, 1).unwrap();
+        let q = l.take(0, asker).unwrap();
+        assert_eq!(l.answer(0, asker, q.serial, Some(file)), Err(Refusal::NotAllowed));
+        assert_eq!(l.scope(0, file), Ok(Scope::Pending(x)));
+        l.answer(0, asker, q.serial, None).unwrap();
+    }
+    l.ask(2, for_x, None, 2).unwrap();
+    let q = l.take(0, 2).unwrap();
+    let received = l.answer(0, 2, q.serial, Some(file)).unwrap().unwrap();
+    assert_eq!(l.scope(2, received), Ok(Scope::For(x)));
+    assert_eq!(l.thing(0, file), Thing::Empty);
+}
+
+#[test]
+fn running_child_and_queued_selection_are_checked_separately() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    let desk = setup(&mut l);
+    let (x, child) = launch(&mut l, 0, 2);
+    let other = l.reserve(1, 3).unwrap();
+    assert_eq!(l.cancel(0, x), Err(Refusal::NotAllowed));
+    assert_eq!(l.start(0, x), Err(Refusal::NotAllowed));
+    l.close(0, child);
+    assert_eq!(l.thing(0, child), Thing::Child { place: 2 });
+    assert_eq!(l.ask_for(0, desk, other, 1), Err(Refusal::NotAllowed));
+    let a = l.make_shared(1, 9).unwrap();
+    let shared = l.put(0, l.thing(1, a)).unwrap();
+    assert_eq!(l.ask_for(0, shared, x, 2), Err(Refusal::NotAllowed));
+    assert_eq!(l.wait(0), Wait::Nothing);
+    l.ask_for(0, desk, x, 3).unwrap();
+    l.leave(2);
+    assert_eq!(l.wait(0), Wait::Closed);
+    assert_eq!(l.next(1), None);
+    assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+    assert_eq!(l.start(0, x), Err(Refusal::NotAllowed));
+    assert_eq!(l.ask_for(0, desk, x, 4), Err(Refusal::NotAllowed));
+}
+
+#[test]
+fn one_root_ends_a_deep_tree_in_either_place_order() {
+    for chain in [[1, 2, 3, 4, 5], [5, 4, 3, 2, 1]] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        l.enter(0);
+        let mut parent = 0;
+        for place in chain {
+            launch(&mut l, parent, place);
+            parent = place;
+        }
+        // Only the reserved leaf can be cancelled. A running root cannot.
+        let leaf = l.reserve(parent, 63).unwrap();
+        l.cancel(parent, leaf).unwrap();
+        assert_eq!(l.identity(63), None);
+        let next = l.reserve(parent, 63).unwrap();
+        assert_ne!(leaf, next);
+        l.leave(chain[0]);
+        for place in chain.into_iter().chain([63]) {
+            assert_eq!(l.identity(place), None);
+        }
+        l.reserve(0, 63).unwrap();
+    }
+}
+
+#[test]
+fn collected_children_free_family_capacity_and_legacy_children_count() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    setup(&mut l);
+    for place in 2..40 {
+        let (_, child) = launch(&mut l, 1, place);
+        l.leave(place);
+        l.close(1, child);
+    }
+    for place in 2..=17 {
+        l.enter(place);
+        assert_eq!(l.put(1, Thing::Child { place }).is_some(), place <= 16);
+    }
+    assert_eq!(l.reserve(2, 18), Err(Refusal::Full));
+    assert_eq!(l.put(0, Thing::Child { place: 0 }), None);
+    assert_eq!(l.put(0, Thing::Child { place: 18 }), None);
+    l.enter(20);
+    l.reserve(20, 21).unwrap();
+    assert_eq!(l.put(0, Thing::Child { place: 20 }), None);
+}
+
+#[test]
+fn maker_refusals_and_last_row_leave_no_partial_entry() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    l.enter(63);
+    assert_eq!(l.make(63, 0), Err(Refusal::NotAllowed));
+    let shared = l.make_shared(63, 1).unwrap();
+    assert_eq!(l.make(63, 1), Err(Refusal::NotAllowed));
+    while l.put(63, Thing::Clock).is_some() {}
+    assert_eq!(l.make(63, 2), Err(Refusal::Full));
+    assert_eq!(l.entries[63][1], Entry::Free);
+    l.close(63, shared);
+    l.cut(63, 1).unwrap(); // a shared notice may be withdrawn
+    for n in 1..=255 {
+        let slot = l.make(63, n).unwrap();
+        l.close(63, slot);
+    }
+    assert_eq!(l.cut(63, 255), Err(Refusal::NotAllowed));
+    let slot = l.make_shared(63, 256).unwrap();
+    assert_eq!(l.thing(63, slot), Thing::Line { to: 63, entry: 255 });
+    assert_eq!(l.make(63, 256), Err(Refusal::NotAllowed));
+    l.cut(63, 256).unwrap();
+    assert_eq!(l.thing(63, slot), Thing::Cut);
+    assert_eq!(l.entries[63][255], Entry::Free);
+    for n in 1..=255 {
+        assert_eq!(l.dropped(63), Some(n));
+    }
+    assert_eq!(l.dropped(63), None);
+}
+
+#[test]
+fn asked_edges_count_in_long_chains_and_ties_use_first_place() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    for p in 0..PLACES {
+        l.enter(p);
+        l.make_shared(p, 1).unwrap();
+    }
+    for p in (0..63).rev() {
+        let slot = l.put(p, l.thing(p + 1, 0)).unwrap();
+        assert_eq!(l.ask(p, slot, None, 1), Ok(p + 1));
+        l.take(p + 1, p).unwrap();
+    }
+    let back = l.put(63, l.thing(0, 0)).unwrap();
+    assert_eq!(l.ask(63, back, None, 0), Err(Refusal::Circle));
+    l.stop_waiting(0);
+    l.ask(63, back, None, 1).unwrap();
+    assert_eq!(l.next(0), Some(63));
+    l.stop_waiting(1);
+    let tie = l.put(1, l.thing(0, 0)).unwrap();
+    l.ask(1, tie, None, 1).unwrap();
+    assert_eq!(l.next(0), Some(1));
+}
+
+#[test]
+fn closed_seats_and_private_questions_are_refused() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    l.enter(0);
+    assert_eq!(l.put(1, Thing::Clock), None);
+    assert_eq!(l.make(1, 1), Err(Refusal::Closed));
+    assert_eq!(l.reserve(1, 2), Err(Refusal::Closed));
+    assert_eq!(l.ask(1, 0, None, 1), Err(Refusal::Closed));
+    let fresh = l.make(0, 1).unwrap();
+    assert_eq!(l.ask(0, fresh, None, 1), Err(Refusal::NotAllowed));
+    assert_eq!(l.wait(0), Wait::Nothing);
+}
+
+#[test]
+fn selection_reply_that_moves_a_pending_line_closes_the_senders_question() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    let desk = setup(&mut l);
+    let (x, _) = launch(&mut l, 0, 2);
+    let file = select(&mut l, desk, x, 7);
+    let via = request(&mut l, x, 5);
+    l.ask(2, via, None, 1).unwrap();
+    let q = l.take(0, 2).unwrap();
+    l.ask(0, file, None, 2).unwrap();
+    l.answer(0, 2, q.serial, Some(file)).unwrap();
+    assert_eq!(l.wait(0), Wait::Closed);
+    assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+}
+
+#[test]
+fn loan_scope_ends_while_its_maker_and_the_service_stay() {
+    for taken in [false, true] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        let desk = setup(&mut l);
+        let (x, _) = launch(&mut l, 0, 2);
+        let source = request(&mut l, x, 5);
+        let loan = lend_to(&mut l, 2, 0, source);
+        l.ask(0, desk, Some(loan), 2).unwrap();
+        let token = taken.then(|| l.take(1, 0).unwrap());
+        l.leave(2);
+        assert_eq!(l.thing(0, loan), Thing::Cut);
+        if let Some(q) = token {
+            assert_eq!(l.thing(1, q.lent.unwrap()), Thing::Cut);
+            assert_eq!(l.answer(1, 0, q.serial, None), Ok(None));
+        } else {
+            assert_eq!(l.wait(0), Wait::Closed);
+            assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+        }
+    }
+}
+
+#[test]
+fn last_and_first_places_count_towards_the_family_limit() {
+    for end in [0, 63] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        l.enter(32);
+        launch(&mut l, 32, 1);
+        for place in 2..=15 {
+            launch(&mut l, 1, place);
+        }
+        let last = l.reserve(1, end).unwrap();
+        assert_eq!(l.reserve(1, 16), Err(Refusal::Full));
+        l.cancel(1, last).unwrap();
+        l.reserve(1, 16).unwrap();
     }
 }
