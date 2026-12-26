@@ -1,0 +1,418 @@
+-- What the proofs need to know about the rows of desk, and each kind of step of desk, for any two lists.
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from Rattle.finish.crate.proofs.Progress use RidBefore
+from Rattle.finish.specs use Amid, HasNone, DraftSpent, Dropped, Fewer, In, IsEmpty, IsNew, IsShut, OldOnly, Rows, Runs, Sent, Spent, TicketSpent, UpToBirth, WasSent, also, row_at, sending
+from Rattle.finish.types use Draft, Order, Save, Ticket, desk-Desk, desk-Gate, desk-Partial
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, ◌≡◌, ◌≢◌, ◌⊎◌, ℕ
+from native.Decide use dec_lt
+from native.List use get_elem?, get_elem?-eq-none, length, replicate, set
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym
+
+pub row_is : (rows : Rows) (at : ℕ) {row : Option desk-Partial} → get_elem? rows at ≡ Some row → row_at rows at ≡ row
+unfolding row_at
+row_is _ _ found = rw found refl
+
+pub sets_row : (rows : Rows) (at : ℕ) (new : Option desk-Partial) {row : Option desk-Partial} → get_elem? rows at ≡ Some row
+    → (i : ℕ) → (row_at (set rows at new) i ≡ row_at rows i) ⊎ ((i ≡ at) × (row_at (set rows at new) i ≡ new))
+unfolding row_at
+sets_row rows at new found i = elim (same_or_not i at) [
+  | inr differs ↦ inl (rw (at_set_other rows at i new differs) refl)
+  | inl same ↦ inr (same, rw (same, at_set_same rows at new (at_bound rows at found)) refl)
+]
+
+pub no_rows : (n : ℕ) → IsEmpty (replicate n None)
+unfolding row_at replicate
+no_rows zero _ = refl
+no_rows (suc n) zero = refl
+no_rows (suc n) (suc at) = no_rows n at
+
+pub fewer_none : (rows : Rows) (at : ℕ) {row : Option desk-Partial} → get_elem? rows at ≡ Some row → Fewer rows (set rows at None)
+fewer_none rows at found i p is = elim (sets_row rows at None found i) [
+  | inl same ↦ (p, grind, refl, refl)
+  | inr there ↦ absurd (grind only (there.1, is))
+]
+pub fewer_same : (rows : Rows) → Fewer rows rows
+fewer_same rows i p is = (p, is, refl, refl)
+
+pub in_back : (x new : Draft) (past : Dropped) → In x (also new past) → (x ≡ new) ⊎ In x past
+in_back x new past (zero, found) = inl (grind only found)
+in_back x new past (suc at, found) = inr (at, found)
+pub amid_back : (x new : Order) (past : Sent) → Amid x (sending new past) → (x ≡ new) ⊎ Amid x past
+amid_back x new past (zero, found) = inl (grind only found)
+amid_back x new past (suc at, found) = inr (at, found)
+pub row_there : (rows : Rows) (at : ℕ) (new : Option desk-Partial) → at < length rows → row_at (set rows at new) at ≡ new
+unfolding row_at
+row_there rows at new below = rw (at_set_same rows at new below) refl
+
+-- Drafts went, and nothing else changed.
+pub shrinks : (old new : desk-Desk) (s : Sent) (d : Dropped) → Runs old s d → Fewer old.drafts new.drafts
+    → new ≡ record old { drafts = new.drafts } → Runs new s d
+shrinks old new s d known fewer is =
+  let it : desk-Desk = record old { drafts = new.drafts } in
+  let runs : Runs it s d = record {
+    tickets = known.tickets;
+    drafts = known.drafts;
+    cancelled = known.cancelled;
+    shut = λ closed at. gone at (row_at new.drafts at) refl closed;
+    given = λ at p there. let was = fewer at p there in let less = known.given at was.0 was.1 in grind;
+    unsent = λ at p there o among same. let was = fewer at p there in let differs = known.unsent at was.0 was.1 o among same in grind;
+    kept = λ at p there x among same. let was = fewer at p there in let differs = known.kept at was.0 was.1 x among same in grind;
+    single = λ at to p q one two same.
+      let was = fewer at p one in let has = fewer to q two in known.single at to was.0 has.0 was.1 has.1 (grind);
+    taken = λ gate o active.
+      let had = known.taken gate o active in
+      (had.0, had.1, had.2, had.3, had.4, had.5, λ at p there. let was = fewer at p there in let differs = had.6 at was.0 was.1 in grind);
+    waits = known.waits;
+    quiet = known.quiet;
+    births = known.births;
+  } in rw is runs
+  where
+    gone : (at : ℕ) (row : Option desk-Partial) → row_at new.drafts at ≡ row → IsShut old.gate → row_at new.drafts at ≡ None
+    gone at None there _ = there
+    gone at (Some p) there closed = let was = fewer at p there in absurd (let none = known.shut closed at in grind only (none, was.1))
+
+pub no_row : (rows : Rows) (at : ℕ) (p : desk-Partial) → IsEmpty rows → row_at rows at ≡ Some p → ⊥
+no_row rows at p none there = let nothing = none at in grind only (nothing, there)
+
+-- ---- What a gate says about old numbers
+
+-- A new birth that nobody waits for yet leaves everything on or before it.
+pub ticket_ends : (gate : desk-Gate) (stream issued birth : ℕ) (awaiting : Bool) (t : Ticket) → gate ≢ desk-Gate.Doubt → stream ≤ birth
+    → TicketSpent gate stream issued birth awaiting t → (t.stream ≤ birth) × (false ≡ true → t.stream < birth)
+ticket_ends desk-Gate.Ready _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+ticket_ends desk-Gate.Taken _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+ticket_ends desk-Gate.Sent _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+ticket_ends desk-Gate.Recovering _ _ _ _ _ _ _ spent = (spent.0, λ no. absurd (grind only (no)))
+ticket_ends desk-Gate.Doubt _ _ _ _ _ sure _ _ = absurd (sure refl)
+pub draft_ends : (gate : desk-Gate) (stream allocated birth : ℕ) (awaiting : Bool) (d : Draft) → gate ≢ desk-Gate.Doubt → stream ≤ birth
+    → DraftSpent gate stream allocated birth awaiting d → (d.stream ≤ birth) × (false ≡ true → d.stream < birth)
+draft_ends desk-Gate.Ready _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+draft_ends desk-Gate.Taken _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+draft_ends desk-Gate.Sent _ _ _ _ _ _ births spent = (grind, λ no. absurd (grind only (no)))
+draft_ends desk-Gate.Recovering _ _ _ _ _ _ _ spent = (spent.0, λ no. absurd (grind only (no)))
+draft_ends desk-Gate.Doubt _ _ _ _ _ sure _ _ = absurd (sure refl)
+
+-- What a row holds has a spent number.
+pub row_spent : (gate : desk-Gate) (stream allocated birth : ℕ) (awaiting : Bool) (d : Draft) → (IsShut gate → ⊥) → d.stream ≡ stream → d.number ≤ allocated
+    → DraftSpent gate stream allocated birth awaiting d
+row_spent desk-Gate.Ready _ _ _ _ _ _ same less = inr (same, less)
+row_spent desk-Gate.Taken _ _ _ _ _ _ same less = inr (same, less)
+row_spent desk-Gate.Sent _ _ _ _ _ _ same less = inr (same, less)
+row_spent desk-Gate.Recovering _ _ _ _ _ idle _ _ = absurd (idle tt)
+row_spent desk-Gate.Doubt _ _ _ _ _ idle _ _ = absurd (idle tt)
+
+pub draft_open : (gate : desk-Gate) (stream allocated birth : ℕ) (awaiting : Bool) (x : Draft) → gate ≡ desk-Gate.Ready
+    → DraftSpent gate stream allocated birth awaiting x → Spent x.stream x.number stream allocated
+draft_open desk-Gate.Ready _ _ _ _ _ _ spent = spent
+draft_open desk-Gate.Taken _ _ _ _ _ never _ = absurd (grind only (never))
+draft_open desk-Gate.Sent _ _ _ _ _ never _ = absurd (grind only (never))
+draft_open desk-Gate.Recovering _ _ _ _ _ never _ = absurd (grind only (never))
+draft_open desk-Gate.Doubt _ _ _ _ _ never _ = absurd (grind only (never))
+
+pub draft_is : (a b : Draft) → a.stream ≡ b.stream → a.number ≡ b.number → a ≡ b
+draft_is a b stream number = grind
+
+-- ---- Steps
+
+-- A draft was cancelled that had a row.
+pub cancels : (old new : desk-Desk) (s : Sent) (d : Dropped) (draft : Draft) (at : ℕ) (p : desk-Partial) → Runs old s d
+    → get_elem? old.drafts at ≡ Some (Some p) → p.number ≡ draft.number → draft.stream ≡ old.stream
+    → new ≡ record old { drafts = set old.drafts at None } → (WasSent draft s → ⊥) × Runs new s (also draft d)
+cancels old new s d draft at p known found number stream is =
+  let there : row_at old.drafts at ≡ Some p = row_is old.drafts at found in
+  let now = set old.drafts at None in
+  let less = known.given at p there in
+  let fewer = fewer_none old.drafts at found in
+  let rest = shrinks old (record old { drafts = now }) s d known fewer refl in
+  let runs : Runs (record old { drafts = now }) s (also draft d) = record {
+    tickets = rest.tickets;
+    drafts = rest.drafts;
+    cancelled = λ x among. elim (in_back x draft d among) [
+      | inl same ↦ rw same (row_spent old.gate old.stream old.allocated old.birth old.awaiting draft (λ closed. no_row old.drafts at p (known.shut closed) there) stream (grind only (less, number)))
+      | inr before ↦ rest.cancelled x before
+    ];
+    shut = rest.shut;
+    given = rest.given;
+    unsent = rest.unsent;
+    kept = λ i q has x among same. elim (in_back x draft d among) [
+      | inl it ↦ λ equal.
+          let was = fewer i q has in
+          let i_at : i ≡ at = known.single i at was.0 p was.1 there (grind) in
+          elim (sets_row old.drafts at None found i) [
+            | inl kept ↦ gone_there i q has i_at
+            | inr there ↦ grind only (there.1, has)
+          ]
+      | inr before ↦ rest.kept i q has x before same
+    ];
+    single = rest.single;
+    taken = λ gate o active.
+      let had = known.taken gate o active in
+      (had.0, had.1, had.2, had.3, had.4,
+        (λ among. elim (in_back o.draft draft d among) [
+          | inl same ↦ let differs = had.6 at p there in differs (grind)
+          | inr before ↦ had.5 before
+        ]), (rest.taken gate o active).6);
+    waits = rest.waits;
+    quiet = rest.quiet;
+    births = rest.births;
+  } in
+  ((λ sent. let differs = known.unsent at p there sent.0 sent.1 (grind) in differs (grind)), rw is runs)
+  where
+    gone_there : (i : ℕ) (q : desk-Partial) → row_at (set old.drafts at None) i ≡ Some q → i ≡ at → ⊥
+    gone_there i q has same = grind (row_there old.drafts at None (at_bound old.drafts at found))
+
+pub set_back : (rows : Rows) (at : ℕ) {row : Option desk-Partial} → get_elem? rows at ≡ Some row → set rows at row ≡ rows
+set_back [] at found = absurd (grind only found)
+set_back (_ ∷ _) zero found = grind only found
+set_back (x ∷ row) (suc k) found = ap (λ it. x ∷ it) (set_back row k found)
+
+-- Bytes came for a draft.
+pub fewer_set : (rows : Rows) (at : ℕ) (p new : desk-Partial) → get_elem? rows at ≡ Some (Some p) → p.number ≡ new.number → p.save ≡ new.save
+    → Fewer rows (set rows at (Some new))
+fewer_set rows at p new found number save i q is = elim (sets_row rows at (Some new) found i) [
+  | inl same ↦ (q, grind, refl, refl)
+  | inr there ↦ let it : q ≡ new = grind in (p, rw there.0 (row_is rows at found), rw it number, rw it save)
+]
+
+-- A draft was taken: it has left its row and goes out next.
+pub takes : (old new : desk-Desk) (s : Sent) (d : Dropped) (draft : Draft) (at : ℕ) (p : desk-Partial) → Runs old s d → old.gate ≡ desk-Gate.Ready
+    → get_elem? old.drafts at ≡ Some (Some p) → p.number ≡ draft.number → draft.stream ≡ old.stream
+    → new ≡ record old {
+        issued = old.issued + 1; drafts = set old.drafts at None; gate = desk-Gate.Taken;
+        active = Some (record { ticket = record { stream = old.stream; serial = old.issued + 1 }; draft = draft; save = p.save }) }
+    → Runs new s d
+takes old new s d draft at p known ready found number stream is =
+  let there : row_at old.drafts at ≡ Some p = row_is old.drafts at found in
+  let fewer = fewer_none old.drafts at found in
+  let rest = shrinks old (record old { drafts = set old.drafts at None }) s d known fewer refl in
+  let less = known.given at p there in
+  let runs : Runs (record old {
+        issued = old.issued + 1; drafts = set old.drafts at None; gate = desk-Gate.Taken;
+        active = Some (record { ticket = record { stream = old.stream; serial = old.issued + 1 }; draft = draft; save = p.save }) }) s d = record {
+    tickets = λ o among. ticket_next old.gate old.stream old.issued old.birth old.awaiting o.ticket ready (known.tickets o among);
+    drafts = λ o among. draft_open old.gate old.stream old.allocated old.birth old.awaiting o.draft ready (known.drafts o among);
+    cancelled = λ x among. draft_open old.gate old.stream old.allocated old.birth old.awaiting x ready (known.cancelled x among);
+    shut = λ no. absurd no;
+    given = rest.given;
+    unsent = rest.unsent;
+    kept = rest.kept;
+    single = rest.single;
+    taken = λ _ o active.
+      let it : o ≡ record { ticket = record { stream = old.stream; serial = old.issued + 1 }; draft = draft; save = p.save } = grind only (active) in
+      rw it (refl, refl, stream, rw (sym number) less,
+        (λ sent. let differs = known.unsent at p there sent.0 sent.1 (grind) in differs (grind)),
+        (λ among. let differs = known.kept at p there draft among stream in differs (grind)),
+        λ i q has same. elim (sets_row old.drafts at None found i) [
+          | inl kept ↦
+              let was = fewer i q has in
+              let i_at : i ≡ at = known.single i at was.0 p was.1 there (grind) in
+              grind (row_there old.drafts at None (at_bound old.drafts at found))
+          | inr gone ↦ grind only (gone.1, has)
+        ]);
+    waits = λ flying. absurd (elim (known.quiet flying) [ | inl other ↦ grind only (other, ready) | inr other ↦ grind only (other, ready) ]);
+    quiet = λ flying. absurd (elim (known.quiet flying) [ | inl other ↦ grind only (other, ready) | inr other ↦ grind only (other, ready) ]);
+    births = known.births;
+  } in rw is runs
+  where
+    ticket_next : (gate : desk-Gate) (stream issued birth : ℕ) (awaiting : Bool) (t : Ticket) → gate ≡ desk-Gate.Ready
+        → TicketSpent gate stream issued birth awaiting t → (t.stream < stream) ⊎ ((t.stream ≡ stream) × (t.serial < issued + 1))
+    ticket_next desk-Gate.Ready _ _ _ _ _ _ spent = grind
+    ticket_next desk-Gate.Taken _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_next desk-Gate.Sent _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_next desk-Gate.Recovering _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_next desk-Gate.Doubt _ _ _ _ _ never _ = absurd (grind only (never))
+
+-- It went to storage.
+pub sends : (old new : desk-Desk) (s : Sent) (d : Dropped) (o : Order) → Runs old s d → old.gate ≡ desk-Gate.Taken → old.active ≡ Some o
+    → new ≡ record old { gate = desk-Gate.Sent; in_flight = true } → IsNew o s × (In o.draft d → ⊥) × Runs new (sending o s) d
+sends old new s d o known gate active is =
+  let had = known.taken gate o active in
+  let runs : Runs (record old { gate = desk-Gate.Sent; in_flight = true }) (sending o s) d = record {
+    tickets = λ x among. elim (amid_back x o s among) [
+      | inl same ↦ rw same (inr (had.0, grind only (had.1)))
+      | inr before ↦ let spent = ticket_before old.gate old.stream old.issued old.birth old.awaiting x.ticket gate (known.tickets x before) in grind only (spent)
+    ];
+    drafts = λ x among. elim (amid_back x o s among) [
+      | inl same ↦ rw same (inr (had.2, had.3))
+      | inr before ↦ draft_taken old.gate old.stream old.allocated old.birth old.awaiting x.draft gate (known.drafts x before)
+    ];
+    cancelled = λ x among. draft_taken old.gate old.stream old.allocated old.birth old.awaiting x gate (known.cancelled x among);
+    shut = λ no. absurd no;
+    given = known.given;
+    unsent = λ i p there x among. elim (amid_back x o s among) [
+      | inl same ↦ λ _ equal. had.6 i p there (grind only (same, equal))
+      | inr before ↦ known.unsent i p there x before
+    ];
+    kept = known.kept;
+    single = known.single;
+    taken = λ no. absurd (grind only (no));
+    waits = λ _ x now. let it : x ≡ o = grind only (now, active) in rw it ((0, refl), had.0);
+    quiet = λ _. inl refl;
+    births = known.births;
+  } in
+  ((λ other among.
+      let spent = ticket_before old.gate old.stream old.issued old.birth old.awaiting other.ticket gate (known.tickets other among) in
+      ((λ same. grind only (spent, same, had.0, had.1)), λ same. had.4 (other, among, same))),
+    had.5, rw is runs)
+  where
+    ticket_before : (gate : desk-Gate) (stream issued birth : ℕ) (awaiting : Bool) (t : Ticket) → gate ≡ desk-Gate.Taken
+        → TicketSpent gate stream issued birth awaiting t → (t.stream < stream) ⊎ ((t.stream ≡ stream) × (t.serial < issued))
+    ticket_before desk-Gate.Ready _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_before desk-Gate.Taken _ _ _ _ _ _ spent = spent
+    ticket_before desk-Gate.Sent _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_before desk-Gate.Recovering _ _ _ _ _ never _ = absurd (grind only (never))
+    ticket_before desk-Gate.Doubt _ _ _ _ _ never _ = absurd (grind only (never))
+    draft_taken : (gate : desk-Gate) (stream allocated birth : ℕ) (awaiting : Bool) (x : Draft) → gate ≡ desk-Gate.Taken
+        → DraftSpent gate stream allocated birth awaiting x → Spent x.stream x.number stream allocated
+    draft_taken desk-Gate.Ready _ _ _ _ _ never _ = absurd (grind only (never))
+    draft_taken desk-Gate.Taken _ _ _ _ _ _ spent = spent
+    draft_taken desk-Gate.Sent _ _ _ _ _ never _ = absurd (grind only (never))
+    draft_taken desk-Gate.Recovering _ _ _ _ _ never _ = absurd (grind only (never))
+    draft_taken desk-Gate.Doubt _ _ _ _ _ never _ = absurd (grind only (never))
+
+-- A new draft, with a number that none had. It may take the place of the owner's last one.
+pub begins : (old new : desk-Desk) (s : Sent) (d : Dropped) (save : Save) (at : ℕ) (row : Option desk-Partial) → Runs old s d → old.gate ≡ desk-Gate.Ready
+    → get_elem? old.drafts at ≡ Some row
+    → new ≡ record old { allocated = old.allocated + 1; drafts = set old.drafts at (Some (record { number = old.allocated + 1; save = save; got = 0 })) }
+    → (WasSent (record { stream = old.stream; number = old.allocated + 1 }) s → ⊥) × (In (record { stream = old.stream; number = old.allocated + 1 }) d → ⊥) × Runs new s d
+begins old new s d save at row known ready found is =
+  let p : desk-Partial = record { number = old.allocated + 1; save = save; got = 0 } in
+  let sent_low : (o : Order) → Amid o s → Spent o.draft.stream o.draft.number old.stream old.allocated
+      = λ o among. draft_open old.gate old.stream old.allocated old.birth old.awaiting o.draft ready (known.drafts o among) in
+  let gone_low : (x : Draft) → In x d → Spent x.stream x.number old.stream old.allocated
+      = λ x among. draft_open old.gate old.stream old.allocated old.birth old.awaiting x ready (known.cancelled x among) in
+  let rows = sets_row old.drafts at (Some p) found in
+  let runs : Runs (record old { allocated = old.allocated + 1; drafts = set old.drafts at (Some p) }) s d = record {
+    tickets = known.tickets;
+    drafts = λ o among. draft_more old.gate old.stream old.allocated old.birth old.awaiting o.draft (known.drafts o among);
+    cancelled = λ x among. draft_more old.gate old.stream old.allocated old.birth old.awaiting x (known.cancelled x among);
+    shut = λ closed. absurd (open_ready old.gate ready closed);
+    given = λ i q there. elim (rows i) [
+      | inl same ↦ let less = known.given i q (rw (sym same) there) in omega (less)
+      | inr new_one ↦ grind only (new_one.1, there)
+    ];
+    unsent = λ i q there o among stream. elim (rows i) [
+      | inl same ↦ known.unsent i q (rw (sym same) there) o among stream
+      | inr new_one ↦ λ equal. let low = sent_low o among in grind only (new_one.1, there, low, stream, equal)
+    ];
+    kept = λ i q there x among stream. elim (rows i) [
+      | inl same ↦ known.kept i q (rw (sym same) there) x among stream
+      | inr new_one ↦ λ equal. let low = gone_low x among in grind only (new_one.1, there, low, stream, equal)
+    ];
+    single = λ i j q r one two equal. elim (rows i) [
+      | inl i_same ↦ elim (rows j) [
+          | inl j_same ↦ known.single i j q r (rw (sym i_same) one) (rw (sym j_same) two) equal
+          | inr j_new ↦ let less = known.given i q (rw (sym i_same) one) in absurd (grind only (less, j_new.1, two, equal))
+        ]
+      | inr i_new ↦ elim (rows j) [
+          | inl j_same ↦ let less = known.given j r (rw (sym j_same) two) in absurd (grind only (less, i_new.1, one, equal))
+          | inr j_new ↦ grind only (i_new.0, j_new.0)
+        ]
+    ];
+    taken = λ no. absurd (grind only (no, ready));
+    waits = known.waits;
+    quiet = known.quiet;
+    births = known.births;
+  } in
+  ((λ sent. let low = sent_low sent.0 sent.1 in grind only (low, sent.2)), (λ among. let low = gone_low _ among in grind only (low)), rw is runs)
+  where
+    draft_more : (gate : desk-Gate) (stream allocated birth : ℕ) (awaiting : Bool) (x : Draft)
+        → DraftSpent gate stream allocated birth awaiting x → DraftSpent gate stream (allocated + 1) birth awaiting x
+    draft_more desk-Gate.Ready _ _ _ _ _ spent = grind
+    draft_more desk-Gate.Taken _ _ _ _ _ spent = grind
+    draft_more desk-Gate.Sent _ _ _ _ _ spent = grind
+    draft_more desk-Gate.Recovering _ _ _ _ _ spent = spent
+    draft_more desk-Gate.Doubt _ _ _ _ _ _ = tt
+    open_ready : (gate : desk-Gate) → gate ≡ desk-Gate.Ready → IsShut gate → ⊥
+    open_ready desk-Gate.Ready _ closed = closed
+    open_ready desk-Gate.Taken _ closed = closed
+    open_ready desk-Gate.Sent _ closed = closed
+    open_ready desk-Gate.Recovering is _ = grind only (is)
+    open_ready desk-Gate.Doubt is _ = grind only (is)
+
+-- A service was lost. All that ever had a number is of a stream that is over once a new birth is awaited.
+pub ends : (old new : desk-Desk) (s : Sent) (d : Dropped) → Runs old s d → old.gate ≢ desk-Gate.Doubt
+    → new ≡ record old { drafts = replicate 16 None; gate = desk-Gate.Recovering; in_flight = false; awaiting = false } → Runs new s d
+ends old new s d known sure is =
+  let runs : Runs (record old { drafts = replicate 16 None; gate = desk-Gate.Recovering; in_flight = false; awaiting = false }) s d = record {
+    tickets = λ o among. ticket_ends old.gate old.stream old.issued old.birth old.awaiting o.ticket sure known.births (known.tickets o among);
+    drafts = λ o among. draft_ends old.gate old.stream old.allocated old.birth old.awaiting o.draft sure known.births (known.drafts o among);
+    cancelled = λ x among. draft_ends old.gate old.stream old.allocated old.birth old.awaiting x sure known.births (known.cancelled x among);
+    shut = λ _. no_rows 16;
+    given = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    unsent = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    kept = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    single = λ i _ p _ there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    taken = λ no. absurd (grind only (no));
+    waits = λ no. absurd (grind only (no));
+    quiet = λ no. absurd (grind only (no));
+    births = known.births;
+  } in rw is runs
+
+-- The drive is in doubt. An answer that is on its way may still come.
+pub doubts : (old new : desk-Desk) (s : Sent) (d : Dropped) (flying awaiting : Bool) → Runs old s d → (flying ≡ true → old.in_flight ≡ true)
+    → new ≡ record old { drafts = replicate 16 None; gate = desk-Gate.Doubt; in_flight = flying; awaiting = awaiting } → Runs new s d
+doubts old new s d flying awaiting known fewer is =
+  let runs : Runs (record old { drafts = replicate 16 None; gate = desk-Gate.Doubt; in_flight = flying; awaiting = awaiting }) s d = record {
+    tickets = λ _ _. tt;
+    drafts = λ _ _. tt;
+    cancelled = λ _ _. tt;
+    shut = λ _. no_rows 16;
+    given = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    unsent = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    kept = λ i p there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    single = λ i _ p _ there. absurd (no_row (replicate 16 None) i p (no_rows 16) there);
+    taken = λ no. absurd (grind only (no));
+    waits = λ flies. known.waits (fewer flies);
+    quiet = λ _. inr refl;
+    births = known.births;
+  } in rw is runs
+
+pub starts : (it : desk-Desk) (s : Sent) (d : Dropped) → OldOnly s d it.stream → it.gate ≡ desk-Gate.Ready → it.active ≡ None → it.in_flight ≡ false
+    → it.stream ≡ it.birth → IsEmpty it.drafts → Runs it s d
+starts it s d old ready idle still birth none = record {
+  tickets = λ o among. rw ready (inl ((old.0 o among).0));
+  drafts = λ o among. rw ready (inl ((old.0 o among).1));
+  cancelled = λ x among. rw ready (inl (old.1 x among));
+  shut = λ _. none;
+  given = λ i p there. absurd (no_row it.drafts i p none there);
+  unsent = λ i p there. absurd (no_row it.drafts i p none there);
+  kept = λ i p there. absurd (no_row it.drafts i p none there);
+  single = λ i _ p _ there. absurd (no_row it.drafts i p none there);
+  taken = λ never. absurd (grind only (never, ready));
+  waits = λ never. absurd (grind only (never, still));
+  quiet = λ never. absurd (grind only (never, still));
+  births = grind only (birth);
+}
+
+-- ---- Clearing what an owner has
+
+pub fewer_then : (a b c : Rows) → Fewer a b → Fewer b c → Fewer a c
+fewer_then a b c one two i p there =
+  let q = two i p there in
+  let r = one i q.0 q.1 in
+  (r.0, r.1, grind, grind)
+pub rid_none : (rows : Rows) (owner grant at : ℕ) {row : Option desk-Partial} → get_elem? rows at ≡ Some row → RidBefore rows owner grant at
+    → RidBefore (set rows at None) owner grant (at + 1)
+rid_none rows owner grant at found rid i p less there = elim (sets_row rows at None found i) [
+  | inl same ↦ elim (same_or_not i at) [
+      | inl it ↦ absurd (grind (row_there rows at None (at_bound rows at found)))
+      | inr differs ↦ rid i p (omega (less, differs)) (rw (sym same) there)
+    ]
+  | inr gone ↦ absurd (grind only (gone.1, there))
+]
+pub rid_kept : (rows : Rows) (owner grant at : ℕ) → RidBefore rows owner grant at
+    → ((p : desk-Partial) → row_at rows at ≡ Some p → p.save.owner ≡ owner → (grant ≢ 0) × (grant ≢ p.save.grant)) → RidBefore rows owner grant (at + 1)
+rid_kept rows owner grant at rid here i p less there = elim (same_or_not i at) [
+  | inl it ↦ here p (rw (sym it) there)
+  | inr differs ↦ rid i p (omega (less, differs)) there
+]
+pub rid_all : (rows : Rows) (owner grant at : ℕ) → length rows ≤ at → RidBefore rows owner grant at → HasNone rows owner grant
+unfolding row_at
+rid_all rows owner grant at long rid i p there = elim (dec_lt i at) [
+  | yes less ↦ rid i p less there
+  | no beyond ↦ absurd (grind (get_elem?-eq-none rows))
+]

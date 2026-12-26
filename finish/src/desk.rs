@@ -17,7 +17,9 @@ struct Partial {
 }
 
 /// A sum that stays right in any state, also one that can't come about.
-fn plus(a: usize, b: usize) -> usize {
+fn plus(a: usize, b: usize) -> usize
+    //@ ensures { a ≤ result }
+{
     if b > usize::MAX - a {
         return usize::MAX;
     }
@@ -41,7 +43,10 @@ pub struct Desk {
 
 impl Desk {
     /// Cold, healthy start only. Use end and reconnect for service loss.
-    pub fn new(stream: u64) -> Result<Self, Error> {
+    pub fn new(stream: u64) -> Result<Self, Error>
+        //@ ensures { (it : types.desk-Desk) → result ≡ Ok it → (it.gate ≡ types.desk-Gate.Ready) × (it.stream ≡ stream) × (it.birth ≡ stream) × (it.active ≡ None) × (it.in_flight ≡ false) × (it.awaiting ≡ false) × (stream ≢ 0) × specs.IsEmpty it.drafts }
+        //@ ensures runs { (it : types.desk-Desk) → result ≡ Ok it → (s : specs.Sent) (d : specs.Dropped) → specs.OldOnly s d stream → specs.Runs it s d }
+    {
         if stream == 0 {
             return Err(Error::Invalid);
         }
@@ -60,7 +65,11 @@ impl Desk {
 
     /// Desk loss also ends storage. Both sides use the same highest birth
     /// ever tried for the disk. Even a clean mark requires a new barrier.
-    pub fn replacement(last_birth: u64, in_doubt: bool) -> Result<Self, Error> {
+    pub fn replacement(last_birth: u64, in_doubt: bool) -> Result<Self, Error>
+        //@ ensures runs { (it : types.desk-Desk) → result ≡ Ok it → (s : specs.Sent) (d : specs.Dropped) → specs.UpToBirth s d last_birth → specs.Runs it s d }
+        //@ ensures shut { (it : types.desk-Desk) → result ≡ Ok it → (it.gate ≡ types.desk-Gate.Recovering) ⊎ (it.gate ≡ types.desk-Gate.Doubt) }
+        //@ ensures doubt { (it : types.desk-Desk) → result ≡ Ok it → in_doubt ≡ true → it.gate ≡ types.desk-Gate.Doubt }
+    {
         let mut desk = Self::new(last_birth)?;
         desk.gate = if in_doubt { Gate::Doubt } else { Gate::Recovering };
         Ok(desk)
@@ -73,7 +82,9 @@ impl Desk {
         self.stream
     }
 
-    fn ready(&self) -> Result<(), Error> {
+    fn ready(&self) -> Result<(), Error>
+        //@ ensures { result ≡ Ok tt → self.now.gate ≡ types.desk-Gate.Ready }
+    {
         match self.gate {
             Gate::Ready => Ok(()),
             Gate::Taken | Gate::Sent => Err(Error::Busy),
@@ -81,7 +92,9 @@ impl Desk {
         }
     }
 
-    fn find(&self, owner: u64, draft: Draft) -> Result<usize, Error> {
+    fn find(&self, owner: u64, draft: Draft) -> Result<usize, Error>
+        //@ ensures { (i : ℕ) → result ≡ Ok i → (draft.stream ≡ self.now.stream) × ((p : types.desk-Partial) × (specs.row_at self.now.drafts i ≡ Some p) × (p.save.owner ≡ owner) × (p.number ≡ draft.number)) }
+    {
         if self.stream != draft.stream {
             return Err(Error::Stale);
         }
@@ -124,7 +137,11 @@ impl Desk {
 
     /// Caller has authenticated this file grant and checked physical space,
     /// including the previous version. Failed replacement keeps the old draft.
-    pub fn begin(&mut self, save: Save, current: u64, space: bool) -> Result<Draft, Error> {
+    pub fn begin(&mut self, save: Save, current: u64, space: bool) -> Result<Draft, Error>
+        //@ ensures yes { (draft : types.Draft) → result ≡ Ok draft → (self.old.gate ≡ types.desk-Gate.Ready) × (current ≡ save.base) × (space ≡ true) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (specs.WasSent draft s → ⊥) × (specs.In draft d → ⊥) × specs.Runs self.new s d) }
+        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         self.ready()?;
         if !valid(save) {
             return Err(Error::Invalid);
@@ -160,7 +177,10 @@ impl Desk {
     }
 
     /// Report a staged piece. A bad piece drops only the identified draft.
-    pub fn send(&mut self, owner: u64, draft: Draft, offset: usize, size: usize) -> Result<(), Error> {
+    pub fn send(&mut self, owner: u64, draft: Draft, offset: usize, size: usize) -> Result<(), Error>
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         self.ready()?;
         let i = self.find(owner, draft)?;
         let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
@@ -175,7 +195,11 @@ impl Desk {
 
     /// Drop an unfinished save after lost pieces or a Finish never taken.
     /// Only actual removal proves NotTaken. A missing draft proves nothing.
-    pub fn cancel(&mut self, owner: u64, draft: Draft) -> Result<Report, Error> {
+    pub fn cancel(&mut self, owner: u64, draft: Draft) -> Result<Report, Error>
+        //@ ensures yes { (r : types.Report) → result ≡ Ok r → (r.draft ≡ draft) × (r.save.owner ≡ owner) × (r.evidence ≡ types.Evidence.Refused types.Reason.NotTaken) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (specs.WasSent draft s → ⊥) × specs.Runs self.new s (specs.also draft d)) }
+        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         let i = self.find(owner, draft)?;
         let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
         let Some(p) = *row else { return Err(Error::Stale) };
@@ -183,17 +207,29 @@ impl Desk {
         Ok(Report { draft, save: p.save, evidence: Evidence::Refused(Reason::NotTaken) })
     }
 
-    pub fn exit(&mut self, owner: u64) {
+    pub fn exit(&mut self, owner: u64)
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures gone { specs.HasNone self.new.drafts owner 0 }
+    {
         self.remove(owner, 0);
     }
 
-    pub fn abandon(&mut self, owner: u64, grant: u64) {
+    pub fn abandon(&mut self, owner: u64, grant: u64)
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures gone { grant ≢ 0 → specs.HasNone self.new.drafts owner grant }
+    {
         if grant != 0 {
             self.remove(owner, grant);
         }
     }
 
-    fn remove(&mut self, owner: u64, grant: u64) {
+    fn remove(&mut self, owner: u64, grant: u64)
+        //@ ensures rows { specs.Fewer self.old.drafts self.new.drafts }
+        //@ ensures rest { self.new ≡ record self.old { drafts = self.new.drafts } }
+        //@ ensures gone { specs.HasNone self.new.drafts owner grant }
+    {
         let mut i = 0;
         while i < DRAFTS {
             if let Some(row) = self.drafts.get_mut(i) {
@@ -209,7 +245,11 @@ impl Desk {
 
     /// Take the question only with the current change right, the same text
     /// and all bytes staged. From this point cancellation cannot reach it.
-    pub fn take(&mut self, owner: u64, draft: Draft, grant: u64, edits: u64) -> Result<(), Error> {
+    pub fn take(&mut self, owner: u64, draft: Draft, grant: u64, edits: u64) -> Result<(), Error>
+        //@ ensures yes { result ≡ Ok tt → (self.old.gate ≡ types.desk-Gate.Ready) × (self.new.gate ≡ types.desk-Gate.Taken) × ((o : types.Order) × (self.new.active ≡ Some o) × (o.draft ≡ draft) × (o.save.owner ≡ owner) × (o.save.grant ≡ grant) × (o.save.edits ≡ edits) × specs.WasWhole self.old.drafts o) }
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         self.ready()?;
         let i = self.find(owner, draft)?;
         let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
@@ -235,7 +275,11 @@ impl Desk {
     }
 
     /// The caller retains the order for a probe, never to send it again.
-    pub fn forward(&mut self) -> Result<Order, Error> {
+    pub fn forward(&mut self) -> Result<Order, Error>
+        //@ ensures yes { (o : types.Order) → result ≡ Ok o → (self.old.active ≡ Some o) × (self.new.active ≡ Some o) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.IsNew o s × (specs.In o.draft d → ⊥) × specs.Runs self.new (specs.sending o s) d) }
+        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         let Gate::Taken = self.gate else { return Err(Error::Blocked) };
         let Some(order) = self.active else { return Err(Error::Stale) };
         self.gate = Gate::Sent;
@@ -244,7 +288,9 @@ impl Desk {
     }
 
     /// A timeout, local status, or missing answer changes no state.
-    pub fn status(&self, owner: u64, draft: Draft) -> Option<Report> {
+    pub fn status(&self, owner: u64, draft: Draft) -> Option<Report>
+        //@ ensures { (r : types.Report) → result ≡ Some r → (r.save.owner ≡ owner) × (r.draft ≡ draft) × ((r.evidence ≡ types.Evidence.Pending) ⊎ (r.evidence ≡ types.Evidence.Doubt)) × ((o : types.Order) × (self.now.active ≡ Some o) × (r.draft ≡ o.draft) × (r.save ≡ o.save)) }
+    {
         let o = self.active?;
         if owner != o.save.owner || draft.stream != o.draft.stream || draft.number != o.draft.number {
             return None;
@@ -261,7 +307,9 @@ impl Desk {
     /// grant to read, as the header says. Verify continuity of the disk. A
     /// completed barrier excludes older work but cannot identify who wrote
     /// the bytes.
-    pub fn settled(&self, owner: u64, draft: Draft, save: Save) -> Result<Report, Error> {
+    pub fn settled(&self, owner: u64, draft: Draft, save: Save) -> Result<Report, Error>
+        //@ ensures { (r : types.Report) → result ≡ Ok r → (self.now.gate ≡ types.desk-Gate.Ready) × (draft.stream < self.now.stream) × (r.draft ≡ draft) × (r.save ≡ save) × (save.owner ≡ owner) × (r.evidence ≡ types.Evidence.Settled) }
+    {
         self.ready()?;
         if draft.stream >= self.stream {
             return Err(Error::Stale);
@@ -275,7 +323,11 @@ impl Desk {
         Ok(Report { draft, save, evidence: Evidence::Settled })
     }
 
-    pub fn receive(&mut self, answer: Answer) -> Result<Report, Error> {
+    pub fn receive(&mut self, answer: Answer) -> Result<Report, Error>
+        //@ ensures yes { (r : types.Report) → result ≡ Ok r → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (o : types.Order) × specs.Amid o s × (answer.ticket ≡ o.ticket) × (r.draft ≡ o.draft) × (r.save ≡ o.save) × (r.evidence ≡ answer.evidence) }
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         if !self.in_flight {
             return Err(Error::Stale);
         }
@@ -292,7 +344,11 @@ impl Desk {
     }
 
     /// Losing either service invalidates all drafts, but is not settlement.
-    pub fn end(&mut self) {
+    pub fn end(&mut self)
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures shut { (self.new.gate ≡ types.desk-Gate.Recovering) ⊎ (self.new.gate ≡ types.desk-Gate.Doubt) }
+    {
         self.drafts = [None; DRAFTS];
         self.in_flight = false;
         self.awaiting = false;
@@ -302,7 +358,10 @@ impl Desk {
         self.gate = Gate::Recovering;
     }
 
-    pub fn doubt(&mut self) {
+    pub fn doubt(&mut self)
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures now { self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         self.drafts = [None; DRAFTS];
         self.gate = Gate::Doubt;
     }
@@ -310,7 +369,10 @@ impl Desk {
     /// Register the replacement birth before starting its storage barrier.
     /// An interrupted barrier, even one with a delayed success, cannot
     /// speak for the next replacement.
-    pub fn expect(&mut self, birth: u64) -> Result<(), Error> {
+    pub fn expect(&mut self, birth: u64) -> Result<(), Error>
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+    {
         let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
         if self.awaiting || birth <= self.birth {
             return Err(Error::Stale);
@@ -320,7 +382,12 @@ impl Desk {
         Ok(())
     }
 
-    pub fn reconnect(&mut self, proof: Recovery) -> Result<Option<Report>, Error> {
+    pub fn reconnect(&mut self, proof: Recovery) -> Result<Option<Report>, Error>
+        //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures yes { (it : Option types.Report) → result ≡ Ok it → (self.old.awaiting ≡ true) × (proof.new ≡ self.old.birth) × (self.old.stream ≤ proof.old) }
+        //@ ensures settled { (r : types.Report) → result ≡ Ok (Some r) → (r.evidence ≡ types.Evidence.Settled) × ((o : types.Order) × (self.old.active ≡ Some o) × (r.draft ≡ o.draft) × (r.save ≡ o.save)) }
+    {
         let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
         if !self.awaiting || proof.new != self.birth || proof.old < self.stream {
             return Err(Error::Stale);

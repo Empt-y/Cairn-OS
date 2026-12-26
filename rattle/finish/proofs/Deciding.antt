@@ -1,0 +1,97 @@
+-- Desk: what each step does to what is known.
+from RattleGenerated.Prelude use ThisTarget
+mod Deciding ⦃this_target : ThisTarget⦄ where
+from Rattle.finish.types use Ticket
+from std.Logic use inl, inr
+from std.Path use refl, sym
+use Rattle.finish.crate.needs as needs
+from Rattle.finish.crate.proofs.Drafts use begins, cancels, doubts, draft_is, ends, fewer_none, fewer_same, fewer_set, no_rows, row_is, sends, set_back, sets_row, shrinks, starts, takes, fewer_then, rid_all, rid_kept, rid_none
+from Rattle.finish.specs use Fewer, row_at
+from RattleGenerated.Prelude use None, Some, false, ◌+◌, ◌≡◌
+from native.List use get_elem?, set
+
+pub desk-impl-Desk-find-returns-then-number-number {𝓁} : needs.desk-impl-Desk-find-returns-then-number-number-goal {𝓁}
+desk-impl-Desk-find-returns-then-number-number known = grind (row_is)
+pub desk-impl-Desk-new-returns {𝓁} : needs.desk-impl-Desk-new-returns-goal {𝓁}
+desk-impl-Desk-new-returns known = λ it is. (grind, grind, grind, grind, grind, grind, grind, λ i. let e = no_rows 16 i in grind)
+pub desk-impl-Desk-exit-returns-clause-runs {𝓁} : needs.desk-impl-Desk-exit-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-exit-returns-clause-runs known = λ s d before. shrinks known.args.self.old known.args.self.new s d before (grind) (grind)
+pub desk-impl-Desk-abandon-returns-clause-runs {𝓁} : needs.desk-impl-Desk-abandon-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-abandon-returns-clause-runs known = λ s d before. shrinks known.args.self.old known.args.self.new s d before (grind) (grind)
+pub desk-impl-Desk-cancel-returns-else-row-clause-wrong {𝓁} : needs.desk-impl-Desk-cancel-returns-else-row-clause-wrong-goal {𝓁}
+desk-impl-Desk-cancel-returns-else-row-clause-wrong known = λ e is. λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-cancel-returns-clause-yes {𝓁} : needs.desk-impl-Desk-cancel-returns-clause-yes-goal {𝓁}
+desk-impl-Desk-cancel-returns-clause-yes known = let hit : row_at known.args.self.old.drafts known.in_ok-i.field-0 ≡ Some known.in-Some-row.field-0 = row_is known.args.self.old.drafts known.in_ok-i.field-0 (grind) in
+    let has = known.find-i.ensures.value known.in_ok-i.field-0 (grind) in
+    let it : known.in-Some-row.field-0 ≡ has.1.0 = grind only (hit, has.1.1) in
+    λ r is.
+    (grind, (let owner = has.1.2 in grind), grind, λ s d before.
+      cancels known.args.self.old known.args.self.new s d known.args.draft known.in_ok-i.field-0 known.in-Some-row.field-0 before (grind) (grind only (it, has.1.3)) has.0 (grind))
+pub desk-impl-Desk-send-returns-else-row-clause-runs {𝓁} : needs.desk-impl-Desk-send-returns-else-row-clause-runs-goal {𝓁}
+desk-impl-Desk-send-returns-else-row-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-send-returns-then-not-fits-clause-runs {𝓁} : needs.desk-impl-Desk-send-returns-then-not-fits-clause-runs-goal {𝓁}
+desk-impl-Desk-send-returns-then-not-fits-clause-runs known = λ s d before. let there : known.args.self.new.drafts ≡ set known.args.self.old.drafts known.in_ok-i.field-0 None = grind in let found : get_elem? known.args.self.old.drafts known.in_ok-i.field-0 ≡ Some (Some known.in-Some-row.field-0) = grind in shrinks known.args.self.old known.args.self.new s d before (rw there (fewer_none known.args.self.old.drafts known.in_ok-i.field-0 found)) (grind)
+pub desk-impl-Desk-send-returns-clause-runs {𝓁} : needs.desk-impl-Desk-send-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-send-returns-clause-runs known = λ s d before. let q = record known.in-Some-row.field-0 { got = known.in-Some-row.field-0.got + known.args.size } in let there : known.args.self.new.drafts ≡ set known.args.self.old.drafts known.in_ok-i.field-0 (Some q) = grind in shrinks known.args.self.old known.args.self.new s d before (rw there (fewer_set known.args.self.old.drafts known.in_ok-i.field-0 known.in-Some-row.field-0 q (grind) refl refl)) (grind)
+pub desk-impl-Desk-take-returns-else-row-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-else-row-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-else-row-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-take-returns-then-grant-grant-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-then-grant-grant-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-then-grant-grant-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-take-returns-then-edits-edits-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-then-edits-edits-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-then-edits-edits-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-take-returns-then-got-bytes-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-then-got-bytes-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-then-got-bytes-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-take-returns-then-issued-eq18446744073709551615-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-then-issued-eq18446744073709551615-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-then-issued-eq18446744073709551615-clause-runs known = λ s d before. let same : known.args.self.new ≡ known.args.self.old = grind (set_back) in rw same before
+pub desk-impl-Desk-take-returns-clause-yes {𝓁} : needs.desk-impl-Desk-take-returns-clause-yes-goal {𝓁}
+desk-impl-Desk-take-returns-clause-yes known = let hit : row_at known.args.self.old.drafts known.in_ok-i.field-0 ≡ Some known.in-Some-row.field-0 = row_is known.args.self.old.drafts known.in_ok-i.field-0 (grind) in
+    let has = known.find-i.ensures.value known.in_ok-i.field-0 (grind) in
+    let it : known.in-Some-row.field-0 ≡ has.1.0 = grind only (hit, has.1.1) in
+    let owner = has.1.2 in let number = has.1.3 in
+    let ticket : Ticket = record { stream = known.args.self.old.stream; serial = known.args.self.old.issued + 1 } in
+    λ is. (grind, grind, (record { ticket = ticket; draft = known.args.draft; save = known.in-Some-row.field-0.save }, grind, refl, grind, grind, grind,
+      (known.in_ok-i.field-0, known.in-Some-row.field-0, hit, refl, grind, grind)))
+pub desk-impl-Desk-take-returns-clause-runs {𝓁} : needs.desk-impl-Desk-take-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-take-returns-clause-runs known = let hit : row_at known.args.self.old.drafts known.in_ok-i.field-0 ≡ Some known.in-Some-row.field-0 = row_is known.args.self.old.drafts known.in_ok-i.field-0 (grind) in
+    let has = known.find-i.ensures.value known.in_ok-i.field-0 (grind) in
+    let it : known.in-Some-row.field-0 ≡ has.1.0 = grind only (hit, has.1.1) in
+    λ s d before. takes known.args.self.old known.args.self.new s d known.args.draft known.in_ok-i.field-0 known.in-Some-row.field-0 before (grind) (grind) (let number = has.1.3 in grind) has.0 (grind)
+pub desk-impl-Desk-forward-returns-clause-yes {𝓁} : needs.desk-impl-Desk-forward-returns-clause-yes-goal {𝓁}
+desk-impl-Desk-forward-returns-clause-yes known = λ o is. (grind, grind, λ s d before. sends known.args.self.old known.args.self.new s d o before (grind) (grind) (grind))
+pub desk-impl-Desk-begin-returns-clause-yes {𝓁} : needs.desk-impl-Desk-begin-returns-clause-yes-goal {𝓁}
+desk-impl-Desk-begin-returns-clause-yes known = λ draft is. (grind, grind, grind, λ s d before. let new : draft ≡ record { stream = known.args.self.old.stream; number = known.args.self.old.allocated + 1 } = grind in rw new (begins known.args.self.old known.args.self.new s d known.args.save known.loop-i.free known.in-Some-get_mut.field-0.old before (grind) (grind) (grind)))
+pub desk-impl-Desk-receive-returns-clause-yes {𝓁} : needs.desk-impl-Desk-receive-returns-clause-yes-goal {𝓁}
+desk-impl-Desk-receive-returns-clause-yes known = λ r is s d before.
+    let o = known.in-Some.field-0 in
+    let had = before.waits (grind) o (grind) in
+    let stream = had.1 in
+    (o, had.0, grind, grind, grind, grind)
+pub desk-impl-Desk-end-returns-in-Doubt-clause-runs {𝓁} : needs.desk-impl-Desk-end-returns-in-Doubt-clause-runs-goal {𝓁}
+desk-impl-Desk-end-returns-in-Doubt-clause-runs known = λ s d before. doubts known.args.self.old known.args.self.new s d false false before (λ no. absurd (grind only (no))) (grind)
+pub desk-impl-Desk-end-returns-clause-runs {𝓁} : needs.desk-impl-Desk-end-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-end-returns-clause-runs known = λ s d before. ends known.args.self.old known.args.self.new s d before (grind) (grind)
+pub desk-impl-Desk-doubt-returns-clause-runs {𝓁} : needs.desk-impl-Desk-doubt-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-doubt-returns-clause-runs known = λ s d before. doubts known.args.self.old known.args.self.new s d known.args.self.old.in_flight known.args.self.old.awaiting before (λ is. is) (grind)
+pub desk-impl-Desk-new-returns-clause-runs {𝓁} : needs.desk-impl-Desk-new-returns-clause-runs-goal {𝓁}
+desk-impl-Desk-new-returns-clause-runs known = λ it is s d old. starts it s d (let same : it.stream ≡ known.args.stream = grind in rw same old) (grind) (grind) (grind) (grind) (λ i. let e = no_rows 16 i in grind)
+pub desk-impl-Desk-remove-loop-i-preserved {𝓁} : needs.desk-impl-Desk-remove-loop-i-preserved-goal {𝓁}
+desk-impl-Desk-remove-loop-i-preserved known = let loop = known.loop-i.invariant in elim known.after-match-get_mut.branch [
+  | inl way ↦ elim way.after-match-row.branch [
+      | inl has ↦
+          let hit : row_at known.loop-i.self-drafts known.loop-i.i ≡ Some has.in-Some-row.field-0 = row_is known.loop-i.self-drafts known.loop-i.i (grind) in
+          elim has.after-if-owner-owner.branch [
+          | inl gone ↦
+              let found : get_elem? known.loop-i.self-drafts known.loop-i.i ≡ Some way.in-Some.field-0.old = grind in
+              let same : known.borrow-get_mut.new ≡ set known.loop-i.self-drafts known.loop-i.i None = grind in
+              rw (same, known.i.is) (grind, refl, fewer_then known.args.self.old.drafts known.loop-i.self-drafts (set known.loop-i.self-drafts known.loop-i.i None) loop.2 (fewer_none known.loop-i.self-drafts known.loop-i.i found),
+                rid_none known.loop-i.self-drafts known.args.owner known.args.grant known.loop-i.i found loop.3)
+          | inr other ↦ let same : known.borrow-get_mut.new ≡ known.loop-i.self-drafts = grind (set_back) in rw (same, known.i.is) (grind, refl, loop.2, rid_kept known.loop-i.self-drafts known.args.owner known.args.grant known.loop-i.i loop.3 (λ p there owner. grind))
+        ]
+      | inr none ↦
+          let hit : row_at known.loop-i.self-drafts known.loop-i.i ≡ None = row_is known.loop-i.self-drafts known.loop-i.i (grind) in
+          let same : known.borrow-get_mut.new ≡ known.loop-i.self-drafts = grind (set_back) in rw (same, known.i.is) (grind, refl, loop.2, rid_kept known.loop-i.self-drafts known.args.owner known.args.grant known.loop-i.i loop.3 (λ p there owner. absurd (grind only (hit, there))))
+    ]
+  | inr way ↦ absurd (grind)
+]
+pub desk-impl-Desk-remove-returns-clause-gone {𝓁} : needs.desk-impl-Desk-remove-returns-clause-gone-goal {𝓁}
+desk-impl-Desk-remove-returns-clause-gone known = let loop = known.loop-i.invariant in let same : known.args.self.new.drafts ≡ known.loop-i.self-drafts = grind in rw same (rid_all known.loop-i.self-drafts known.args.owner known.args.grant known.loop-i.i (grind) loop.3)

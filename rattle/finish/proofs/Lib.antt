@@ -1,6 +1,9 @@
 -- The automatic prover does what it can. The other rules are what it knows of `get` and of lists.
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, has_some
+pub mod Deciding
+pub mod Drafts
 pub mod Lemmas
+pub mod Progress
 pub mod Storing
 pub ruleset default_tactic = (auto, with_elements, with_lists, at_bound, at_front, has_some)

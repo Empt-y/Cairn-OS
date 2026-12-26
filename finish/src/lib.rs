@@ -223,7 +223,9 @@ impl Report {
 
     /// Desk knows the work ended but the original answer never reached edit.
     /// Use only after an ordered status or recovery, never after a timeout.
-    pub fn without_attribution(self) -> Self {
+    pub fn without_attribution(self) -> Self
+        //@ ensures { (result.draft ≡ self.draft) × (result.save ≡ self.save) × specs.Weaker self.evidence result.evidence }
+    {
         let evidence = match self.evidence {
             Evidence::Confirmed(_) | Evidence::Refused(_) => Evidence::Settled,
             other => other,
@@ -232,7 +234,9 @@ impl Report {
     }
 
     /// First matching row. Established outcomes survive a later drive fault.
-    pub fn row(self, drive_in_doubt: bool, target: Target) -> Row {
+    pub fn row(self, drive_in_doubt: bool, target: Target) -> Row
+        //@ ensures { specs.Means result self drive_in_doubt target }
+    {
         match self.evidence {
             Evidence::Confirmed(rev) => return Row::Saved(rev),
             Evidence::Refused(reason) => return Row::NotSaved(reason),
@@ -262,11 +266,15 @@ impl Report {
         }
     }
 
-    fn matches(self, draft: Draft, file: u64) -> bool {
+    fn matches(self, draft: Draft, file: u64) -> bool
+        //@ ensures { result ≡ true → (file ≡ self.save.file) × (draft ≡ self.draft) }
+    {
         file == self.save.file && draft.stream == self.draft.stream && draft.number == self.draft.number
     }
 
-    pub fn dirty(self, edits: u64, drive_in_doubt: bool, target: Target) -> bool {
+    pub fn dirty(self, edits: u64, drive_in_doubt: bool, target: Target) -> bool
+        //@ ensures { result ≡ false → (edits ≡ self.save.edits) × ((n : ℕ) × (specs.Means (types.Row.Saved n) self drive_in_doubt target ⊎ specs.Means (types.Row.OnDisk n) self drive_in_doubt target)) }
+    {
         if edits != self.save.edits {
             return true;
         }

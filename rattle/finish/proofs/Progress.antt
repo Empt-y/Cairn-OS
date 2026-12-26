@@ -1,0 +1,7 @@
+-- What the loops of `finish/src` have done so far. Nothing outside the proofs relies on these.
+from Rattle.finish.specs use Rows, row_at
+from Rattle.finish.types use desk-Partial
+from RattleGenerated.Prelude use Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌
+
+abbrev pub RidBefore : Rows → ℕ → ℕ → ℕ → Type 0
+RidBefore rows owner grant before = (at : ℕ) (p : desk-Partial) → at < before → row_at rows at ≡ Some p → p.save.owner ≡ owner → (grant ≢ 0) × (grant ≢ p.save.grant)

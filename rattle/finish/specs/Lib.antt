@@ -1,5 +1,5 @@
 -- What the claims in `finish/src` say, written for people to read. A claim is only worth what this file says.
-from Rattle.finish.types use Answer, Evidence, Ticket, storage-Stage, storage-Storage
+from Rattle.finish.types use Answer, Draft, Evidence, Order, Report, Row, Target, Ticket, desk-Desk, desk-Gate, desk-Partial, storage-Stage, storage-Storage
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌
 from std.List use ◌∷◌
 from native.List use get_elem?
@@ -77,3 +77,122 @@ pub record Knows (it : storage-Storage) (published refused : Past) : Type 0 wher
 -- Nothing that anybody asks for ends a doubt.
 abbrev pub StaysInDoubt : storage-Storage → storage-Storage → Type 0
 StaysInDoubt old new = old.stage ≡ storage-Stage.Doubt → new.stage ≡ storage-Stage.Doubt
+
+-- ---- Desk: what it holds, and what it sent
+
+abbrev pub Rows : Type 0
+Rows = List (Option desk-Partial)
+-- The draft in a row, if there is one.
+abbrev pub or_none : Option (Option desk-Partial) → Option desk-Partial
+or_none None = None
+or_none (Some row) = row
+unfoldable pub row_at : Rows → ℕ → Option desk-Partial
+row_at rows at = or_none (get_elem? rows at)
+abbrev pub IsEmpty : Rows → Type 0
+IsEmpty rows = (at : ℕ) → row_at rows at ≡ None
+-- What is there now was there before, for the same save. Only the count of bytes may be another.
+abbrev pub Fewer : Rows → Rows → Type 0
+Fewer old new = (at : ℕ) (p : desk-Partial) → row_at new at ≡ Some p
+    → (q : desk-Partial) × (row_at old at ≡ Some q) × (q.number ≡ p.number) × (q.save ≡ p.save)
+-- Nothing is left of this owner's, or of what it began with this right. 0 stands for any right.
+abbrev pub HasNone : Rows → ℕ → ℕ → Type 0
+HasNone rows owner grant = (at : ℕ) (p : desk-Partial) → row_at rows at ≡ Some p → p.save.owner ≡ owner → (grant ≢ 0) × (grant ≢ p.save.grant)
+-- All bytes of this save had come.
+abbrev pub WasWhole : Rows → Order → Type 0
+WasWhole rows order = (at : ℕ) × (p : desk-Partial) × (row_at rows at ≡ Some p) × (p.save ≡ order.save) × (p.number ≡ order.draft.number) × (p.got ≡ p.save.bytes)
+
+-- The proofs carry two lists along here too: all orders that ever went to storage, and all drafts that were
+-- cancelled, which is what desk itself says "not saved" about.
+abbrev pub Sent : Type 0
+Sent = List Order
+abbrev pub Dropped : Type 0
+Dropped = List Draft
+abbrev pub Amid : Order → Sent → Type 0
+Amid order sent = (at : ℕ) × (get_elem? sent at ≡ Some order)
+abbrev pub In : Draft → Dropped → Type 0
+In draft dropped = (at : ℕ) × (get_elem? dropped at ≡ Some draft)
+abbrev pub sending : Order → Sent → Sent
+sending order sent = order ∷ sent
+abbrev pub also : Draft → Dropped → Dropped
+also draft dropped = draft ∷ dropped
+abbrev pub WasSent : Draft → Sent → Type 0
+WasSent draft sent = (order : Order) × Amid order sent × (order.draft ≡ draft)
+-- Neither its ticket nor its draft was ever sent.
+abbrev pub IsNew : Order → Sent → Type 0
+IsNew order sent = (other : Order) → Amid other sent → (other.ticket ≢ order.ticket) × (other.draft ≢ order.draft)
+
+-- Everything is from streams before this one, or up to it.
+abbrev pub OldOnly : Sent → Dropped → ℕ → Type 0
+OldOnly sent dropped stream = ((o : Order) → Amid o sent → (o.ticket.stream < stream) × (o.draft.stream < stream))
+    × ((draft : Draft) → In draft dropped → draft.stream < stream)
+abbrev pub UpToBirth : Sent → Dropped → ℕ → Type 0
+UpToBirth sent dropped birth = ((o : Order) → Amid o sent → (o.ticket.stream ≤ birth) × (o.draft.stream ≤ birth))
+    × ((draft : Draft) → In draft dropped → draft.stream ≤ birth)
+
+-- Which numbers can't come again, on this stream or on an older one.
+abbrev pub Spent : ℕ → ℕ → ℕ → ℕ → Type 0
+Spent stream number now last = (stream < now) ⊎ ((stream ≡ now) × (number ≤ last))
+abbrev pub TicketSpent : desk-Gate → ℕ → ℕ → ℕ → Bool → Ticket → Type 0
+TicketSpent desk-Gate.Ready stream issued _ _ t = Spent t.stream t.serial stream issued
+TicketSpent desk-Gate.Taken stream issued _ _ t = (t.stream < stream) ⊎ ((t.stream ≡ stream) × (t.serial < issued))
+TicketSpent desk-Gate.Sent stream issued _ _ t = Spent t.stream t.serial stream issued
+TicketSpent desk-Gate.Recovering _ _ birth awaiting t = (t.stream ≤ birth) × (awaiting ≡ true → t.stream < birth)
+TicketSpent desk-Gate.Doubt _ _ _ _ _ = ⊤
+abbrev pub DraftSpent : desk-Gate → ℕ → ℕ → ℕ → Bool → Draft → Type 0
+DraftSpent desk-Gate.Ready stream allocated _ _ d = Spent d.stream d.number stream allocated
+DraftSpent desk-Gate.Taken stream allocated _ _ d = Spent d.stream d.number stream allocated
+DraftSpent desk-Gate.Sent stream allocated _ _ d = Spent d.stream d.number stream allocated
+DraftSpent desk-Gate.Recovering _ _ birth awaiting d = (d.stream ≤ birth) × (awaiting ≡ true → d.stream < birth)
+DraftSpent desk-Gate.Doubt _ _ _ _ _ = ⊤
+
+-- While it recovers or is in doubt it holds no drafts.
+abbrev pub IsShut : desk-Gate → Type 0
+IsShut desk-Gate.Ready = ⊥
+IsShut desk-Gate.Taken = ⊥
+IsShut desk-Gate.Sent = ⊥
+IsShut desk-Gate.Recovering = ⊤
+IsShut desk-Gate.Doubt = ⊤
+
+-- What is always so between desk and these two lists.
+pub record Runs (it : desk-Desk) (sent : Sent) (dropped : Dropped) : Type 0 where
+  pub tickets : (o : Order) → Amid o sent → TicketSpent it.gate it.stream it.issued it.birth it.awaiting o.ticket
+  pub drafts : (o : Order) → Amid o sent → DraftSpent it.gate it.stream it.allocated it.birth it.awaiting o.draft
+  pub cancelled : (d : Draft) → In d dropped → DraftSpent it.gate it.stream it.allocated it.birth it.awaiting d
+  pub shut : IsShut it.gate → IsEmpty it.drafts
+  -- Each draft has a number of its own, which no order and no cancelled draft of this stream had.
+  pub given : (at : ℕ) (p : desk-Partial) → row_at it.drafts at ≡ Some p → p.number ≤ it.allocated
+  pub unsent : (at : ℕ) (p : desk-Partial) → row_at it.drafts at ≡ Some p → (o : Order) → Amid o sent → o.draft.stream ≡ it.stream → o.draft.number ≢ p.number
+  pub kept : (at : ℕ) (p : desk-Partial) → row_at it.drafts at ≡ Some p → (d : Draft) → In d dropped → d.stream ≡ it.stream → d.number ≢ p.number
+  pub single : (at to : ℕ) (p q : desk-Partial) → row_at it.drafts at ≡ Some p → row_at it.drafts to ≡ Some q → p.number ≡ q.number → at ≡ to
+  -- What was taken goes out next, once, and is none of these.
+  pub taken : it.gate ≡ desk-Gate.Taken → (o : Order) → it.active ≡ Some o → (o.ticket.stream ≡ it.stream) × (o.ticket.serial ≡ it.issued)
+      × (o.draft.stream ≡ it.stream) × (o.draft.number ≤ it.allocated) × (WasSent o.draft sent → ⊥) × (In o.draft dropped → ⊥)
+      × ((at : ℕ) (p : desk-Partial) → row_at it.drafts at ≡ Some p → p.number ≢ o.draft.number)
+  -- An answer is waited for only for an order that was sent.
+  pub waits : it.in_flight ≡ true → (o : Order) → it.active ≡ Some o → Amid o sent × (o.ticket.stream ≡ it.stream)
+  pub quiet : it.in_flight ≡ true → (it.gate ≡ desk-Gate.Sent) ⊎ (it.gate ≡ desk-Gate.Doubt)
+  pub births : it.stream ≤ it.birth
+
+-- ---- What Cairn may say
+
+-- A report that no longer names an author says less, never more. Work that may still run stays "pending", and doubt stays.
+abbrev pub Weaker : Evidence → Evidence → Type 0
+Weaker (Evidence.Confirmed _) now = now ≡ Evidence.Settled
+Weaker (Evidence.Refused _) now = now ≡ Evidence.Settled
+Weaker Evidence.Pending now = now ≡ Evidence.Pending
+Weaker Evidence.Doubt now = now ≡ Evidence.Doubt
+Weaker Evidence.Settled now = now ≡ Evidence.Settled
+
+-- All work on this save is over, the drive isn't in doubt, and this very file was read back.
+abbrev pub Compared : Report → Bool → Target → ℕ → Bool → Type 0
+Compared it doubt target revision equal = (it.evidence ≡ Evidence.Settled) × (doubt ≡ false) × (revision ≢ 0)
+    × (target ≡ Target.Verified it.draft it.save.file revision equal)
+abbrev pub Means : Row → Report → Bool → Target → Type 0
+Means (Row.Saved n) it _ _ = it.evidence ≡ Evidence.Confirmed n
+Means (Row.NotSaved why) it _ _ = it.evidence ≡ Evidence.Refused why
+Means Row.Doubt _ _ _ = ⊤
+Means Row.Pending it _ _ = it.evidence ≡ Evidence.Pending
+Means (Row.OnDisk n) it doubt target = Compared it doubt target n true
+Means Row.Earlier it doubt target = Compared it doubt target it.save.base false
+Means Row.Changed it doubt target = (n : ℕ) × (n ≢ it.save.base) × Compared it doubt target n false
+Means Row.Deleted it doubt target = (it.evidence ≡ Evidence.Settled) × (doubt ≡ false) × (target ≡ Target.Deleted it.draft it.save.file)
