@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -44,6 +44,14 @@ def filing(): crate("filing")
 def heap(): crate("heap")
 @part
 def lines(): crate("lines")
+@part
+def permits(): crate("permits")
+@part
+def text(): crate("text")
+@part
+def terminal(): crate("terminal")
+@part
+def editor(): crate("editor")
 @part
 def zstd(): crate("zstd")
 
@@ -64,6 +72,20 @@ def apps():
         for line in ("clear", "hello", "clock", "status"): vm.run(line)
         vm.picture(picture)
     vm.send("off\r"); time.sleep(3); check("turns the computer off", vm.process.poll() == 0, vm.process.poll()); vm.close()
+
+@part
+def edit():
+    vm = VM(); vm.run("hello")
+    def shows(name, pattern): check(name, *vm.shows(pattern))
+    vm.send("edit\r"); shows("the editor shows its text", r"\AThis is a practice text\.$")
+    vm.send("Hi!"); shows("what is typed is on the screen", r"\AHi!This is a practice text\.$[\s\S]*^Line 1 Col 4  changed")
+    vm.keys("down", "end", "x", "home", "delete"); shows("the keys of a real keyboard work", r"^othing you change here is kept\.x$[\s\S]*^Line 2 Col 1 ")
+    vm.send("\x11"); shows("it asks before changes are lost", r"^Leave\? Your changes are not kept\. y/n")
+    vm.send("n"); shows("and goes on after a no", r"\AHi!This[\s\S]*^Line 2 Col 1  changed")
+    vm.send("\x11"); vm.shows("^Leave"); vm.send("y"); out = vm.until(); check("it leaves after a yes", "Nothing was kept" in out, out[-300:])
+    found, now = vm.shows(r"^>$"); check("and takes its text off the screen", found and "practice text" not in now, now)
+    vm.send("edit\r"); vm.shows(r"\AThis is"); vm.send("\x03"); vm.until(); check("Ctrl+C ends it, and the shell goes on", "Hello!" in vm.run("hello"))
+    found, now = vm.shows(r"Hello!"); check("in plain letters again", found and "practice text" not in now, now); vm.close()
 
 @part
 def services():
@@ -94,6 +116,7 @@ def attacks():
         check(f"attack '{attack}' ends that app only", reason in out and "Still here" not in out, out)
     out = vm.run("breakout slots"); check("attack 'slots' gets nothing", "\n0 of them worked" in "\n" + out, out)
     out = vm.run("breakout pointer"); check("attack 'pointer' fools nothing", "fooled 0 times" in out, out)
+    out = vm.run("breakout rows"); check("attack 'rows' draws nothing it may not", "fooled 0 times" in out and "drew 0 of them" in out and "Mine: true" in out, out)
     vm.run("breakout leftovers"); out = vm.run("breakout leftovers")
     check("an app finds nothing in the processor from the one before", "I found [0, 0, 0, 0]" in out, out); vm.close()
     vm = VM(syscall=True); out = vm.run("breakout syscall", "y")
@@ -214,6 +237,13 @@ def files():
                           "files Photos": "0 folders, 2 files, 1 link",
                           "show Odd/broken.txt": "damaged on the disk", "show Odd/hidden.txt": "It took a while to find this", "show Odd/empty.txt": "is empty", "files Odd/empty folder": "is empty", "start files": "needs the keyboard", "samples": "works for other apps"}.items():
         out = vm.run(command); check(f"'{command}' is explained", re.search(text, out), out)
+    out = vm.run("files Odd/torn"); check("a folder is shown with what can be read of it", all(s in out for s in ("before.txt", "after.txt", "Part of this folder can't be read", "1 more has a name that Cairn can't use")), out)
+    out = vm.run("show Odd/torn/after.txt"); check("and what comes after the gap can be opened", "After the gap" in out, out)
+    out = vm.run("show Odd/torn/else.txt"); check("what may be in the gap isn't said to be missing", "part of that folder can't be read" in out and "There is no" not in out, out)
+    out = vm.run("show Odd/torn/caf?.txt", "n"); check("where others may be missing, a name that isn't certain is only taken after a question", "there may be others that look like Odd/torn/caf?.txt" in out and "another one in the gap" not in out, out)
+    check("and then it is", "There may be another one in the gap" in vm.run("show Odd/torn/caf?.txt", "y"))
+    out = vm.run("show Odd/strange/letter.txt"); check("a name that Cairn can't use may be what was meant", "There is no letter.txt in Odd/strange. One thing there has a name that Cairn can't use" in out, out)
+    out = vm.run("check Odd/torn"); check("and nobody says that all of it was read", "I read 3 files" in out and "part of this folder can't be read" in out and "Part of 1 folder can't be read" in out and "All of it can be read" not in out and "1 not read, because Cairn can't use the name" in out, out)
     vm.send("files Odd\r"); out = vm.until()
     check("one damaged file doesn't hide the others", re.search(r"damaged.*broken.txt", out) and "empty.txt" in out and "1 of them can't be read" in out, out)
     check("no name can clear the screen or fill it", "\x0c" not in out and "??all is lost" in out and "stop everything" not in out, out)
@@ -225,7 +255,7 @@ def files():
     out = vm.run("check Photos"); check("every byte is right", all(s in out for s in photos()), out)
     out = vm.run("check /", "n"); check("all files are only given after a question", "including all your files" in out and "I read" not in out, out)
     out = vm.run("check /", "y", limit=60); check("and each time", "including all your files" in out and "bottom.txt" in out, out[-600:])
-    check("a folder that is in itself comes to an end", "than I go into" in out and "All of it can be read" not in out and "2 can't be read" not in out, out[-600:]); vm.close()
+    check("a folder that is in itself comes to an end", "than I go into" in out and "All of it can be read" not in out and "1 can't be read" in out and "Part of 1 folder can't be read" in out, out[-600:]); vm.close()
 
 def photos():
     "Checksums of the pictures in apps/samples."
@@ -239,10 +269,15 @@ def folders():
     "An app that was given a folder can't get at anything else, and what it was given ends with it."
     vm = VM(); out = vm.run("snoop Photos", "y"); check("an app finds no way out of its folder", "no way out" in out and "failed" not in out, out)
     out = vm.run("snoop Photos"); check("what it passed on is of no use after it", "of no use now" in out and "failed" not in out, out)
+    for name, path in (("names", "Photos"), ("file", "Welcome.txt"), ("about", "Photos"), ("about", "Welcome.txt")):
+        out = vm.run(f"snoop-{name} {path}"); check(f"an app that takes '{name}' can do no more with {path}", "no more than I was given" in out and "failed" not in out, out)
     vm.run("start snoop Photos"); time.sleep(1); out = vm.run("snoop Photos"); check("nor after it ran in the background", "of no use now" in out and "failed" not in out, out)
-    vm.run("files"); before = numbers(vm)
-    for _ in range(8): out = vm.run("snoop Photos")
-    after = numbers(vm); check("nothing is left behind, however often", "no way out" in out and before[0] - after[0] < 40, (before, after, out))
+    # The first rounds leave lists with spare room. Another one must add nothing, not even a page.
+    rounds = []
+    for _ in range(3):
+        for _ in range(8): out = vm.run("snoop Photos")
+        rounds.append(numbers(vm))
+    check("nothing is left behind, however often", "no way out" in out and rounds[1] and rounds[1] == rounds[2], (rounds, out))
     # Apps that have ended make room by themselves, and those that run don't cost anyone their files.
     for _ in range(70): out = vm.run("start hello")
     check("apps that ended in the background leave room", "There isn't room" not in out and "no way out" in vm.run("snoop Photos"), out)
@@ -260,6 +295,7 @@ def disk():
     image, data, total = disk_image(); vm = VM(disk=image.name)
     out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
     check("and says each time that it can read all files", "including all your files" in vm.run("drive", "n") and "wasn't allowed" in vm.run("drive", "n"))
+    check("only a driver is said to be able to erase the disk", "erase everything" in vm.run("rogue", "n") and "erase" not in vm.run("drive", "n"))
     out = vm.run("drive 0", "y"); check("reads a block", "This is block ze" in out, out)
     out = vm.run("drive 512", "y"); check("a block past the end is refused", "no such block" in out, out)
     out = vm.run("drive check", "y", limit=60); check("every byte of the drive is right", total in out, out); vm.close()

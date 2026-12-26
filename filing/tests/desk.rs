@@ -20,11 +20,12 @@ impl Tree for Sample {
     fn target(&mut self, id: u64) -> Result<String, Problem> {
         if let Node::Link(to) = self.nodes[id as usize] { Ok(to.into()) } else { Err(Problem::Damaged) }
     }
-    fn list(&mut self, id: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> {
+    fn list(&mut self, id: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
         let Node::Folder(e) = &self.nodes[id as usize] else { panic!("the desk let a list of something else through") };
-        for (name, id) in e.iter().filter(|(n, _)| n.as_str() > after) {
+        // There are gaps between the places.
+        for (place, (name, id)) in (10..).step_by(10).zip(e).skip_while(|(place, _)| *place <= after) {
             let kind = match self.nodes[*id as usize] { Node::Folder(_) => Kind::Folder, Node::Link(_) => Kind::Link, _ => Kind::File };
-            if !each(name, kind, *id) { break }
+            if !each(place, Seen::Entry(name, kind)) { break }
         }
         Ok(())
     }
@@ -93,12 +94,12 @@ impl Service {
     }
     fn read(&mut self, line: u64) -> Result<Vec<u8>, Problem> { self.ask(line, Question::Read { offset: 0, length: usize::MAX }).map(|a| a.0) }
     fn names(&mut self, line: u64) -> Result<Vec<Entry>, Problem> {
-        let (mut all, mut after) = (Vec::new(), String::new());
+        let (mut all, mut after) = (Vec::new(), 0);
         loop {
-            let l = Listing::parse(&self.ask(line, Question::List { after: &after, sizes: true })?.0).unwrap();
+            let l = Listing::parse(&self.ask(line, Question::List { after, sizes: true })?.0).unwrap();
             all.extend(l.entries);
-            if !l.more { return Ok(all) }
-            after = all.last().unwrap().name.clone();
+            if l.next == 0 { return Ok(all) }
+            after = l.next;
         }
     }
 }
@@ -211,18 +212,21 @@ fn lists_come_in_pieces_and_whole() {
     let names = s.names(many).unwrap();
     assert_eq!(names.len(), 200);
     assert!(names.iter().enumerate().all(|(i, e)| e.about.unwrap().size == i as u64 && e.problem.is_none()));
-    let first = s.ask(many, Question::List { after: "", sizes: false }).unwrap().0;
+    let first = s.ask(many, Question::List { after: 0, sizes: false }).unwrap().0;
     assert!(first.len() < ROOM && Listing::parse(&first).unwrap().entries.len() == 64);
     // With sizes it takes the reader longer, so it stops sooner, each time anew.
-    for after in ["", "050"] {
+    for after in [0, 505] {
         let part = Listing::parse(&s.ask(many, Question::List { after, sizes: true }).unwrap().0).unwrap();
-        assert!(part.more && part.entries.len() == 10, "{}", part.entries.len());
+        assert!(part.next != 0 && part.entries.len() == 10, "{}", part.entries.len());
     }
     let photos = s.open(top, "Photos").unwrap();
     let broken = s.names(photos).unwrap().into_iter().find(|e| e.name == "broken").unwrap();
     assert!(broken.problem == Some(Problem::Damaged) && broken.about.is_none());
-    // A list that says there is more, but gives nothing to go on from, would never end.
-    assert_eq!(Listing::parse(&[1]), None);
+    // "..", "up/down" and "." are no names. They are counted and not given.
+    let list = Listing::parse(&s.ask(photos, Question::List { after: 0, sizes: false }).unwrap().0).unwrap();
+    assert_eq!((list.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), list.left_out), (vec!["broken", "cat", "link"], 3));
+    assert_eq!(Listing::parse(&[0; 12]), None);
+    assert!(Listing::parse(&[0; 13]).is_some_and(|l| l.entries.is_empty() && l.next == 0 && l.lost.is_none()));
 }
 
 #[test]
@@ -238,20 +242,30 @@ fn names_that_are_too_long_are_counted() {
     let (mut s, top) = Service::with(tree);
     let photos = s.open(top, "Photos").unwrap();
     for sizes in [false, true] {
-        let (mut after, mut seen, mut left_out) = (String::new(), 0, 0);
+        let (mut after, mut seen, mut left_out) = (0, 0, 0);
         loop {
-            let l = Listing::parse(&s.ask(photos, Question::List { after: &after, sizes }).unwrap().0).unwrap();
+            let l = Listing::parse(&s.ask(photos, Question::List { after, sizes }).unwrap().0).unwrap();
             seen += l.entries.len(); left_out += l.left_out;
-            if !l.more { break }
-            after = l.entries.last().unwrap().name.clone();
+            if l.next == 0 { break }
+            after = l.next;
         }
         assert_eq!((seen, left_out), (131, 6));
     }
     assert!(s.open(photos, &longest).is_ok());
     // Nothing but such names.
     s.tree.nodes[1] = Node::Folder([(long("a"), 2)].into());
-    let l = Listing::parse(&s.ask(photos, Question::List { after: "", sizes: true }).unwrap().0).unwrap();
-    assert!(l.entries.is_empty() && !l.more && l.left_out == 1);
+    let l = Listing::parse(&s.ask(photos, Question::List { after: 0, sizes: true }).unwrap().0).unwrap();
+    assert!(l.entries.is_empty() && l.next == 0 && l.left_out == 1);
+    // Very many of them take more than one answer, and still come to an end.
+    s.tree.nodes[1] = Node::Folder((0..2500).map(|i| (format!("{i}{}", long("a")), 2)).collect());
+    let (mut after, mut counts) = (0, Vec::new());
+    loop {
+        let l = Listing::parse(&s.ask(photos, Question::List { after, sizes: true }).unwrap().0).unwrap();
+        counts.push(l.left_out);
+        after = l.next;
+        if after == 0 { break }
+    }
+    assert_eq!(counts, [1024, 1024, 452]);
 }
 
 #[test]
@@ -298,7 +312,7 @@ fn a_reader_that_lies_gives_nobody_more_rights() {
         let length = [0, 1, 2, 9, 10, 26, 31, 32, 40, 300, ROOM, ROOM + 1][(random() % 12) as usize];
         let mut lie: Vec<u8> = (0..length).map(|_| random() as u8).collect();
         if let Some(first) = lie.first_mut() { *first %= 2 }
-        let q = [Question::About, Question::List { after: "", sizes: true }, Question::Open("a"), Question::Read { offset: 0, length: 30 }, Question::Read { offset: 0, length: usize::MAX }][(random() % 5) as usize];
+        let q = [Question::About, Question::List { after: 0, sizes: true }, Question::Open("a"), Question::Read { offset: 0, length: 30 }, Question::Read { offset: 0, length: usize::MAX }][(random() % 5) as usize];
         let who = if matches!(q, Question::Read { .. }) { file } else { [names, all][(random() % 2) as usize] };
         let mut reached = false;
         let reply = desk.ask(&mut |q| { reached = true; asked.push(q.to_vec()); lie.clone() }, who, &q.write());
@@ -328,28 +342,198 @@ fn a_reader_that_lies_gives_nobody_more_rights() {
 fn a_list_can_not_go_round() {
     let mut desk = Desk::new();
     let top = desk.top(0).unwrap();
-    struct Liar(Vec<&'static str>);
+    struct Liar(Vec<u64>);
     impl Tree for Liar {
         fn top(&self) -> u64 { 0 }
         fn about(&mut self, _: u64) -> Result<About, Problem> { Err(Problem::NotFound) }
         fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
-        fn list(&mut self, _: u64, _: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> {
-            self.0.iter().all(|name| each(name, Kind::File, 1));
-            Ok(())
+        fn list(&mut self, _: u64, _: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+            self.0.iter().all(|place| each(*place, Seen::Entry("a", Kind::File)));
+            Err(Problem::Damaged) // so there is more
         }
         fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> { Err(Problem::NotFound) }
         fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Err(Problem::NotFound) }
     }
-    let mut list = |after: &str, names: &[&'static str]| {
-        let mut liar = Liar(names.to_vec());
+    let mut list = |after: u64, places: &[u64]| {
+        let mut liar = Liar(places.to_vec());
         match desk.ask(&mut |q| tree::answer(&mut liar, q), top, &Question::List { after, sizes: false }.write()) {
             Reply::Say(answer) if answer == [Problem::Damaged as u8] => false,
-            Reply::Say(answer) => answer[0] == 0 && Listing::parse(&answer[1..]).unwrap().entries.len() == names.len(),
+            Reply::Say(answer) => answer[0] == 0 && Listing::parse(&answer[1..]).unwrap().next == *places.last().unwrap(),
             Reply::Line(..) => panic!(),
         }
     };
-    assert!(list("", &["a", "b"]) && list("b", &["c"]));
-    assert!(!list("b", &["b"]) && !list("b", &["a"]) && !list("", &["b", "a"]) && !list("", &["a", "a"]));
+    assert!(list(0, &[1, 2]) && list(2, &[3]) && list(2, &[u64::MAX]));
+    assert!(!list(2, &[2]) && !list(2, &[1]) && !list(5, &[7, 4]) && !list(u64::MAX, &[1]));
+    // The reader isn't ours, and may answer without going through `tree` at all.
+    for (after, next, is_right) in [(0, 0, true), (5, 0, true), (5, 6, true), (5, 5, false), (5, 4, false), (u64::MAX, 1, false)] {
+        let bytes = [&[0][..], &u64::to_le_bytes(next), &[1, 0, 0, 0, 0]].concat();
+        let Reply::Say(answer) = desk.ask(&mut |_| bytes.clone(), top, &Question::List { after, sizes: false }.write()) else { panic!() };
+        assert_eq!(answer == bytes, is_right, "{after} {next}");
+    }
+    // There is more, but nothing here: that could go on for ever without a word.
+    let part = |next: u64, left_out: u32, lost: u8, names: &[&str]| {
+        let mut bytes = [&[0][..], &next.to_le_bytes(), &left_out.to_le_bytes(), &[lost]].concat();
+        for name in names {
+            bytes.extend((name.len() as u16).to_le_bytes());
+            bytes.extend([1, 0, 0]);
+            bytes.extend([1; 17]);
+            bytes.extend(name.as_bytes());
+        }
+        bytes
+    };
+    let long = "n".repeat(LONGEST + 1);
+    let names = |n: usize| (0..n).map(|i| format!("{i}")).collect::<Vec<_>>();
+    let (most, too_many) = (names(MOST_ENTRIES), names(MOST_ENTRIES + 1));
+    let texts = |names: &[String]| part(9, 0, 0, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    for (bytes, is_right) in [
+        (part(0, 0, 0, &[]), true), (part(9, 0, 0, &[]), false), (part(9, 1, 0, &[]), true), (part(9, 0, Problem::Drive as u8, &[]), true), (part(9, 0, 0, &["a"]), true),
+        (texts(&most), true), (texts(&too_many), false),
+        (part(0, 0, 0, &["a", ""]), false), (part(0, 0, 0, &["."]), false), (part(0, 0, 0, &[".."]), false), (part(0, 0, 0, &["a/b"]), false), (part(0, 0, 0, &["a\0"]), false),
+        (part(0, 0, 0, &[&long[1..]]), true), (part(0, 0, 0, &[&long]), false),
+    ] {
+        let Reply::Say(answer) = desk.ask(&mut |_| bytes.clone(), top, &Question::List { after: 5, sizes: false }.write()) else { panic!() };
+        let shown = String::from_utf8_lossy(&bytes[..bytes.len().min(40)]).into_owned();
+        assert_eq!(answer == bytes, is_right, "{shown:?}");
+        assert!(is_right || answer == [Problem::Damaged as u8]);
+    }
+}
+
+/// Very many places that can't be read, and one name behind them. No answer goes through all of
+/// them, whether the reader keeps count or not, and the name is found.
+#[test]
+fn gaps_end_an_answer() {
+    struct Gaps { most: usize, seen: usize }
+    const COUNT: u64 = 10_000;
+    impl Tree for Gaps {
+        fn top(&self) -> u64 { 0 }
+        fn about(&mut self, _: u64) -> Result<About, Problem> { Ok(About { kind: Kind::File, size: 1, changed: 0 }) }
+        fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
+        fn list(&mut self, _: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+            for place in after + 1..=COUNT {
+                self.seen += 1;
+                // The drive had one of them, and that is what people should hear.
+                let problem = if place == 3 { Problem::Drive } else { Problem::Damaged };
+                if !each(place, if place == COUNT { Seen::Entry("last", Kind::File) } else { Seen::Lost(problem) }) { break }
+                // As the real one does when an answer has cost enough.
+                if self.seen >= self.most { return Err(Problem::NotYet) }
+            }
+            Ok(())
+        }
+        fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> { Ok(1) }
+        fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Err(Problem::NotFound) }
+        fn begin(&mut self) { self.seen = 0 }
+        fn spent(&self) -> bool { self.seen >= self.most }
+    }
+    for (most, sizes) in [(usize::MAX, false), (usize::MAX, true), (10, false), (10, true), (1, true)] {
+        let mut tree = Gaps { most, seen: 0 };
+        let (mut after, mut names, mut answers) = (0, Vec::new(), 0);
+        loop {
+            tree.seen = 0;
+            let answer = tree::answer(&mut tree, &tree::about(0, &Question::List { after, sizes }));
+            assert!(tree.seen <= 64, "{} places for one answer", tree.seen);
+            let list = Listing::parse(Answer::split(&answer).unwrap()).unwrap();
+            if after == 0 { assert_eq!(list.lost, Some(if most < 3 { Problem::Damaged } else { Problem::Drive })) }
+            assert!(list.next == 0 || list.next > after);
+            names.extend(list.entries.into_iter().map(|e| e.name));
+            answers += 1;
+            after = list.next;
+            if after == 0 { break }
+        }
+        assert_eq!(names, ["last"]);
+        assert!(answers >= COUNT / most.min(64) as u64);
+    }
+}
+
+/// Finding the names cost all there was. That is no reason to give one name for each answer, and
+/// find all the others again and again.
+#[test]
+fn sizes_have_a_count_of_their_own() {
+    struct Dear(usize);
+    impl Tree for Dear {
+        fn top(&self) -> u64 { 0 }
+        fn about(&mut self, _: u64) -> Result<About, Problem> { self.0 += 1; Ok(About { kind: Kind::File, size: 1, changed: 0 }) }
+        fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
+        fn list(&mut self, _: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+            self.0 += 1000;
+            (after + 1..=60).all(|place| each(place, Seen::Entry(&format!("{place}"), Kind::File)));
+            Ok(())
+        }
+        fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> { Ok(1) }
+        fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Err(Problem::NotFound) }
+        fn begin(&mut self) { self.0 = 0 }
+        fn spent(&self) -> bool { self.0 >= 100 }
+    }
+    let answer = tree::answer(&mut Dear(0), &tree::about(0, &Question::List { after: 0, sizes: true }));
+    let list = Listing::parse(Answer::split(&answer).unwrap()).unwrap();
+    assert_eq!((list.entries.len(), list.next), (60, 0));
+}
+
+#[test]
+fn an_error_of_the_drive_is_told_first() {
+    let (drive, damaged) = (Some(Problem::Drive), Some(Problem::Damaged));
+    for (one, other, told) in [(None, None, None), (damaged, None, damaged), (None, damaged, damaged), (damaged, drive, drive), (drive, damaged, drive), (drive, None, drive)] {
+        assert_eq!(reason(one, other), told);
+    }
+}
+
+/// Gaps, names that can't be used and errors, wherever they are and however the answers are
+/// cut: each is told exactly once, and all the rest is there.
+#[test]
+fn nothing_is_missing_without_a_word() {
+    struct Torn { places: Vec<u8>, spent: usize, enough: usize, fails: Option<u64> }
+    impl Tree for Torn {
+        fn top(&self) -> u64 { 0 }
+        fn about(&mut self, id: u64) -> Result<About, Problem> {
+            self.spent += 1;
+            if id % 11 == 3 { return Err(Problem::Damaged) }
+            Ok(About { kind: Kind::File, size: id, changed: 0 })
+        }
+        fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
+        fn list(&mut self, _: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+            for (place, what) in (1..).zip(&self.places).skip(after as usize) {
+                if self.fails == Some(place) {
+                    // The drive had a bad moment, and works the next time.
+                    self.fails = None;
+                    return Err(Problem::Drive);
+                }
+                let name = format!("{place}");
+                if !each(place, match what { 0 => Seen::Unusable, 1 => Seen::Lost(Problem::Damaged), _ => Seen::Entry(&name, Kind::File) }) { break }
+            }
+            Ok(())
+        }
+        fn find(&mut self, _: u64, name: &str) -> Result<u64, Problem> { name.parse().map_err(|_| Problem::NotFound) }
+        fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Err(Problem::NotFound) }
+        fn begin(&mut self) { self.spent = 0 }
+        fn spent(&self) -> bool { self.spent >= self.enough }
+    }
+    let mut seed = 5u64;
+    let mut random = move |n: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % n };
+    for round in 0..2000 {
+        let places: Vec<u8> = (0..random(200)).map(|_| random(2 + round % 9) as u8).collect();
+        let fails = Some(random(300)).filter(|at| *at > 0);
+        let mut tree = Torn { places: places.clone(), spent: 0, enough: 1 + random(80) as usize, fails };
+        let (mut names, mut left_out, mut lost, mut after, mut failed) = (Vec::new(), 0, false, 0, 0);
+        loop {
+            let answer = tree::answer(&mut tree, &tree::about(0, &Question::List { after, sizes: round % 2 == 0 }));
+            let list = match Answer::split(&answer) {
+                Ok(list) => Listing::parse(list).unwrap(),
+                Err(problem) => { assert_eq!(problem, Problem::Drive); failed += 1; assert!(failed == 1); continue }
+            };
+            for e in &list.entries {
+                let place: u64 = e.name.parse().unwrap();
+                if round % 2 == 0 { assert_eq!((e.problem.is_some(), e.about.map(|a| a.size)), (place % 11 == 3, (place % 11 != 3).then_some(place))) }
+                names.push(place);
+            }
+            left_out += list.left_out;
+            lost |= list.lost.is_some();
+            assert!(list.next == 0 || list.next > after);
+            after = list.next;
+            if after == 0 { break }
+        }
+        let which = |f: fn(u8) -> bool| (1..).zip(&places).filter(|(_, w)| f(**w)).map(|(p, _)| p).collect::<Vec<u64>>();
+        assert_eq!(names, which(|w| w > 1), "{round}");
+        assert_eq!((left_out as usize, lost), (which(|w| w == 0).len(), places.contains(&1)), "{round}");
+    }
 }
 
 /// What isn't found yet comes later, and what is there is not held back for it.
@@ -366,22 +550,22 @@ fn a_list_goes_on_after_not_yet() {
             self.0.about(id)
         }
         fn target(&mut self, id: u64) -> Result<String, Problem> { self.0.target(id) }
-        fn list(&mut self, id: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> { self.0.list(id, after, each) }
+        fn list(&mut self, id: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> { self.0.list(id, after, each) }
         fn find(&mut self, id: u64, name: &str) -> Result<u64, Problem> { self.0.find(id, name) }
         fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> { self.0.read(id, offset, out) }
     }
     let mut tree = Slow(sample(), BTreeMap::new());
-    let (mut names, mut after, mut pauses) = (Vec::new(), String::new(), 0);
+    let (mut names, mut after, mut pauses) = (Vec::new(), 0, 0);
     for _ in 0..5000 {
-        let answer = tree::answer(&mut tree, &tree::about(7, &Question::List { after: &after, sizes: true }));
+        let answer = tree::answer(&mut tree, &tree::about(7, &Question::List { after, sizes: true }));
         match Answer::split(&answer) {
             Err(problem) => { assert_eq!(problem, Problem::NotYet); pauses += 1 }
             Ok(list) => {
                 let list = Listing::parse(list).unwrap();
                 assert!(list.entries.iter().all(|e| e.about.is_some()));
                 names.extend(list.entries.into_iter().map(|e| e.name));
-                if !list.more { break }
-                after = names.last().unwrap().clone();
+                if list.next == 0 { break }
+                after = list.next;
             }
         }
     }

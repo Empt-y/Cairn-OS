@@ -4,9 +4,12 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::{files::{serve_tree, About, Kind, Problem, State, Tree}, App};
+use rt::{files::{serve_tree, About, Kind, Problem, Seen, State, Tree}, App};
 rt::app!(main);
 
+/// What a folder has at a place that no file is behind.
+const UNUSABLE: u64 = u64::MAX;
+const LOST: u64 = u64::MAX - 1;
 enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u64), Link(&'static str), Damaged,
     /// It is found only after so many questions, like something behind damage on a disk.
     Hidden(&'static str, u32) }
@@ -49,8 +52,8 @@ fn main(_: App) {
     s.add(odd, "empty.txt", Node::Text(""));
     s.add(odd, "empty folder", Node::Folder(Vec::new()));
     // Names that would mislead if they were shown as they are.
-    s.add(odd, "caf\u{e9}.txt", Node::Text("The one with an accent.\n"));
     s.add(odd, "caf?.txt", Node::Text("The one with a question mark.\n"));
+    s.add(odd, "caf\u{e9}.txt", Node::Text("The one with an accent.\n"));
     s.add(odd, "\x0c\x13all is lost", Node::Text("It would have cleared your screen.\n"));
     s.add(odd, "space ", Node::Text("The one with a space at the end.\n"));
     s.add(odd, &format!("a{}> stop everything", " ".repeat(120)), Node::Text(""));
@@ -63,6 +66,15 @@ fn main(_: App) {
         deep = s.add(deep, &format!("{i}"), Node::Folder(Vec::new()));
     }
     s.add(deep, "bottom.txt", Node::Text("You found it.\n"));
+    // Some of its names can't be read, and one can't be used.
+    let torn = s.add(odd, "torn", Node::Folder(Vec::new()));
+    s.add(torn, "before.txt", Node::Text("Before the gap.\n"));
+    s.link(torn, "", LOST);
+    s.link(torn, "", UNUSABLE);
+    s.add(torn, "after.txt", Node::Text("After the gap.\n"));
+    s.add(torn, "caf\u{e9}.txt", Node::Text("There may be another one in the gap.\n"));
+    let strange = s.add(odd, "strange", Node::Folder(Vec::new()));
+    s.link(strange, "", UNUSABLE);
     // As on a disk that somebody prepared.
     let round = s.add(odd, "round", Node::Folder(Vec::new()));
     s.link(round, "again", round);
@@ -76,8 +88,7 @@ impl Samples {
     }
     fn link(&mut self, folder: u64, name: &str, id: u64) -> u64 {
         if let Node::Folder(entries) = &mut self.0[folder as usize] {
-            let place = entries.partition_point(|(n, _)| n.as_str() < name);
-            entries.insert(place, (name.into(), id));
+            entries.push((name.into(), id));
         }
         id
     }
@@ -111,10 +122,13 @@ impl Tree for Samples {
     fn target(&mut self, id: u64) -> Result<String, Problem> {
         if let Node::Link(target) = self.node(id)? { Ok((*target).into()) } else { Err(Problem::NotFound) }
     }
-    fn list(&mut self, id: u64, after: &str, each: &mut dyn FnMut(&str, Kind, u64) -> bool) -> Result<(), Problem> {
+    fn list(&mut self, id: u64, after: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
         let Node::Folder(entries) = self.node(id)? else { return Err(Problem::NotAFolder) };
-        let from = entries.partition_point(|(name, _)| name.as_str() <= after);
-        entries[from..].iter().all(|(name, id)| each(name, self.kind(*id), *id));
+        (1..).zip(entries).skip(after as usize).all(|(place, (name, id))| each(place, match *id {
+            LOST => Seen::Lost(Problem::Damaged),
+            UNUSABLE => Seen::Unusable,
+            id => Seen::Entry(name, self.kind(id)),
+        }));
         Ok(())
     }
     fn find(&mut self, id: u64, name: &str) -> Result<u64, Problem> {

@@ -1,6 +1,6 @@
 -- What the claims in `lines/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
 from Rattle.lines.types use Entry, Seat, Thing, Wait
-from RattleGenerated.Prelude use List, None, Option, Some, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌
 from Prim.Native.Nat use suc, zero
 from native.List use get_elem?
 
@@ -189,3 +189,38 @@ CutsAt old new place to which =
 -- What the kernel hands out itself has to be real: if it is a line, one that is there.
 abbrev pub IsReal : Tables → Thing → Type 0
 IsReal entries thing = (to e : ℕ) → thing ≡ Thing.Line to e → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)
+
+-- ---- A whole set ends at once
+
+abbrev pub Goes : List Bool → ℕ → Type 0
+Goes gone who = get_elem? gone who ≡ Some true
+
+-- What it has done after its first half: whoever goes has nothing any more. Of the others' rows, some are marked.
+abbrev pub Departs : List Bool → Slots → Slots → Type 0
+Departs gone old new = (w s : ℕ) → (holds new w s ≡ holds old w s) ⊎ (Goes gone w × (holds new w s ≡ Thing.Empty))
+abbrev pub Marks : List Bool → Tables → Tables → Type 0
+Marks gone old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
+    ⊎ (((n : ℕ) × (row_of old to e ≡ Entry.Held n) × (row_of new to e ≡ Entry.Dropped n))
+    ⊎ (Goes gone to × (row_of new to e ≡ Entry.Free)))
+abbrev pub Quiets : List Bool → Seats → Seats → Type 0
+Quiets gone old new = (w : ℕ) → (asked_of new w ≡ asked_of old w)
+    × ((wait_of new w ≡ wait_of old w) ⊎ (Goes gone w × (wait_of new w ≡ Wait.Nothing)))
+abbrev pub IsOver : Slots → Tables → Seats → ℕ → Type 0
+IsOver slots entries seats w = ((s : ℕ) → holds slots w s ≡ Thing.Empty) × ((e : ℕ) → row_of entries w e ≡ Entry.Free)
+    × (wait_of seats w ≡ Wait.Nothing)
+
+-- And in its second half: lines to whoever goes are cut, and marks on lines that others hold are taken back.
+abbrev pub CutsTo : List Bool → Slots → Slots → Type 0
+CutsTo gone old new = (w s : ℕ) → (holds new w s ≡ holds old w s)
+    ⊎ ((to e : ℕ) × (holds old w s ≡ Thing.Line to e) × Goes gone to × (holds new w s ≡ Thing.Cut))
+abbrev pub Revives : List Bool → Tables → Tables → Type 0
+Revives gone old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
+    ⊎ ((n : ℕ) × (Goes gone to → ⊥) × (row_of old to e ≡ Entry.Dropped n) × (row_of new to e ≡ Entry.Held n))
+abbrev pub Closes : List Bool → Seats → Seats → Type 0
+Closes gone old new = (w : ℕ) → (asked_of new w ≡ asked_of old w) × ((wait_of new w ≡ wait_of old w) ⊎ (wait_of new w ≡ Wait.Closed))
+-- A line in somebody's hands leads to one who stays, and has no mark.
+abbrev pub IsLive : List Bool → Tables → Thing → Type 0
+IsLive gone entries thing = (to e : ℕ) → thing ≡ Thing.Line to e
+    → (Goes gone to → ⊥) × ((n : ℕ) → row_of entries to e ≢ Entry.Dropped n)
+abbrev pub IsQuiet : List Bool → Wait → Type 0
+IsQuiet gone wait = (to : ℕ) → target wait ≡ Some to → Goes gone to → ⊥

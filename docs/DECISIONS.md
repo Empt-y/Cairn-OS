@@ -70,6 +70,23 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-24 | The clock's interrupt has the highest number | One left over from the firmware could come again and again, and always before it |
 | 2026-12-25 | The disk driver can write now, but only through a line that was made for it | Files are to be saved. An app that may read the whole disk still can't change it |
 | 2026-12-25 | A drive that doesn't confirm its reset isn't used | An old request to write could land on top of newer data |
+| 2026-12-25 | The file service uses LCHFS's new engine | It opens a full disk at once instead of going through all of it, needs less memory, and is the one that will write. Older disks can't be read any more; nobody has any |
+| 2026-12-25 | A list goes on behind a place, a number, instead of behind a name | The new engine has no order of names. Apps that show a list sort it. `desk` only has to see that the number rises |
+| 2026-12-25 | A list says if part of the folder can't be read | Something would be missing without a word otherwise, and the shell would say that a file doesn't exist |
+| 2026-12-25 | `desk` refuses a part of a list that is empty but not the last, too long, or has impossible names | The reader isn't ours to check. It could make an app wait without a word, or run out of memory |
+| 2026-12-25 | An answer ends after a certain amount of reading, also if it only found damage | One damaged or prepared folder made all others wait for seconds |
+| 2026-12-25 | If part of a folder can't be read, the shell asks before it takes a name that others may look like | The numbers of names that look the same can change then, and another file would be opened without a word |
+| 2026-12-25 | The file service still gets a line that can only read | Rights to write files come first, with their proof |
+| 2026-12-25 | Owner: a finished Cairn has no unsafe code and no C or C++, without exceptions | Until that is true, releases are called previews. Unsafe code in the few crates of rule 2 is a debt and not a permanent exception |
+| 2026-12-25 | Owner: each app in a container of its own, Linux and Windows apps too. No two apps share a guest | Their private data would mix, and it would be harder to say what each may do |
+| 2026-12-25 | Owner's long-term goal: apps handed out as containers bring proofs that Cairn checks itself | People can see what an app is sure to do, without trusting its author. A trial with one small app comes first |
+| 2026-12-25 | Owner: LCHFS becomes open source under Apache 2.0, once its new engine is finished and tested | It was the only part of Cairn that nobody else could check, and the one trusted with people's files |
+| 2026-12-25 | Each device gets the lowest free number at the IOMMU, instead of one made from its place on its bus | Two drives on different buses had the same number, and the unit may then use what it remembers of one for the other. Only one drive is handed out so far, so it never happened |
+| 2026-12-25 | If part of a folder can't be read, a name in quotes gets a question too: the one with quotes in its name may be in that part | What was shown with quotes is meant first, so another file could have been opened instead without a word |
+| 2026-12-25 | `snoop` also runs with less than a folder: only names, only one file, or only size and date | Nothing noticed when the shell gave an app all rights instead of these |
+| 2026-12-26 | Apps draw whole rows of letters with a request of their own, ROW, and get no way to send commands to the screen | A letter can't mean something else there, and each request is checked in full before anything changes |
+| 2026-12-26 | Every answer to ROW has a count of what was shown so far | An editor can tell that somebody drew over its text, and doesn't use a key that was pressed without seeing it |
+| 2026-12-26 | An app ends in one step with all that it started: first their lines and waits, then their memory | One after another, a line could still be handed to an app that was about to go |
 
 ## Third-party crates
 

@@ -11,7 +11,9 @@ These come from the project's owner. Changing one needs their say-so.
 1. **Every app runs in a container.** There is no other way to run one, and that
    includes the shell and, later, drivers and system services.
 2. **Memory safe by design.** `unsafe` is forbidden except in the few crates that
-   can't exist without it.
+   can't exist without it. That exception is for development only: a finished
+   Cairn, one that is called "production", has no unsafe code at all, and no C or
+   C++, in anything that is in it or builds it. Until then, releases are previews.
 3. **Intuitive to use.** Someone who has never seen it should manage without a manual.
 4. **No third-party crates unless absolutely essential.** Cryptography is the one
    standing exception. Each crate is recorded in DECISIONS.md, with why.
@@ -106,7 +108,8 @@ can't look around: it has the one line that it was given, and no request takes a
   you open next.
 - **Names can mislead**, so everybody shows them through one function. What can't be shown is a
   `?`, and names that look the same get a number that can be typed. It comes after two spaces,
-  which no name is shown with. So whatever is on the screen leads to exactly one file.
+  which no name is shown with. So whatever is on the screen leads to exactly one file. If part of
+  the folder can't be read, others may be missing that look the same, so the shell asks first.
 - **Damage is said, and never passed on.** Something that can't be read is an error. A folder
   is shown with whatever can be seen of it. What is damaged, what is too large and what the
   drive failed to read are different things, and so are the words for them.
@@ -241,7 +244,8 @@ talked down to a weaker one.
 Cryptography comes from well-reviewed crates, never our own code. Use as few as
 possible, keep fixed copies in the project, and check them against the official
 test vectors. They must build without the standard library, and any `unsafe` in
-them stays inside the container or crate that uses them.
+them stays inside the container or crate that uses them. For production, rule 2
+applies to them as well.
 
 One consequence of rule 5: most websites still prove who they are with classical
 signatures alone, so a browser that follows it strictly couldn't open them.

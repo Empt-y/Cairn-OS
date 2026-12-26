@@ -9,12 +9,18 @@ pub const MOST_ENTRIES: usize = 64;
 /// The longest name that can be used here, in bytes, as on Linux. A disk may have longer ones.
 pub const LONGEST: usize = 4095;
 
+/// Whether something can be called that here. Others would lead elsewhere, or nowhere.
+pub(crate) fn is_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']) && name.len() <= LONGEST
+}
+
 /// What can be asked through a line to a file or folder.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Question<'a> {
     About,
-    /// What is in this folder, behind the name `after`. Sizes and dates take longer.
-    List { after: &'a str, sizes: bool },
+    /// What is in this folder, behind the place `after`, or 0 for the start. Sizes and dates
+    /// take longer.
+    List { after: u64, sizes: bool },
     /// The file or folder of this name in this folder. The answer brings a line.
     Open(&'a str),
     /// At most this much from `offset` on. The answer may have less, but nothing only at the end.
@@ -30,7 +36,7 @@ impl<'a> Question<'a> {
             Question::About => out.push(1),
             Question::List { after, sizes } => {
                 out.extend([2, sizes as u8]);
-                out.extend(after.as_bytes());
+                out.extend(after.to_le_bytes());
             }
             Question::Open(name) => {
                 out.push(3);
@@ -50,7 +56,7 @@ impl<'a> Question<'a> {
         let (what, rest) = bytes.split_first()?;
         Some(match (what, rest) {
             (1, []) => Question::About,
-            (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: text(after)?, sizes: *sizes == 1 },
+            (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: u64::from_le_bytes(after.try_into().ok()?), sizes: *sizes == 1 },
             (3, name) => Question::Open(text(name)?),
             (4, _) => {
                 let (offset, length) = (number(rest, 0)?, number(rest, 8)?);
@@ -118,12 +124,17 @@ pub struct Entry {
 /// Part of what is in a folder.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Listing {
+    /// In no order that means anything.
     pub entries: Vec<Entry>,
-    /// There is more, behind the last of these.
-    pub more: bool,
-    /// So many up to here have names that are too long to be used.
+    /// There may be more behind this place. 0 if there isn't.
+    pub next: u64,
+    /// So many here have names that can't be used.
     pub left_out: u32,
+    /// Something here can't be read, for this reason. It may be one name or many.
+    pub lost: Option<Problem>,
 }
+/// How long a listing without entries is.
+pub(crate) const LISTING: usize = 13;
 impl Entry {
     pub(crate) fn length(&self) -> usize {
         5 + ABOUT + self.name.len()
@@ -131,8 +142,9 @@ impl Entry {
 }
 impl Listing {
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
-        out.push(self.more as u8);
+        out.extend(self.next.to_le_bytes());
         out.extend(self.left_out.to_le_bytes());
+        out.push(self.lost.map_or(0, |p| p as u8));
         for e in &self.entries {
             out.extend((e.name.len() as u16).to_le_bytes());
             out.extend([e.kind as u8, e.about.is_some() as u8, e.problem.map_or(0, |p| p as u8)]);
@@ -141,8 +153,9 @@ impl Listing {
         }
     }
     pub fn parse(bytes: &[u8]) -> Option<Listing> {
-        let (more, rest) = bytes.split_first()?;
-        let (left_out, mut rest) = rest.split_first_chunk()?;
+        let (next, rest) = bytes.split_first_chunk()?;
+        let (left_out, rest) = rest.split_first_chunk()?;
+        let (lost, mut rest) = rest.split_first()?;
         let mut entries = Vec::new();
         while let [low, high, kind, known, problem, after @ ..] = rest {
             let (about, after) = About::parse(after)?;
@@ -153,7 +166,6 @@ impl Listing {
             });
             rest = after;
         }
-        // Whoever goes on from the last entry must get further each time.
-        (rest.is_empty() && !(*more == 1 && entries.is_empty())).then_some(Listing { entries, more: *more == 1, left_out: u32::from_le_bytes(*left_out) })
+        rest.is_empty().then(|| Listing { entries, next: u64::from_le_bytes(*next), left_out: u32::from_le_bytes(*left_out), lost: (*lost != 0).then(|| Problem::from_code(*lost)) })
     }
 }

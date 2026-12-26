@@ -14,8 +14,28 @@ fn main(mut app: App) {
         say!(screen, "{BAD}This failed:{PLAIN} {what}.");
     };
     check("it isn't given all files, though it asks for them", app.line("files").is_none() && app.line("tree").is_none());
-    let Some(folder) = app.line("folder").map(Place::from) else { return say!(screen, "I wasn't given a folder.") };
     let refused = |r: Result<(), Trouble>, why| r == Err(Trouble::Problem(why));
+    // With less than a folder: only what goes with that.
+    for (what, mine) in [("names", rights::LIST), ("file", rights::READ), ("about", 0)] {
+        let Some(place) = app.line(what).map(Place::from) else { continue };
+        let no = |r| refused(r, Problem::NotAllowed);
+        check("what it is can be seen", place.about().is_ok());
+        for right in [rights::READ, rights::LIST, rights::OPEN] {
+            let handed = place.hand(right).map(|_| ());
+            check("only the right that was given can be passed on", if right == mine { handed.is_ok() } else { no(handed) });
+        }
+        check("nor all of them", no(place.hand(rights::ALL).map(|_| ())));
+        check("it can't be read", mine == rights::READ || no(place.read(0, 100).map(|_| ())));
+        check("it can't be listed", mine == rights::LIST || no(place.list(false, |_| true).map(|_| ())));
+        let mut first = String::from("x");
+        let _ = place.list(false, |e| { first = e.name; false });
+        check("nothing in it can be opened", no(place.open(&first).map(|_| ())));
+        return match wrong {
+            0 => say!(screen, "{GOOD}I can do no more than I was given.{PLAIN}"),
+            n => say!(screen, "{BAD}{n} checks failed.{PLAIN}"),
+        };
+    }
+    let Some(folder) = app.line("folder").map(Place::from) else { return say!(screen, "I wasn't given a folder.") };
 
     // Names that lead elsewhere.
     for name in ["", ".", "..", "/", "//", "../", "../..", "/Welcome.txt", "../Welcome.txt", "./.", "..\0", "\0", "..\\Welcome.txt", "Letters", "Welcome.txt"] {

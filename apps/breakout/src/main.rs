@@ -23,6 +23,7 @@ pub const ATTACKS: &[(&str, &str)] = &[
     ("sysenter", "enter the kernel by an older way"),
     ("slots", "use permissions it wasn't given"),
     ("pointer", "trick the kernel into writing for it"),
+    ("rows", "draw where and what it may not"),
     ("lines", "misuse messages to another app"),
     ("edition", "use requests of another edition"),
     ("speed", "slow down a service, or measure it"),
@@ -73,7 +74,7 @@ fn main(mut app: App) {
                 // Every request, on every slot, as if it held whatever is needed.
                 let mut got = 0;
                 let mut buffer = [0u8; 64];
-                for number in [abi::call::DEVICE, abi::call::READ, abi::call::TIME, abi::call::LAUNCH, abi::call::WAIT, abi::call::STOP,
+                for number in [abi::call::DEVICE, abi::call::ROW, abi::call::READ, abi::call::TIME, abi::call::LAUNCH, abi::call::WAIT, abi::call::STOP,
                                abi::call::CONTAINER, abi::call::APP, abi::call::POWER, abi::call::MEMORY] {
                     for slot in (0..70).chain([u64::MAX, 1 << 63]) {
                         if request(number, [slot, buffer.as_mut_ptr() as u64, 0, 64, 0, 0]) >= 0 { got += 1 }
@@ -94,6 +95,53 @@ fn main(mut app: App) {
                     if request(abi::call::GROW, [length, 0, 0, 0, 0, 0]) >= 0 { fooled += 1 }
                 }
                 say!(screen, "The kernel was fooled {fooled} times.");
+            }
+            "rows" => {
+                use abi::row::{cell, Cell, PLAIN};
+                const HIDE: u64 = u64::MAX;
+                let slot = rt::Give::gift(&screen).slot;
+                let good = [cell('x', PLAIN); 121];
+                let at = good.as_ptr() as u64;
+                let Ok((cols, rows, before)) = screen.row(0, &[], None) else { return say!(screen, "This attack needs a screen.") };
+                let (cols, rows) = (cols as u64, rows as u64);
+                let mut fooled = 0;
+                let mut expect_refusal = |a: [u64; 6]| if request(call::ROW, a) >= 0 { fooled += 1 };
+                // Cells that aren't ours. The last page before the kernel's half, and past the end of our own.
+                for bad in [0, 0x10_0000, 0x4000_0000_0000, 0x7FFF_FFFF_FFFC, u64::MAX - 3, 1 << 63, 0xFFFF_8000_0000_0000] {
+                    expect_refusal([slot, 0, bad, 1, HIDE, HIDE]);
+                }
+                // The last cell that is ours, and one more. New memory lies behind all that we had.
+                let grown = request(call::GROW, [1, 0, 0, 0, 0, 0]);
+                if grown < 0 { return say!(screen, "This attack needs memory.") }
+                let end = grown as u64 + 4096;
+                ((end - 4) as *mut Cell).write_volatile(cell('x', PLAIN));
+                expect_refusal([slot, 0, end - 4, 2, HIDE, HIDE]);
+                // Places that aren't there, and more cells than a row has.
+                for y in [rows, rows + 1, 1 << 32, 1 << 63, u64::MAX] {
+                    expect_refusal([slot, y, at, 1, HIDE, HIDE]);
+                    expect_refusal([slot, 0, at, 1, 0, y.min(HIDE - 1)]);
+                }
+                for x in [cols, 1 << 32, 1 << 63, HIDE] {
+                    expect_refusal([slot, 0, at, 1, x, 0]);
+                }
+                expect_refusal([slot, 0, at, 1, 0, HIDE]);
+                for count in [cols + 1, 121, 1 << 32, 1 << 62, 1 << 63, u64::MAX] {
+                    expect_refusal([slot, 0, at, count, HIDE, HIDE]);
+                }
+                // Letters that mean something to a terminal, or nothing at all, and colours that there aren't.
+                for bad in [0, 7, 8, 10, 12, 0x10, 0x1B, 0x7F, 0x80, 0x9B, 0x9F, 0xD800, 0xDFFF, 0x11_0000, 0xFF_FFFF, 5 << 24 | 0x78, 0xFF << 24 | 0x78] {
+                    let row: [Cell; 2] = [cell('x', PLAIN), bad];
+                    expect_refusal([slot, 0, row.as_ptr() as u64, 2, HIDE, HIDE]);
+                }
+                // Through anything but the screen and the keyboard.
+                for other in (2..70).chain([1 << 32, 1 << 63, u64::MAX]) {
+                    expect_refusal([other, 0, at, 1, HIDE, HIDE]);
+                    expect_refusal([other, 0, 0, 0, 0, 0]);
+                }
+                // None of it was drawn. And what is ours can be, up to the last cell of our memory.
+                let after = screen.row(0, &[], None).map_or(0, |s| s.2);
+                let works = request(call::ROW, [slot, rows - 1, end - 4, 1, HIDE, HIDE]) >= 0;
+                say!(screen, "The kernel was fooled {fooled} times. It drew {} of them. Mine: {works}.", after - before);
             }
             "lines" => {
                 if notes.is_none() { return say!(screen, "This attack needs a service to talk to.") }

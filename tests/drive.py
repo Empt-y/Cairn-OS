@@ -79,5 +79,29 @@ class VM:
         self.command(f"screendump {self.dir}/screen.ppm {screen}"); time.sleep(.6)
         data = open(f"{self.dir}/screen.ppm", "rb").read(); dots = data[len(re.match(rb"P6\s+\d+\s+\d+\s+\d+\s", data)[0]):]
         return Counter(zip(dots[::3], dots[1::3], dots[2::3]))
+    def letters(self):
+        """What the screen shows, a string for each row. The serial port may get only a part of what an
+        app draws in rows, so this reads the dots. A letter that isn't in the font is a `?`."""
+        dots = open(f"{HERE}/../kernel/src/font.rs").read().split("const DOTS", 1)[1]
+        font = {tuple(int(c, 16) for c in letter.split(",")): chr(32 + i) for i, letter in enumerate(re.findall(r"\[(0x[^\]]*)\]", dots))}
+        self.command(f"screendump {self.dir}/screen.ppm"); time.sleep(.3)
+        data = open(f"{self.dir}/screen.ppm", "rb").read(); head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", data)
+        width, height, data = int(head[1]), int(head[2]), data[len(head[0]):]
+        # As `scale` in terminal/src/display.rs and `app_area` in kernel/src/console.rs have it.
+        size = min(max(1, min(6, height // 400)), max(1, width // 84 // 6)); w, h = 6 * size, 11 * size
+        cols, rows = min(120, max(1, width // w - 4)), max(1, height // h - 2)
+        left, top, empty = (width - cols * w) // 2, (height - rows * h) // 2, data[:3]
+        def letter(col, row):
+            def lit(x, y): at = 3 * ((top + row * h + y * size) * width + left + col * w + x * size); return data[at:at + 3] != empty
+            shape = [[lit(x, y) for y in range(11)] for x in range(5)]
+            if all(column[1] for column in shape): shape = [[dot != (1 <= y < 9) for y, dot in enumerate(column)] for column in shape] # the cursor
+            return font.get(tuple(sum(column[2 + bit] << bit for bit in range(8)) for column in shape), "?")
+        return ["".join(letter(col, row) for col in range(cols)).rstrip() for row in range(rows)]
+    def shows(self, pattern, limit=8):
+        "Wait until the screen shows this. Returns whether it did, and what it shows."
+        end = time.time() + limit
+        while True:
+            now = self.letters()
+            if (found := bool(re.search(pattern, "\n".join(now), re.M))) or time.time() > end: return found, "\n".join(now)
     def close(self):
         self.process.kill(); self.process.wait(); shutil.rmtree(self.dir, ignore_errors=True)

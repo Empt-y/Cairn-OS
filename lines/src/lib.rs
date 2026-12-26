@@ -775,7 +775,16 @@ impl Lines<'_> {
 
     /// The complete set goes away before any notice, answer or reuse. One
     /// scan over disjoint slot rows, then one over all maker entries.
-    pub fn leave_set(&mut self, roots: &[bool; PLACES]) {
+    pub fn leave_set(&mut self, roots: &[bool; PLACES])
+        //@ ensures empty { (w s : ℕ) → specs.Goes roots.now w → specs.holds self.new.slots.old w s ≡ types.Thing.Empty }
+        //@ ensures free { (w e : ℕ) → specs.Goes roots.now w → specs.row_of self.new.entries.old w e ≡ types.Entry.Free }
+        //@ ensures gone { (w : ℕ) → specs.Goes roots.now w → specs.NobodyLeadsTo self.new.slots.old w }
+        //@ ensures nobody_waits { (w to : ℕ) → specs.Goes roots.now to → specs.target (specs.wait_of self.new.seats.old w) ≢ Some to }
+        //@ ensures gives { specs.GivesNothing self.old.slots.old self.new.slots.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures quiet { (w : ℕ) → specs.Goes roots.now w → specs.wait_of self.new.seats.old w ≡ types.Wait.Nothing }
+    {
         let gone = self.family_set(roots);
         let mut i = 0;
         while i < PLACES {
@@ -802,7 +811,10 @@ impl Lines<'_> {
 
     /// After this pass departing rows are empty. Every outside entry is
     /// unchanged or marked with its old number and scope by a departing copy.
-    fn mark_departures(&mut self, gone: &[bool; PLACES]) {
+    fn mark_departures(&mut self, gone: &[bool; PLACES])
+        //@ ensures slots { specs.Departs gone.now self.old.slots.old self.new.slots.old }
+        //@ ensures waits { specs.Quiets gone.now self.old.seats.old self.new.seats.old }
+    {
         let mut who = 0;
         while who < PLACES {
             if leaves(gone, who) {
@@ -824,7 +836,11 @@ impl Lines<'_> {
     /// Requires Sound on entry to leave_set and marking with the same set.
     /// Only a surviving copy of a still-live scope can restore a mark.
     /// Revoked copies are Cut even when held by an unrelated container.
-    fn restore_survivors(&mut self, gone: &[bool; PLACES]) {
+    fn restore_survivors(&mut self, gone: &[bool; PLACES])
+        //@ ensures waits { specs.Closes gone.now self.old.seats.old self.new.seats.old }
+        //@ ensures live { (w s : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsLive gone.now self.new.entries.old (specs.holds self.new.slots.old w s) }
+        //@ ensures quiet { (w : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsQuiet gone.now (specs.wait_of self.new.seats.old w) }
+    {
         let mut who = 0;
         while who < PLACES {
             if !leaves(gone, who) {
@@ -905,7 +921,14 @@ impl Lines<'_> {
         }
     }
 
-    pub fn leave(&mut self, who: usize) {
+    pub fn leave(&mut self, who: usize)
+        //@ ensures empty { (s : ℕ) → specs.holds self.new.slots.old who s ≡ types.Thing.Empty }
+        //@ ensures gone { specs.NobodyLeadsTo self.new.slots.old who }
+        //@ ensures nobody_waits { (w : ℕ) → specs.target (specs.wait_of self.new.seats.old w) ≢ Some who }
+        //@ ensures gives { specs.GivesNothing self.old.slots.old self.new.slots.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let mut gone = [false; PLACES];
         if let Some(bit) = gone.get_mut(who) {
             *bit = true;
@@ -919,7 +942,10 @@ fn notice(number: u64, scope: Scope) -> Entry {
     Entry::Dropped { number, shared }
 }
 
-fn leaves(gone: &[bool; PLACES], who: usize) -> bool {
+fn leaves(gone: &[bool; PLACES], who: usize) -> bool
+    //@ ensures yes { result ≡ true → specs.Goes gone.now who }
+    //@ ensures no { result ≡ false → specs.Goes gone.now who → ⊥ }
+{
     match gone.get(who) {
         Some(value) => *value,
         None => false,

@@ -44,6 +44,22 @@ fn what_is_shown_can_be_typed() {
     assert_eq!(find("? #2", &["\u{e9}", "\u{ea}", "? #2"]), one("? #2"));
 }
 
+/// Where part of a folder can't be read, others may be missing that look the same.
+#[test]
+fn only_some_names_are_certain() {
+    let whole = "x".repeat(LONGEST_SHOWN + 9);
+    let cut = shown(&whole);
+    let (whole, cut) = (whole.as_str(), cut.as_str());
+    for (name, typed, is) in [
+        ("cat.jpg", "cat.jpg", true), ("a #2", "a #2", true), (whole, whole, true), ("a...", "a...", true),
+        ("caf\u{e9}", "caf?", false), ("caf\u{e9}", "caf?  #2", false), ("caf?", "caf?", false), ("a ", "a?", false), (whole, cut, false),
+        // It is the name of another file, but a longer one would look like this too.
+        (cut, cut, false),
+    ] {
+        assert_eq!(is_certain(name, typed), is, "{name:?} {typed:?}");
+    }
+}
+
 #[test]
 fn mistakes_get_a_suggestion() {
     let names = ["Photos", "letter.txt", "IMG_0001.JPG"];
@@ -72,7 +88,7 @@ fn sizes() {
 
 #[test]
 fn states_arrive_as_they_were_sent() {
-    for state in [State::Fine, State::Samples, State::Damaged, State::MayBeOld, State::NoDrive("why".into()), State::OtherDisk, State::Encrypted, State::Several, State::OtherVersion, State::Unreadable, State::TooLarge, State::Unread] {
+    for state in [State::Fine, State::Samples, State::Damaged, State::MayBeOld, State::NoDrive("why".into()), State::OtherDisk, State::Empty, State::OtherVersion, State::Unreadable, State::TooLarge, State::Unread] {
         assert_eq!(State::parse(&state.write()), state);
         assert_eq!(state.meaning().is_empty(), state == State::Fine);
     }

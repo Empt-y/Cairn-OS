@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec::Vec};
-use rt::{files::{size, Kind, Place, Trouble}, say, text::{BAD, DIM, GOOD, PLAIN}, App, Screen};
+use rt::{files::{reason, size, Kind, Place, Trouble}, say, text::{BAD, DIM, GOOD, PLAIN}, App, Screen};
 rt::app!(main);
 
 /// On a prepared disk, a folder can be in itself, and a file larger than any disk.
@@ -21,31 +21,36 @@ struct Check {
     files: u64,
     folders: usize,
     bad: u64,
+    /// Folders with a part that can't be read. Nobody knows what is in there.
+    torn: u64,
     /// Folders, files and names that were left out.
     not_entered: u64,
     too_large: u64,
-    too_long: u64,
+    unusable: u64,
 }
 
 fn main(mut app: App) {
     let Some(screen) = app.screen else { return };
     let Some(folder) = app.line("folder").map(Place::from) else { return say!(screen, "I wasn't given a folder.") };
-    let mut check = Check { screen, path: String::new(), files: 0, folders: 0, bad: 0, not_entered: 0, too_large: 0, too_long: 0 };
+    let mut check = Check { screen, path: String::new(), files: 0, folders: 0, bad: 0, torn: 0, not_entered: 0, too_large: 0, unusable: 0 };
     if let Err(trouble) = check.folder(&folder, 0) {
         return say!(screen, "{BAD}I had to stop: {}.{PLAIN}", trouble.meaning());
     }
-    let Check { files, folders, bad, not_entered, too_large, too_long, .. } = check;
+    let Check { files, folders, bad, torn, not_entered, too_large, unusable, .. } = check;
     say!(screen, "\nI read {files} file{} in {folders} folder{}.", if files == 1 { "" } else { "s" }, if folders == 1 { "" } else { "s" });
+    if torn > 0 {
+        say!(screen, "{BAD}Part of {torn} folder{} can't be read, so I don't know what is missing there.{PLAIN}", if torn == 1 { "" } else { "s" });
+    }
     if not_entered > 0 {
         say!(screen, "{BAD}There are more folders, or deeper ones, than I go into.{PLAIN}");
     }
     if too_large > 0 {
         say!(screen, "{BAD}{too_large} not read, because of {} size.{PLAIN}", if too_large == 1 { "its" } else { "their" });
     }
-    if too_long > 0 {
-        say!(screen, "{BAD}{too_long} not read, because {} too long for Cairn.{PLAIN}", if too_long == 1 { "the name is" } else { "the names are" });
+    if unusable > 0 {
+        say!(screen, "{BAD}{unusable} not read, because Cairn can't use {}.{PLAIN}", if unusable == 1 { "the name" } else { "the names" });
     }
-    match (bad, not_entered + too_large + too_long) {
+    match (bad, torn + not_entered + too_large + unusable) {
         (0, 0) => say!(screen, "{GOOD}All of it can be read.{PLAIN}"),
         (0, _) => say!(screen, "All that I read is fine."),
         (n, _) => say!(screen, "{BAD}{n} can't be read.{PLAIN} Nothing was changed."),
@@ -61,24 +66,33 @@ impl Check {
     /// Only what makes it useless to go on is an error.
     fn folder(&mut self, folder: &Place, depth: usize) -> Result<(), Trouble> {
         self.folders += 1;
-        let (mut after, above) = (String::new(), self.path.len());
+        let (mut after, mut lost, above) = (0, None, self.path.len());
         loop {
-            let part = folder.part(&after, false);
-            let Some(part) = self.note(part)? else { return Ok(()) };
-            self.too_long += part.left_out as u64;
-            if let Some(last) = part.entries.last() {
-                after.clone_from(&last.name);
-            }
+            let part = folder.part(after, false);
+            let Some(part) = self.note(part)? else { break };
+            self.unusable = self.unusable.saturating_add(part.left_out as u64);
+            after = part.next;
+            lost = reason(lost, part.lost);
             let names: Vec<_> = part.entries.into_iter().map(|e| (e.name, e.kind)).collect();
             for (name, kind) in names {
                 self.path.push_str(&exact(&name));
                 self.one(folder, &name, kind, depth)?;
                 self.path.truncate(above);
             }
-            if !part.more {
-                return Ok(());
+            if after == 0 {
+                break;
             }
         }
+        // Once for each folder, in however many places.
+        if let Some(problem) = lost {
+            self.torn += 1;
+            say!(self.screen, "{BAD}part of this folder can't be read, so something may be missing:{PLAIN} {} {DIM}({}){PLAIN}", self.what(), problem.meaning());
+        }
+        Ok(())
+    }
+    /// Where it is, for people.
+    fn what(&self) -> &str {
+        if self.path.is_empty() { "the folder that you named" } else { &self.path }
     }
     fn one(&mut self, folder: &Place, name: &str, kind: Kind, depth: usize) -> Result<(), Trouble> {
         let screen = self.screen;
@@ -126,8 +140,7 @@ impl Check {
             Ok(value) => Ok(Some(value)),
             Err(Trouble::Problem(problem)) => {
                 self.bad += 1;
-                let what = if self.path.is_empty() { "the folder that you named" } else { &self.path };
-                say!(self.screen, "{BAD}can't be read:{PLAIN} {what} {DIM}({}){PLAIN}", problem.meaning());
+                say!(self.screen, "{BAD}can't be read:{PLAIN} {} {DIM}({}){PLAIN}", self.what(), problem.meaning());
                 Ok(None)
             }
             Err(trouble) => Err(trouble),

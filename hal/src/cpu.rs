@@ -117,7 +117,9 @@ pub fn run(context: &mut Context, space: &Space) -> Trap {
 
 /// Sleep until the next tick.
 pub fn idle() {
-    // SAFETY: the timer is the only interrupt, and its handler touches no kernel state.
+    // SAFETY: only the timer and stray interrupts can come. What handles them counts a tick and
+    // tells the interrupt controller, and touches nothing else. It may use the stack below us,
+    // since this target has no red zone.
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
 }
 

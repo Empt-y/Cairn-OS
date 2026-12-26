@@ -6,4 +6,5 @@ pub mod Progress
 pub mod Rules
 pub mod Small
 pub mod Steps
+pub mod Together
 pub ruleset default_tactic = (auto, with_elements, with_lists, at_bound, at_front, has_some)

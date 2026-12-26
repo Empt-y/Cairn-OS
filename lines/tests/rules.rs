@@ -104,7 +104,8 @@ fn nobody_waits_in_a_circle() {
     assert_eq!(l.ask(2, 1, None, 3), Err(Refusal::Circle));
 }
 
-/// Checks every rule on millions of random states.
+/// Checks the rules above after each of 400,000 random steps, and counts what the steps did, so
+/// that a test which never gets a question through can't pass unnoticed.
 #[test]
 fn random_steps_keep_the_rules() {
     let mut seed = 1u64;
@@ -114,7 +115,9 @@ fn random_steps_keep_the_rules() {
         seed ^= seed << 17;
         (seed >> 20) as usize % n
     };
-    for round in 0..300 {
+    // Asked, taken with a line lent, answered with one, waiting for somebody who ended, a line to them cut.
+    let mut done = [0; 5];
+    for round in 0..1000 {
         let mut w = World::new();
         // Who may hold which line, by (service, number), as given by the steps themselves.
         let mut given: BTreeMap<(usize, u64), BTreeSet<usize>> = BTreeMap::new();
@@ -127,30 +130,47 @@ fn random_steps_keep_the_rules() {
                 },
                 _ => None,
             };
+            // Mostly aim at what is there: a line to somebody else, and somebody who waits for `who`.
+            let lines: Vec<usize> = (0..SLOTS).filter(|s| matches!(w.slots[who][*s], Thing::Line { .. })).collect();
+            let foreign: Vec<usize> = lines.iter().copied().filter(|s| !matches!(w.slots[who][*s], Thing::Line { to, .. } if to == who)).collect();
+            let askers: Vec<usize> = (0..6).filter(|p| w.seats[*p].wait == Wait::Asked { by: who }).collect();
+            let pick = |from: &[usize], n: usize, or: usize| if n % 4 == 0 || from.is_empty() { or } else { from[n % from.len()] };
+            let (through, lend, asker) = (pick(&foreign, random(64), slot), pick(&lines, random(64), slot), pick(&askers, random(64), other));
             let holds_before = named(&w, who, slot);
+            let (waits, slots) = (w.seats.iter().map(|s| s.wait).collect::<Vec<_>>(), w.slots.clone());
             let mut l = w.lines();
-            match random(10) {
+            // Whoever waits for an answer does nothing else. It can only end.
+            let blocked = matches!(l.wait(who), Wait::Asking { .. } | Wait::Asked { .. });
+            match if blocked { 9 } else { random(12) } {
                 0 if l.make_shared(who, number).is_ok() => { given.entry((who, number)).or_default().insert(who); }
-                1 if l.cut(who, number).is_ok() => { given.remove(&(who, number)); }
+                // Seldom, or there would be hardly a line to ask through.
+                1 if step % 4 == 0 && l.cut(who, number).is_ok() => { given.remove(&(who, number)); }
                 2 => l.close(who, slot),
-                3 | 4 if l.wait(who) == Wait::Nothing => { let _ = l.ask(who, slot, (random(2) == 0).then(|| random(5)), step); }
+                3 | 4 if l.wait(who) == Wait::Nothing => {
+                    done[0] += l.ask(who, through, (random(2) == 0).then_some(lend), step).is_ok() as u32;
+                }
+                // As the kernel does for a new app: it gets a copy of what its starter has.
+                10 | 11 => if let Some(line) = holds_before {
+                    if l.put(other, l.thing(who, slot)).is_some() { given.get_mut(&line).unwrap().insert(other); }
+                },
                 5 | 6 => if let Some(asker) = l.next(who) {
                     if let Wait::Asking { lend, .. } = l.wait(asker) {
                         let lent = lend.and_then(|s| named(&w, asker, s));
                         if let Ok(taken) = w.lines().take(who, asker) {
                             assert_eq!(taken.lent.is_some(), lent.is_some());
-                            if let Some(line) = lent { given.get_mut(&line).unwrap().insert(who); }
+                            if let Some(line) = lent { done[1] += 1; given.get_mut(&line).unwrap().insert(who); }
                         }
                     }
                 },
                 7 | 8 => {
-                    let serial = l.seats[other].asked;
-                    let owed = l.wait(other) == Wait::Asked { by: who };
-                    let got = l.answer(who, other, serial, Some(slot));
+                    let serial = l.seats[asker].asked;
+                    let owed = l.wait(asker) == Wait::Asked { by: who };
+                    assert_eq!(l.answer(who, asker, serial.wrapping_sub(1), Some(lend)), Err(Refusal::NotWaiting));
+                    let got = l.answer(who, asker, serial, (random(4) > 0).then_some(lend));
                     assert!(owed || got == Err(Refusal::NotWaiting));
-                    if let Ok(Some(_)) = got { given.get_mut(&holds_before.unwrap()).unwrap().insert(other); }
+                    if let Ok(Some(_)) = got { done[2] += 1; given.get_mut(&named(&w, who, lend).unwrap()).unwrap().insert(asker); }
                 }
-                9 if random(6) == 0 => {
+                9 if random(if blocked { 60 } else { 12 }) == 0 => {
                     let mut gone = [false; PLACES];
                     gone[who] = true;
                     if random(2) == 0 {
@@ -165,8 +185,18 @@ fn random_steps_keep_the_rules() {
                             assert!(!l.seats[p].open);
                             assert_eq!(l.wait(p), Wait::Nothing);
                             l.enter(p);
-                        } else if let Wait::Asking { to, .. } | Wait::Asked { by: to } = l.wait(p) {
-                            assert!(!gone[to]);
+                            continue;
+                        }
+                        // For the others, only what led to those who ended has changed.
+                        match waits[p] {
+                            Wait::Asking { to, .. } | Wait::Asked { by: to } if gone[to] => { done[3] += 1; assert_eq!(l.wait(p), Wait::Closed); }
+                            before => assert_eq!(l.wait(p), before),
+                        }
+                        for s in 0..SLOTS {
+                            match slots[p][s] {
+                                Thing::Line { to, .. } if gone[to] => { done[4] += 1; assert_eq!(l.thing(p, s), Thing::Cut); }
+                                before => assert_eq!(l.thing(p, s), before),
+                            }
                         }
                     }
                     given.retain(|line, _| !gone[line.0]);
@@ -176,15 +206,12 @@ fn random_steps_keep_the_rules() {
             }
             // Nobody has a line that nobody gave, and each leads to a row that is in use.
             let mut held = BTreeSet::new();
-            for p in 0..PLACES {
+            for p in 0..6 {
                 for s in 0..SLOTS {
                     if let Some(line) = named(&w, p, s) {
                         assert!(given.get(&line).is_some_and(|h| h.contains(&p)), "round {round}, step {step}: {p} has {line:?}");
                         held.insert(line);
                     }
-                }
-                for e in w.entries[p] {
-                    if let Entry::Held { number, .. } = e { assert!(held.contains(&(p, number)) || (0..PLACES).any(|q| (0..SLOTS).any(|s| named(&w, q, s) == Some((p, number))))); }
                 }
                 // Whoever waits, waits for someone who is there, and not for itself.
                 let (mut at, mut steps) = (p, 0);
@@ -195,6 +222,12 @@ fn random_steps_keep_the_rules() {
                     assert!(steps <= PLACES);
                 }
             }
+            for p in 0..6 {
+                for e in w.entries[p] {
+                    if let Entry::Held { number, .. } = e { assert!(held.contains(&(p, number)), "round {round}, step {step}: nobody has {p}'s {number}"); }
+                }
+            }
         }
     }
+    assert!(done.iter().all(|n| *n > 500), "too little happened: {done:?}");
 }
