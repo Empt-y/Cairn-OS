@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -40,6 +40,8 @@ def crate(name):
     check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
 @part
 def filing(): crate("filing")
+@part
+def finish(): crate("finish")
 @part
 def font(): crate("font")
 @part

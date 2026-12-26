@@ -248,9 +248,11 @@ impl Desk {
         Some(Report { draft: o.draft, save: o.save, evidence })
     }
 
-    /// After losing desk, the editor supplies its snapshot. Authenticate
-    /// owner independently and verify continuity of the disk. A completed
-    /// barrier excludes older work but cannot identify who wrote the bytes.
+    /// After losing desk, for a save that the editor describes. It may invent
+    /// all of it, so take owner, file and grant from the kernel and a present
+    /// grant to read, as the header says. Verify continuity of the disk. A
+    /// completed barrier excludes older work but cannot identify who wrote
+    /// the bytes.
     pub fn settled(&self, owner: u64, draft: Draft, save: Save) -> Result<Report, Error> {
         self.ready()?;
         if draft.stream >= self.stream {

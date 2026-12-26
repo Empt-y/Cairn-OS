@@ -11,13 +11,29 @@
 //! with the owner named by the kernel. Route it to the same disk, including
 //! after a restart. A stream number alone cannot establish disk identity.
 //!
+//! After losing desk, an editor may ask about an older save. Take the owner
+//! from the kernel, and file and grant from a present grant that includes
+//! reading. Only draft, base, edits and bytes come from the editor. Read and
+//! compare no other file, or it learns what is in files it has no right to.
+//!
+//! Before accept, storage must hold exactly order.save().bytes bytes of
+//! order.draft(). If it doesn't, never accept. Answer with probe(ticket),
+//! which says that nothing began. After accept the only refusal is NoSpace.
+//!
+//! A storage that forgets its contents, such as the samples, is another disk
+//! after a restart. Start both sides with new() and a fresh, higher birth,
+//! cut the old grants, and never call settled for drafts from before.
+//!
 //! Keep all draft pieces in memory until publish(). If G3 writes them
 //! earlier, it needs a separate outstanding mark that settle() cannot clear.
 //!
 //! Pass one Order from Desk::forward to Storage::accept. A missing answer
 //! leaves the gate closed. Carry the ticket to Storage::probe in the same
 //! ordered stream. Give only an actual Answer to Desk::receive. If delivery
-//! to edit fails, retain the resulting Report for status, without attribution.
+//! to edit fails, retain the resulting Report for status, without attribution,
+//! until edit confirms it, begins again or exits. None from status and Blocked
+//! from settled don't mean "not saved". Tell edit what gate() says: Doubt is
+//! the doubt row, Recovering is the pending row, and edit asks again later.
 //!
 //! Desk death ends storage too. Both replacements get the same last_birth,
 //! the greatest birth tried for this disk, including interrupted barriers.

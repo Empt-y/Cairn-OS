@@ -92,6 +92,7 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-26 | The proofs also say who ends with an app, what the others lose, and that they are told | Planted mistakes in the code showed that the older claims allowed all of this to go wrong |
 | 2026-12-26 | The letters are a crate that the kernel and apps share | An app can tell whether a letter will be there, so `show` says when something is missing and `edit` protects it |
 | 2026-12-26 | File names keep a `?` for every letter beyond ASCII | Nobody can type those yet, and 51 groups of letters look exactly the same, such as the Latin and the Cyrillic a. A name must not pass for another |
+| 2026-12-26 | The rules for saving are a crate without devices, shared by the two services that need them | They can be tried in every order, and proved, before anything is written to a disk |
 
 ## Third-party crates
 
