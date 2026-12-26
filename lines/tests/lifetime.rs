@@ -638,3 +638,77 @@ fn random_grants_against_birth_order_model() {
     eprintln!("action counts {steps:?}");
     assert!(steps.iter().all(|&n| n > 10));
 }
+
+
+#[test]
+fn queued_question_cannot_follow_a_reused_entry() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    setup(&mut l);
+    let (client, _) = launch(&mut l, 1, 2);
+    let src = l.make_shared(1, 5).unwrap();
+    let req = l.hand(1, src, client).unwrap();
+    let old = l.thing(2, req);
+    l.close(1, src);
+    l.ask(2, req, None, 0).unwrap();
+    l.close(2, req);
+    assert_eq!(l.dropped(1), Some(5));
+    let six = l.make(1, 6).unwrap();
+    let replacement = l.hand(1, six, client).unwrap();
+    assert_eq!(l.thing(2, replacement), old);
+    assert_eq!(l.take(1, 2), Err(Refusal::NotWaiting));
+    assert_eq!(l.wait(2), Wait::Closed);
+    assert_eq!(l.next(1), None);
+}
+
+#[test]
+fn queued_close_matches_both_maker_and_entry_but_not_slot() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    setup(&mut l);
+    let (client, _) = launch(&mut l, 1, 2);
+    let a = l.make_shared(1, 7).unwrap();
+    let b = l.make_shared(1, 8).unwrap();
+    let req = l.hand(1, a, client).unwrap();
+    let other = l.hand(1, b, client).unwrap();
+    let own = l.make_shared(2, 7).unwrap();
+    l.ask(2, req, None, 0).unwrap();
+    let waiting = l.wait(2);
+    let dup = l.hand(1, a, client).unwrap();
+    l.close(2, own);
+    l.close(2, other);
+    let (helper, _) = launch(&mut l, 2, 3);
+    l.hand(2, req, helper).unwrap(); // a copy keeps the question
+    assert_eq!(l.wait(2), waiting);
+    l.close(2, dup);
+    assert_eq!(l.wait(2), Wait::Closed);
+    assert_eq!(l.thing(2, req), l.thing(1, a));
+    l.stop_waiting(2);
+    l.ask(2, req, None, 1).unwrap();
+    let token = l.take(1, 2).unwrap();
+    l.close(2, req);
+    assert_eq!(l.answer(1, 2, token.serial, None), Ok(None));
+}
+
+#[test]
+fn queued_selection_closes_only_on_a_successful_move() {
+    for start in [true, false] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        let desk = setup(&mut l);
+        let target = l.reserve(0, 2).unwrap();
+        let (other, _) = launch(&mut l, 0, 3);
+        let file = select(&mut l, desk, target, 8);
+        l.ask(0, file, None, 1).unwrap();
+        assert_eq!(l.hand(0, file, other), Err(Refusal::NotAllowed));
+        assert_eq!(l.next(1), Some(0));
+        if start {
+            l.start_with(0, target, file).unwrap();
+        } else {
+            l.start(0, target).unwrap();
+            l.hand(0, file, target).unwrap();
+        }
+        assert_eq!(l.wait(0), Wait::Closed);
+        assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+    }
+}

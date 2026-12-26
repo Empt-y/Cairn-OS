@@ -411,7 +411,7 @@ impl Lines<'_> {
                 child.family = NONE;
             }
         }
-        self.set(who, slot, Thing::Empty);
+        self.release(who, slot);
         if let Thing::Line { to, entry } = thing {
             if let Entry::Held { number, scope } = self.entry(to, entry) {
                 if !self.is_held(to, entry) {
@@ -419,6 +419,19 @@ impl Lines<'_> {
                 }
             }
         }
+    }
+
+    // Asking names a maker and entry, not a particular copy. Cancel before
+    // the entry can be reused or change scope. Asked already has its reply.
+    fn release(&mut self, who: usize, slot: usize) {
+        if let Wait::Asking { to, entry: Some(e), .. } = self.wait(who) {
+            if let Thing::Line { to: maker, entry } = self.thing(who, slot) {
+                if maker == to && entry == e {
+                    self.set_wait(who, Wait::Closed);
+                }
+            }
+        }
+        self.set(who, slot, Thing::Empty);
     }
 
     /// The row of the line with this number that leads to `who`.
@@ -532,7 +545,7 @@ impl Lines<'_> {
         let Some(out) = self.free_slot(dest) else { return Err(Refusal::Full) };
         if let Some(scope) = change {
             self.set_entry(to, entry, Entry::Held { number, scope });
-            self.set(from, slot, Thing::Empty);
+            self.release(from, slot);
         }
         self.set(dest, out, Thing::Line { to, entry });
         Ok(out)
