@@ -8,11 +8,11 @@ from RattleGenerated.Prelude use ◌≡◌
 
 pub storage-impl-Storage-accept-returns-clause-next {𝓁} : needs.storage-impl-Storage-accept-returns-clause-next-goal {𝓁}
 storage-impl-Storage-accept-returns-clause-next known = λ is.
-    (grind, grind, λ p r before.
+    (grind, grind, (grind, grind), grind, grind, λ p r before.
       let none = not_yet known.args.self.old p r known.args.order.ticket before (grind) (grind) (grind) in
       (none.0, none.1, accepted known.args.self.old known.args.self.new p r known.args.order.ticket before (grind) (grind) (grind) (grind) (grind) (grind) (grind) (grind) (grind)))
 pub storage-impl-Storage-accept-returns-then-current-base-clause-changed {𝓁} : needs.storage-impl-Storage-accept-returns-then-current-base-clause-changed-goal {𝓁}
-storage-impl-Storage-accept-returns-then-current-base-clause-changed known = λ a is. (grind, grind, grind, λ p r before.
+storage-impl-Storage-accept-returns-then-current-base-clause-changed known = λ a is. (grind, grind, grind, grind, λ p r before.
     let old = known.args.self.old in
     let none = not_yet old p r known.args.order.ticket before (grind) (grind) (grind) in
     let it : a ≡ record { ticket = known.args.order.ticket; evidence = Evidence.Refused Reason.Changed } = grind in
@@ -30,7 +30,7 @@ storage-impl-Storage-refuse-returns-clause-honest known = λ a is p r before.
 pub storage-impl-Storage-publish-returns-clause-once {𝓁} : needs.storage-impl-Storage-publish-returns-clause-once-goal {𝓁}
 storage-impl-Storage-publish-returns-clause-once known = λ is p r before.
     let none = before.fresh (grind) known.args.ticket (grind) in
-    (none.0, none.1, published known.args.self.old known.args.self.new p r known.args.ticket before (grind) (grind) (grind) (grind) (grind) (grind) (grind))
+    (none.0, none.1, published known.args.self.old known.args.self.new p r known.args.ticket before (grind) (grind) (grind) (grind) (grind) (grind) (grind) (grind))
 pub storage-impl-Storage-probe-returns-then-current-clause-honest {𝓁} : needs.storage-impl-Storage-probe-returns-then-current-clause-honest-goal {𝓁}
 storage-impl-Storage-probe-returns-then-current-clause-honest known = λ a is p r before.
     let same : known.args.self.new ≡ known.args.self.old = grind in

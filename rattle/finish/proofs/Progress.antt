@@ -1,7 +1,14 @@
 -- What the loops of `finish/src` have done so far. Nothing outside the proofs relies on these.
-from Rattle.finish.specs use Rows, row_at
+from Rattle.finish.specs use MayTake, Rows, row_at
 from Rattle.finish.types use desk-Partial
-from RattleGenerated.Prelude use Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌
+from RattleGenerated.Prelude use Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌
 
 abbrev pub RidBefore : Rows → ℕ → ℕ → ℕ → Type 0
 RidBefore rows owner grant before = (at : ℕ) (p : desk-Partial) → at < before → row_at rows at ≡ Some p → p.save.owner ≡ owner → (grant ≢ 0) × (grant ≢ p.save.grant)
+-- What is there now was there before, for the same save. Only the count of bytes may be another.
+abbrev pub Fewer : Rows → Rows → Type 0
+Fewer old new = (at : ℕ) (p : desk-Partial) → row_at new at ≡ Some p
+    → (q : desk-Partial) × (row_at old at ≡ Some q) × (q.number ≡ p.number) × (q.save ≡ p.save)
+-- Where a new draft will go: nowhere yet, or a row that it may take.
+abbrev pub Finds : Rows → ℕ → ℕ → Type 0
+Finds rows owner at = (at ≡ 16) ⊎ MayTake rows owner at

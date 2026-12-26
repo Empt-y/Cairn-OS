@@ -59,6 +59,33 @@ Not proved there: how many lines an account may have, that the kernel gives `des
 number with each question, that `desk` asks at every step and passes on only what it may, and that
 what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file.
 
+`finish/` proves the crate with the rules for saving a file (`rattle/prove.sh finish`, about
+half a minute and 1 GB). Nothing uses that crate yet. For any order of calls, with crashes and
+restarts in between:
+
+- No function can panic or run for ever.
+- Storage publishes a save at most once, and only after it was accepted with the revision that
+  it was based on. Desk never sends an order or a draft twice.
+- "Not saved" is never said about something that was published before, and what it was said about is
+  never published later. What desk cancelled was never sent, and never is.
+- "Saved" is only said after storage confirmed this very save, with that revision, and it says the
+  same when asked again.
+- Desk only sends what its owner asked for with the same right and the same edit, and only once each
+  byte was reported, one piece after the other.
+- While an answer is missing the gate stays closed. It opens for the answer to that very order, or
+  for a recovery that was asked for and completed. One that was interrupted can't open it.
+- Nothing but a new start ends a doubt, and a driver that dies while work is outstanding leads to doubt.
+- A refused call changes nothing, except that a wrong piece drops its draft, and a senseless
+  revision leads to doubt.
+- An app can only cancel or replace its own drafts. When it ends, none of them is left.
+- "On disk", "earlier", "changed" and "deleted" are only shown when the work is over, the drive isn't in doubt,
+  and this very file was compared for this very draft.
+
+Not proved there: that desk and storage are connected rightly, since each is proved alone and the
+caller has to pass orders, answers and recoveries on unchanged; what the header of
+`finish/src/lib.rs` asks of the caller; that messages mean the same after packing and unpacking; how
+much memory drafts may take; and that "published" or "confirmed" is true of the drive.
+
 Not proved for `lines`, and so still to be trusted or tested:
 
 - That a family has at most 16 containers.

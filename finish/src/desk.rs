@@ -75,10 +75,14 @@ impl Desk {
         Ok(desk)
     }
 
-    pub fn gate(&self) -> Gate {
+    pub fn gate(&self) -> Gate
+        //@ ensures { result ≡ self.now.gate }
+    {
         self.gate
     }
-    pub fn stream(&self) -> u64 {
+    pub fn stream(&self) -> u64
+        //@ ensures { result ≡ self.now.stream }
+    {
         self.stream
     }
 
@@ -139,8 +143,9 @@ impl Desk {
     /// including the previous version. Failed replacement keeps the old draft.
     pub fn begin(&mut self, save: Save, current: u64, space: bool) -> Result<Draft, Error>
         //@ ensures yes { (draft : types.Draft) → result ≡ Ok draft → (self.old.gate ≡ types.desk-Gate.Ready) × (current ≡ save.base) × (space ≡ true) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (specs.WasSent draft s → ⊥) × (specs.In draft d → ⊥) × specs.Runs self.new s d) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
+        //@ ensures row { (draft : types.Draft) → result ≡ Ok draft → (at : ℕ) × specs.MayTake self.old.drafts save.owner at × (draft ≡ record { stream = self.old.stream; number = self.old.allocated + 1 }) × (self.new ≡ record self.old { allocated = self.old.allocated + 1; drafts = specs.sets self.old.drafts at (Some (record { number = self.old.allocated + 1; save = save; got = 0 })) }) }
     {
         self.ready()?;
         if !valid(save) {
@@ -180,6 +185,8 @@ impl Desk {
     pub fn send(&mut self, owner: u64, draft: Draft, offset: usize, size: usize) -> Result<(), Error>
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures counted { result ≡ Ok tt → (at : ℕ) × (p : types.desk-Partial) × (specs.row_at self.old.drafts at ≡ Some p) × (p.save.owner ≡ owner) × (p.number ≡ draft.number) × (draft.stream ≡ self.old.stream) × (offset ≡ p.got) × (size ≢ 0) × ((p.got + size) ≤ p.save.bytes) × (self.new ≡ record self.old { drafts = specs.sets self.old.drafts at (Some (record p { got = p.got + size })) }) }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → (self.new ≡ self.old) ⊎ ((at : ℕ) × (p : types.desk-Partial) × (specs.row_at self.old.drafts at ≡ Some p) × (p.save.owner ≡ owner) × (p.number ≡ draft.number) × (draft.stream ≡ self.old.stream) × (self.new ≡ record self.old { drafts = specs.sets self.old.drafts at None })) }
     {
         self.ready()?;
         let i = self.find(owner, draft)?;
@@ -197,8 +204,9 @@ impl Desk {
     /// Only actual removal proves NotTaken. A missing draft proves nothing.
     pub fn cancel(&mut self, owner: u64, draft: Draft) -> Result<Report, Error>
         //@ ensures yes { (r : types.Report) → result ≡ Ok r → (r.draft ≡ draft) × (r.save.owner ≡ owner) × (r.evidence ≡ types.Evidence.Refused types.Reason.NotTaken) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (specs.WasSent draft s → ⊥) × specs.Runs self.new s (specs.also draft d)) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
+        //@ ensures row { (r : types.Report) → result ≡ Ok r → (at : ℕ) × (p : types.desk-Partial) × (specs.row_at self.old.drafts at ≡ Some p) × (p.save.owner ≡ owner) × (p.number ≡ draft.number) × (draft.stream ≡ self.old.stream) × (r.save ≡ p.save) × (self.new ≡ record self.old { drafts = specs.sets self.old.drafts at None }) }
     {
         let i = self.find(owner, draft)?;
         let Some(row) = self.drafts.get_mut(i) else { return Err(Error::Stale) };
@@ -211,6 +219,8 @@ impl Desk {
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
         //@ ensures gone { specs.HasNone self.new.drafts owner 0 }
+        //@ ensures only { specs.Clears self.old.drafts self.new.drafts owner 0 }
+        //@ ensures rest { self.new ≡ record self.old { drafts = self.new.drafts } }
     {
         self.remove(owner, 0);
     }
@@ -219,6 +229,8 @@ impl Desk {
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
         //@ ensures gone { grant ≢ 0 → specs.HasNone self.new.drafts owner grant }
+        //@ ensures only { (grant ≡ 0 → self.new ≡ self.old) × specs.Clears self.old.drafts self.new.drafts owner grant }
+        //@ ensures rest { self.new ≡ record self.old { drafts = self.new.drafts } }
     {
         if grant != 0 {
             self.remove(owner, grant);
@@ -226,9 +238,9 @@ impl Desk {
     }
 
     fn remove(&mut self, owner: u64, grant: u64)
-        //@ ensures rows { specs.Fewer self.old.drafts self.new.drafts }
         //@ ensures rest { self.new ≡ record self.old { drafts = self.new.drafts } }
         //@ ensures gone { specs.HasNone self.new.drafts owner grant }
+        //@ ensures only { specs.Clears self.old.drafts self.new.drafts owner grant }
     {
         let mut i = 0;
         while i < DRAFTS {
@@ -246,9 +258,10 @@ impl Desk {
     /// Take the question only with the current change right, the same text
     /// and all bytes staged. From this point cancellation cannot reach it.
     pub fn take(&mut self, owner: u64, draft: Draft, grant: u64, edits: u64) -> Result<(), Error>
-        //@ ensures yes { result ≡ Ok tt → (self.old.gate ≡ types.desk-Gate.Ready) × (self.new.gate ≡ types.desk-Gate.Taken) × ((o : types.Order) × (self.new.active ≡ Some o) × (o.draft ≡ draft) × (o.save.owner ≡ owner) × (o.save.grant ≡ grant) × (o.save.edits ≡ edits) × specs.WasWhole self.old.drafts o) }
+        //@ ensures yes { result ≡ Ok tt → (self.old.gate ≡ types.desk-Gate.Ready) × ((at : ℕ) × (p : types.desk-Partial) × (specs.row_at self.old.drafts at ≡ Some p) × (p.save.owner ≡ owner) × (p.number ≡ draft.number) × (draft.stream ≡ self.old.stream) × (p.save.grant ≡ grant) × (p.save.edits ≡ edits) × (p.got ≡ p.save.bytes) × (self.new ≡ record self.old { issued = self.old.issued + 1; drafts = specs.sets self.old.drafts at None; gate = types.desk-Gate.Taken; active = Some (record { ticket = record { stream = self.old.stream; serial = self.old.issued + 1 }; draft = draft; save = p.save }) })) }
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         self.ready()?;
         let i = self.find(owner, draft)?;
@@ -276,9 +289,9 @@ impl Desk {
 
     /// The caller retains the order for a probe, never to send it again.
     pub fn forward(&mut self) -> Result<Order, Error>
-        //@ ensures yes { (o : types.Order) → result ≡ Ok o → (self.old.active ≡ Some o) × (self.new.active ≡ Some o) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.IsNew o s × (specs.In o.draft d → ⊥) × specs.Runs self.new (specs.sending o s) d) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
+        //@ ensures yes { (o : types.Order) → result ≡ Ok o → (self.old.gate ≡ types.desk-Gate.Taken) × (self.old.active ≡ Some o) × (self.new ≡ record self.old { gate = types.desk-Gate.Sent; in_flight = true }) × ((s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.IsNew o s × (specs.In o.draft d → ⊥) × specs.Runs self.new (specs.sending o s) d) }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         let Gate::Taken = self.gate else { return Err(Error::Blocked) };
         let Some(order) = self.active else { return Err(Error::Stale) };
@@ -290,6 +303,7 @@ impl Desk {
     /// A timeout, local status, or missing answer changes no state.
     pub fn status(&self, owner: u64, draft: Draft) -> Option<Report>
         //@ ensures { (r : types.Report) → result ≡ Some r → (r.save.owner ≡ owner) × (r.draft ≡ draft) × ((r.evidence ≡ types.Evidence.Pending) ⊎ (r.evidence ≡ types.Evidence.Doubt)) × ((o : types.Order) × (self.now.active ≡ Some o) × (r.draft ≡ o.draft) × (r.save ≡ o.save)) }
+        //@ ensures doubt { (r : types.Report) → result ≡ Some r → self.now.gate ≡ types.desk-Gate.Doubt → r.evidence ≡ types.Evidence.Doubt }
     {
         let o = self.active?;
         if owner != o.save.owner || draft.stream != o.draft.stream || draft.number != o.draft.number {
@@ -327,6 +341,8 @@ impl Desk {
         //@ ensures yes { (r : types.Report) → result ≡ Ok r → (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → (o : types.Order) × specs.Amid o s × (answer.ticket ≡ o.ticket) × (r.draft ≡ o.draft) × (r.save ≡ o.save) × (r.evidence ≡ answer.evidence) }
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
+        //@ ensures opens { (r : types.Report) → result ≡ Ok r → (self.old.in_flight ≡ true) × (self.new ≡ record self.old { gate = self.new.gate; active = None; in_flight = false }) × (((self.old.gate ≡ types.desk-Gate.Sent) × (self.new.gate ≡ types.desk-Gate.Ready)) ⊎ (self.new.gate ≡ self.old.gate)) }
     {
         if !self.in_flight {
             return Err(Error::Stale);
@@ -348,6 +364,7 @@ impl Desk {
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
         //@ ensures shut { (self.new.gate ≡ types.desk-Gate.Recovering) ⊎ (self.new.gate ≡ types.desk-Gate.Doubt) }
+        //@ ensures rest { (self.new ≡ record self.old { drafts = self.new.drafts; gate = self.new.gate; in_flight = false; awaiting = false }) × specs.IsEmpty self.new.drafts }
     {
         self.drafts = [None; DRAFTS];
         self.in_flight = false;
@@ -360,7 +377,7 @@ impl Desk {
 
     pub fn doubt(&mut self)
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
-        //@ ensures now { self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures now { (self.new ≡ record self.old { drafts = self.new.drafts; gate = types.desk-Gate.Doubt }) × specs.IsEmpty self.new.drafts }
     {
         self.drafts = [None; DRAFTS];
         self.gate = Gate::Doubt;
@@ -372,6 +389,8 @@ impl Desk {
     pub fn expect(&mut self, birth: u64) -> Result<(), Error>
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
+        //@ ensures yes { result ≡ Ok tt → (self.old.gate ≡ types.desk-Gate.Recovering) × (self.old.awaiting ≡ false) × (self.old.birth < birth) × (self.new ≡ record self.old { birth = birth; awaiting = true }) }
     {
         let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
         if self.awaiting || birth <= self.birth {
@@ -385,8 +404,10 @@ impl Desk {
     pub fn reconnect(&mut self, proof: Recovery) -> Result<Option<Report>, Error>
         //@ ensures runs { (s : specs.Sent) (d : specs.Dropped) → specs.Runs self.old s d → specs.Runs self.new s d }
         //@ ensures doubt { self.old.gate ≡ types.desk-Gate.Doubt → self.new.gate ≡ types.desk-Gate.Doubt }
-        //@ ensures yes { (it : Option types.Report) → result ≡ Ok it → (self.old.awaiting ≡ true) × (proof.new ≡ self.old.birth) × (self.old.stream ≤ proof.old) }
+        //@ ensures yes { (it : Option types.Report) → result ≡ Ok it → (self.old.gate ≡ types.desk-Gate.Recovering) × (self.old.awaiting ≡ true) × (proof.new ≡ self.old.birth) × (self.old.stream ≤ proof.old) × (self.new.gate ≡ types.desk-Gate.Ready) × (self.new.stream ≡ proof.new) × (self.new.active ≡ None) }
         //@ ensures settled { (r : types.Report) → result ≡ Ok (Some r) → (r.evidence ≡ types.Evidence.Settled) × ((o : types.Order) × (self.old.active ≡ Some o) × (r.draft ≡ o.draft) × (r.save ≡ o.save)) }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
+        //@ ensures none { result ≡ Ok None → self.old.active ≡ None }
     {
         let Gate::Recovering = self.gate else { return Err(Error::Blocked) };
         if !self.awaiting || proof.new != self.birth || proof.old < self.stream {

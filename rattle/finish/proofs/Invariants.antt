@@ -3,8 +3,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use ⊤, ◌≤◌, ◌≡◌
-from Rattle.finish.crate.proofs.Progress use RidBefore
-from Rattle.finish.specs use Fewer
+from Rattle.finish.crate.proofs.Progress use Finds, RidBefore
+from Rattle.finish.specs use Clears
 use Rattle.finish.crate.given {𝓁} as asked_for
 from Prim.Native.Nat use ◌-◌
 
@@ -22,13 +22,13 @@ desk-impl-Desk-reserved = record {
 
 abbrev pub desk-impl-Desk-begin : asked_for.desk-impl-Desk-begin-given
 desk-impl-Desk-begin = record {
-  loop-i = λ _. ⊤;
+  loop-i = λ now. Finds now.self.old.drafts now.save.owner now.free;
   loop-i-measure = λ now. 16 - now.i;
 }
 
 abbrev pub desk-impl-Desk-remove : asked_for.desk-impl-Desk-remove-given
 desk-impl-Desk-remove = record {
   loop-i = λ now. (now.i ≤ 16) × (now.self.old ≡ record now.args.self.old { drafts = now.self.old.drafts })
-      × Fewer now.args.self.old.drafts now.self.old.drafts × RidBefore now.self.old.drafts now.owner now.grant now.i;
+      × Clears now.args.self.old.drafts now.self.old.drafts now.owner now.grant × RidBefore now.self.old.drafts now.owner now.grant now.i;
   loop-i-measure = λ now. 16 - now.i;
 }

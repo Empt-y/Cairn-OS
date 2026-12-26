@@ -7,6 +7,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); crate=$1
 P=${PROOFS:-/root/rp}; L=$P/$crate; O=$L/out; R=${PREBUILT:-/root/rattle-prebuilt}
 if [[ ${3:-} != inside ]]; then
+  # Whatever stands in a `//@` comment is part of what is proved, but not of what rustc compiles. So nothing but claims may.
+  [[ -z $(find $here/../$crate/src -mindepth 1 -type d) ]] || { echo "error: a folder in $crate/src, which isn't covered"; exit 1; }
+  if grep -HnE '//[[:space:]]*@' "$here/../$crate/src"/*.rs | grep -vE '^[^:]*:[0-9]+: *//@ ensures( [a-z_]+)? \{ .* \}$'; then
+    echo "error: these lines are neither a claim nor an ordinary comment"; exit 1
+  fi
   mkdir -p $O $P/tmp; rm -rf $L/{src,proofs,specs,prove.sh} $O/$crate.*
   [[ -e $O/core.logic ]] || cp -a $R/library-proofs/. $O/
   cp -r "$here/../$crate/src" "$here/$crate/proofs" "$here/$crate/specs" $L/; cp "$0" $L/prove.sh

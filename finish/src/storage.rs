@@ -35,6 +35,7 @@ impl Storage {
     /// Cold, healthy start only. A replacement must pass through the barrier.
     pub fn new(stream: u64) -> Result<Self, Error>
         //@ ensures { (s : types.storage-Storage) → result ≡ Ok s → (s.stream ≡ stream) × (s.highest ≡ 0) × (s.stage ≡ types.storage-Stage.Ready) × (s.last ≡ None) × (s.outstanding ≡ false) × (s.birth ≡ stream) × (stream ≢ 0) }
+        //@ ensures knows { (s : types.storage-Storage) → result ≡ Ok s → (p r : specs.Past) → specs.Earlier p stream → specs.Earlier r stream → specs.Apart p r → specs.Knows s p r }
     {
         if stream == 0 {
             return Err(Error::Invalid);
@@ -68,16 +69,24 @@ impl Storage {
         Ok(storage)
     }
 
-    pub fn stage(&self) -> Stage {
+    pub fn stage(&self) -> Stage
+        //@ ensures { result ≡ self.now.stage }
+    {
         self.stage
     }
-    pub fn stream(&self) -> u64 {
+    pub fn stream(&self) -> u64
+        //@ ensures { result ≡ self.now.stream }
+    {
         self.stream
     }
-    pub fn highest(&self) -> u64 {
+    pub fn highest(&self) -> u64
+        //@ ensures { result ≡ self.now.highest }
+    {
         self.highest
     }
-    pub fn outstanding(&self) -> bool {
+    pub fn outstanding(&self) -> bool
+        //@ ensures { result ≡ self.now.outstanding }
+    {
         self.outstanding
     }
 
@@ -120,11 +129,11 @@ impl Storage {
     /// The actual revision of this file, read in the serialized stream.
     /// Keep it exclusive through publication. None means ready to publish.
     pub fn accept(&mut self, order: Order, current: u64) -> Result<Option<Answer>, Error>
-        //@ ensures next { result ≡ Ok None → (current ≡ order.save.base) × (self.new.stage ≡ types.storage-Stage.Checked) × ((p r : specs.Past) → specs.Knows self.old p r → (specs.Among order.ticket p → ⊥) × (specs.Among order.ticket r → ⊥) × specs.Knows self.new p r) }
-        //@ ensures changed { (a : types.Answer) → result ≡ Ok (Some a) → (a.ticket ≡ order.ticket) × (a.evidence ≡ types.Evidence.Refused types.Reason.Changed) × (current ≢ order.save.base) × ((p r : specs.Past) → specs.Knows self.old p r → specs.Honest a.evidence a.ticket p × specs.Knows self.new p (specs.told a r)) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
+        //@ ensures next { result ≡ Ok None → (self.old.stage ≡ types.storage-Stage.Ready) × (current ≡ order.save.base) × specs.IsAt order.ticket self.new × (self.new.stage ≡ types.storage-Stage.Checked) × (self.new.base ≡ order.save.base) × ((p r : specs.Past) → specs.Knows self.old p r → (specs.Among order.ticket p → ⊥) × (specs.Among order.ticket r → ⊥) × specs.Knows self.new p r) }
+        //@ ensures changed { (a : types.Answer) → result ≡ Ok (Some a) → (a.ticket ≡ order.ticket) × (a.evidence ≡ types.Evidence.Refused types.Reason.Changed) × (current ≢ order.save.base) × (self.new.last ≡ Some a) × ((p r : specs.Past) → specs.Knows self.old p r → specs.Honest a.evidence a.ticket p × specs.Knows self.new p (specs.told a r)) }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
         //@ ensures mark { (p r : specs.Past) → specs.Knows self.old p r → self.old.outstanding ≡ true → self.new.outstanding ≡ true }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         self.admit(order.ticket)?;
         if current != order.save.base {
@@ -138,10 +147,10 @@ impl Storage {
     /// A shortage discovered before any write or flush for this Finish.
     pub fn refuse(&mut self, ticket: Ticket) -> Result<Answer, Error>
         //@ ensures honest { (a : types.Answer) → result ≡ Ok a → (p r : specs.Past) → specs.Knows self.old p r → specs.Honest a.evidence a.ticket p × specs.Knows self.new p (specs.told a r) }
-        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (a.ticket ≡ ticket) × (a.evidence ≡ types.Evidence.Refused types.Reason.NoSpace) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
+        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (a.ticket ≡ ticket) × (a.evidence ≡ types.Evidence.Refused types.Reason.NoSpace) × (self.new.last ≡ Some a) }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
         //@ ensures mark { (p r : specs.Past) → specs.Knows self.old p r → self.old.outstanding ≡ true → self.new.outstanding ≡ true }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         let Stage::Checked = self.stage else { return Err(Error::Blocked) };
         if !self.current(ticket) {
@@ -153,10 +162,10 @@ impl Storage {
     /// Call BEFORE the very first write or flush, including a content flush.
     pub fn publish(&mut self, ticket: Ticket) -> Result<(), Error>
         //@ ensures once { result ≡ Ok tt → (p r : specs.Past) → specs.Knows self.old p r → (specs.Among ticket p → ⊥) × (specs.Among ticket r → ⊥) × specs.Knows self.new (specs.more ticket p) r }
-        //@ ensures marked { result ≡ Ok tt → self.new.outstanding ≡ true }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
+        //@ ensures marked { result ≡ Ok tt → (self.old.stage ≡ types.storage-Stage.Checked) × specs.IsAt ticket self.old × (self.new ≡ record self.old { outstanding = true; stage = types.storage-Stage.Publishing }) }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
         //@ ensures mark { (p r : specs.Past) → specs.Knows self.old p r → self.old.outstanding ≡ true → self.new.outstanding ≡ true }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         let Stage::Checked = self.stage else { return Err(Error::Blocked) };
         if !self.current(ticket) {
@@ -171,9 +180,11 @@ impl Storage {
     /// Revisions are opaque, nonzero, and never reused for a different version.
     pub fn confirm(&mut self, ticket: Ticket, revision: u64) -> Result<Answer, Error>
         //@ ensures honest { (a : types.Answer) → result ≡ Ok a → (p r : specs.Past) → specs.Knows self.old p r → specs.Honest a.evidence a.ticket p × specs.Knows self.new p (specs.told a r) }
-        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (a.ticket ≡ ticket) × (a.evidence ≡ types.Evidence.Confirmed revision) × (revision ≢ 0) × (revision ≢ self.old.base) }
+        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (self.old.stage ≡ types.storage-Stage.Publishing) × (a.ticket ≡ ticket) × (a.evidence ≡ types.Evidence.Confirmed revision) × (revision ≢ 0) × (revision ≢ self.old.base) × (self.new.last ≡ Some a) }
         //@ ensures wrong { (e : types.Error) → result ≡ Err e → (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → (self.new ≡ self.old) ⊎ (self.new ≡ record self.old { stage = types.storage-Stage.Doubt; last = None }) }
+        //@ ensures bad { self.old.stage ≡ types.storage-Stage.Publishing → specs.IsAt ticket self.old → (revision ≡ 0) ⊎ (revision ≡ self.old.base) → self.new.stage ≡ types.storage-Stage.Doubt }
     {
         let Stage::Publishing = self.stage else { return Err(Error::Blocked) };
         if !self.current(ticket) {
@@ -190,10 +201,10 @@ impl Storage {
     /// status path. A lost order's serial is consumed before replying.
     pub fn probe(&mut self, ticket: Ticket) -> Result<Answer, Error>
         //@ ensures honest { (a : types.Answer) → result ≡ Ok a → (p r : specs.Past) → specs.Knows self.old p r → specs.Honest a.evidence a.ticket p × specs.Knows self.new p (specs.told a r) }
-        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (p r : specs.Past) → specs.Knows self.old p r → (a.ticket ≡ ticket) × ((self.old.last ≡ Some a) ⊎ (a.evidence ≡ types.Evidence.Refused types.Reason.NeverBegan)) }
-        //@ ensures wrong { (e : types.Error) → result ≡ Err e → (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
+        //@ ensures is { (a : types.Answer) → result ≡ Ok a → (self.new.last ≡ Some a) × ((p r : specs.Past) → specs.Knows self.old p r → (a.ticket ≡ ticket) × ((self.old.last ≡ Some a) ⊎ (a.evidence ≡ types.Evidence.Refused types.Reason.NeverBegan))) }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
         //@ ensures mark { (p r : specs.Past) → specs.Knows self.old p r → self.old.outstanding ≡ true → self.new.outstanding ≡ true }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         let Stage::Ready = self.stage else { return Err(Error::Blocked) };
         if self.current(ticket) {
@@ -244,7 +255,8 @@ impl Storage {
         //@ ensures knows { (p r : specs.Past) → specs.Knows self.old p r → specs.Knows self.new p r }
         //@ ensures doubt { specs.StaysInDoubt self.old self.new }
         //@ ensures mark { (p r : specs.Past) → specs.Knows self.old p r → self.old.outstanding ≡ true → self.new.outstanding ≡ true }
-        //@ ensures marked { result ≡ Ok tt → (self.new.outstanding ≡ true) × (self.old.birth < birth) }
+        //@ ensures marked { result ≡ Ok tt → (self.old.stage ≡ types.storage-Stage.Restart) × (self.old.birth < birth) × (self.new ≡ record self.old { birth = birth; outstanding = true; stage = types.storage-Stage.Barrier }) }
+        //@ ensures same { (e : types.Error) → result ≡ Err e → self.new ≡ self.old }
     {
         let Stage::Restart = self.stage else { return Err(Error::Blocked) };
         if birth <= self.birth {

@@ -41,7 +41,8 @@ Rust ones, without proofs.
 
 **The rules for saving a file** are in the crate `finish/`: who may save, what is asked again after a
 crash, and what Cairn may then say. It has a model of its own that tries every order of events in a
-small world. Nothing uses it yet: no app can save, and it was never tried on a disk.
+small world, and it is proved with Rattle for any number of steps (`rattle/prove.sh finish`). Nothing
+uses it yet: no app can save, and it was never tried on a disk.
 
 Lines that are made for one app only, and end with it, are in the crate `lines` with proof and
 tests. The kernel doesn't make any yet.

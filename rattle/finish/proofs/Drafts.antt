@@ -1,7 +1,7 @@
 -- What the proofs need to know about the rows of desk, and each kind of step of desk, for any two lists.
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
-from Rattle.finish.crate.proofs.Progress use RidBefore
-from Rattle.finish.specs use Amid, HasNone, DraftSpent, Dropped, Fewer, In, IsEmpty, IsNew, IsShut, OldOnly, Rows, Runs, Sent, Spent, TicketSpent, UpToBirth, WasSent, also, row_at, sending
+from Rattle.finish.crate.proofs.Progress use Fewer, RidBefore
+from Rattle.finish.specs use Amid, HasNone, Clears, DraftSpent, Dropped, In, IsEmpty, IsNew, IsShut, OldOnly, Rows, Runs, Sent, Spent, TicketSpent, UpToBirth, WasSent, also, row_at, sending
 from Rattle.finish.types use Draft, Order, Save, Ticket, desk-Desk, desk-Gate, desk-Partial
 from Prim.Native.Nat use suc, zero, ◌+◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, ◌≡◌, ◌≢◌, ◌⊎◌, ℕ
@@ -390,11 +390,20 @@ starts it s d old ready idle still birth none = record {
 
 -- ---- Clearing what an owner has
 
-pub fewer_then : (a b c : Rows) → Fewer a b → Fewer b c → Fewer a c
-fewer_then a b c one two i p there =
-  let q = two i p there in
-  let r = one i q.0 q.1 in
-  (r.0, r.1, grind, grind)
+pub clears_fewer : (a b : Rows) (owner grant : ℕ) → Clears a b owner grant → Fewer a b
+clears_fewer a b owner grant clears i p there = elim (clears i) [
+  | inl same ↦ (p, rw (sym same) there, refl, refl)
+  | inr gone ↦ absurd (grind only (gone.0, there))
+]
+pub clears_one : (a b : Rows) (owner grant at : ℕ) (p : desk-Partial) → Clears a b owner grant → get_elem? b at ≡ Some (Some p)
+    → p.save.owner ≡ owner → (grant ≡ 0) ⊎ (grant ≡ p.save.grant) → Clears a (set b at None) owner grant
+clears_one a b owner grant at p clears found mine right i = elim (sets_row b at None found i) [
+  | inl same ↦ rw same (clears i)
+  | inr gone ↦ elim (clears i) [
+      | inl was ↦ inr (gone.1, (p, (let there = row_is b at found in grind only (there, was, gone.0)), mine, right))
+      | inr before ↦ inr (gone.1, before.1)
+    ]
+]
 pub rid_none : (rows : Rows) (owner grant at : ℕ) {row : Option desk-Partial} → get_elem? rows at ≡ Some row → RidBefore rows owner grant at
     → RidBefore (set rows at None) owner grant (at + 1)
 rid_none rows owner grant at found rid i p less there = elim (sets_row rows at None found i) [

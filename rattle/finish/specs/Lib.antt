@@ -1,8 +1,8 @@
 -- What the claims in `finish/src` say, written for people to read. A claim is only worth what this file says.
-from Rattle.finish.types use Answer, Draft, Evidence, Order, Report, Row, Target, Ticket, desk-Desk, desk-Gate, desk-Partial, storage-Stage, storage-Storage
+from Rattle.finish.types use Answer, Draft, Evidence, Order, Reason, Report, Row, Target, Ticket, desk-Desk, desk-Gate, desk-Partial, storage-Stage, storage-Storage
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌
 from std.List use ◌∷◌
-from native.List use get_elem?
+from native.List use get_elem?, set
 
 -- ---- Storage: what was written, and what it said
 
@@ -20,6 +20,9 @@ Apart published refused = (ticket : Ticket) → Among ticket published → Among
 -- All from streams up to this one.
 abbrev pub Before : Past → ℕ → Type 0
 Before past birth = (ticket : Ticket) → Among ticket past → ticket.stream ≤ birth
+
+abbrev pub Earlier : Past → ℕ → Type 0
+Earlier past birth = (ticket : Ticket) → Among ticket past → ticket.stream < birth
 
 -- An answer adds to the second list if it says "not saved".
 abbrev pub told_as : Evidence → Ticket → Past → Past
@@ -72,6 +75,8 @@ pub record Knows (it : storage-Storage) (published refused : Past) : Type 0 wher
   pub last : (answer : Answer) → it.last ≡ Some answer → (it.stage ≡ storage-Stage.Ready) × IsAt answer.ticket it × Honest answer.evidence answer.ticket published
   -- Nothing is outstanding while it can take a finish or refuse one.
   pub clean : IsOpen it.stage → it.outstanding ≡ false
+  -- From before the first write, or the first command of a recovery, until all is known to be over.
+  pub marked : (it.stage ≡ storage-Stage.Publishing) ⊎ (it.stage ≡ storage-Stage.Barrier) → it.outstanding ≡ true
   pub births : it.stream ≤ it.birth
 
 -- Nothing that anybody asks for ends a doubt.
@@ -90,17 +95,18 @@ unfoldable pub row_at : Rows → ℕ → Option desk-Partial
 row_at rows at = or_none (get_elem? rows at)
 abbrev pub IsEmpty : Rows → Type 0
 IsEmpty rows = (at : ℕ) → row_at rows at ≡ None
--- What is there now was there before, for the same save. Only the count of bytes may be another.
-abbrev pub Fewer : Rows → Rows → Type 0
-Fewer old new = (at : ℕ) (p : desk-Partial) → row_at new at ≡ Some p
-    → (q : desk-Partial) × (row_at old at ≡ Some q) × (q.number ≡ p.number) × (q.save ≡ p.save)
+abbrev pub sets : Rows → ℕ → Option desk-Partial → Rows
+sets rows at row = set rows at row
+-- Each row is as it was, or it is empty now and held a draft of this owner's, begun with this right. 0 stands for any right.
+abbrev pub Clears : Rows → Rows → ℕ → ℕ → Type 0
+Clears old new owner grant = (at : ℕ) → (row_at new at ≡ row_at old at)
+    ⊎ ((row_at new at ≡ None) × ((p : desk-Partial) × (row_at old at ≡ Some p) × (p.save.owner ≡ owner) × ((grant ≡ 0) ⊎ (grant ≡ p.save.grant))))
+-- A row for a new draft: an empty one, or that of the same owner's last draft.
+abbrev pub MayTake : Rows → ℕ → ℕ → Type 0
+MayTake rows owner at = (row_at rows at ≡ None) ⊎ ((p : desk-Partial) × (row_at rows at ≡ Some p) × (p.save.owner ≡ owner))
 -- Nothing is left of this owner's, or of what it began with this right. 0 stands for any right.
 abbrev pub HasNone : Rows → ℕ → ℕ → Type 0
 HasNone rows owner grant = (at : ℕ) (p : desk-Partial) → row_at rows at ≡ Some p → p.save.owner ≡ owner → (grant ≢ 0) × (grant ≢ p.save.grant)
--- All bytes of this save had come.
-abbrev pub WasWhole : Rows → Order → Type 0
-WasWhole rows order = (at : ℕ) × (p : desk-Partial) × (row_at rows at ≡ Some p) × (p.save ≡ order.save) × (p.number ≡ order.draft.number) × (p.got ≡ p.save.bytes)
-
 -- The proofs carry two lists along here too: all orders that ever went to storage, and all drafts that were
 -- cancelled, which is what desk itself says "not saved" about.
 abbrev pub Sent : Type 0
@@ -190,8 +196,8 @@ Compared it doubt target revision equal = (it.evidence ≡ Evidence.Settled) × 
 abbrev pub Means : Row → Report → Bool → Target → Type 0
 Means (Row.Saved n) it _ _ = it.evidence ≡ Evidence.Confirmed n
 Means (Row.NotSaved why) it _ _ = it.evidence ≡ Evidence.Refused why
-Means Row.Doubt _ _ _ = ⊤
-Means Row.Pending it _ _ = it.evidence ≡ Evidence.Pending
+Means Row.Doubt it _ _ = ((n : ℕ) → it.evidence ≢ Evidence.Confirmed n) × ((why : Reason) → it.evidence ≢ Evidence.Refused why)
+Means Row.Pending it doubt _ = (it.evidence ≡ Evidence.Pending) × (doubt ≡ false)
 Means (Row.OnDisk n) it doubt target = Compared it doubt target n true
 Means Row.Earlier it doubt target = Compared it doubt target it.save.base false
 Means Row.Changed it doubt target = (n : ℕ) × (n ≢ it.save.base) × Compared it doubt target n false

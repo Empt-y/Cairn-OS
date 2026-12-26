@@ -67,6 +67,7 @@ said_no new p r ticket why stage last at clean births ps rs apart never = record
   writing = λ is. absurd (grind);
   last = λ answer is. let same : answer ≡ record { ticket = ticket; evidence = Evidence.Refused why } = grind in rw same (stage, at, never);
   clean = λ _. clean;
+  marked = λ now. absurd (elim now [ | inl is ↦ grind only (is, stage) | inr is ↦ grind only (is, stage) ]);
   births = births;
 }
 
@@ -84,14 +85,15 @@ accepted old new p r ticket known is stream serial stage last clean same highest
     writing = λ is. absurd (grind only (is, stage));
     last = λ answer is. absurd (grind only (is, last));
     clean = λ _. let was = known.clean (rw is tt) in grind;
+    marked = λ now. absurd (elim now [ | inl it ↦ grind only (it, stage) | inr it ↦ grind only (it, stage) ]);
     births = let was = known.births in grind;
   }
 
 -- It is about to be written.
 pub published : (old new : storage-Storage) (p r : Past) (ticket : Ticket) → Knows old p r → old.stage ≡ storage-Stage.Checked
     → IsAt ticket old → new.stage ≡ storage-Stage.Publishing → new.last ≡ old.last
-    → new.stream ≡ old.stream → new.highest ≡ old.highest → new.birth ≡ old.birth → Knows new (more ticket p) r
-published old new p r ticket known is at stage last same highest birth =
+    → new.stream ≡ old.stream → new.highest ≡ old.highest → new.birth ≡ old.birth → new.outstanding ≡ true → Knows new (more ticket p) r
+published old new p r ticket known is at stage last same highest birth mark =
   let none = known.fresh is ticket at in
   record {
     published_over = λ x among. rw stage (elim (among_back x ticket p among) [
@@ -107,6 +109,7 @@ published old new p r ticket known is at stage last same highest birth =
     writing = λ _ x now. let it : x ≡ ticket = grind in rw it (among_first ticket p);
     last = λ answer now. let was = known.last answer (grind) in absurd (grind only (was.0, is));
     clean = λ idle. absurd (busy new.stage stage idle);
+    marked = λ _. mark;
     births = let was = known.births in grind;
   }
 

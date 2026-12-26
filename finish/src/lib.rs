@@ -100,10 +100,14 @@ pub struct Draft {
     number: u64,
 }
 impl Draft {
-    pub fn stream(self) -> u64 {
+    pub fn stream(self) -> u64
+        //@ ensures { result ≡ self.stream }
+    {
         self.stream
     }
-    pub fn number(self) -> u64 {
+    pub fn number(self) -> u64
+        //@ ensures { result ≡ self.number }
+    {
         self.number
     }
 }
@@ -117,10 +121,14 @@ pub struct Ticket {
     serial: u64,
 }
 impl Ticket {
-    pub fn stream(self) -> u64 {
+    pub fn stream(self) -> u64
+        //@ ensures { result ≡ self.stream }
+    {
         self.stream
     }
-    pub fn serial(self) -> u64 {
+    pub fn serial(self) -> u64
+        //@ ensures { result ≡ self.serial }
+    {
         self.serial
     }
 }
@@ -133,13 +141,19 @@ pub struct Order {
     save: Save,
 }
 impl Order {
-    pub fn ticket(self) -> Ticket {
+    pub fn ticket(self) -> Ticket
+        //@ ensures { result ≡ self.ticket }
+    {
         self.ticket
     }
-    pub fn draft(self) -> Draft {
+    pub fn draft(self) -> Draft
+        //@ ensures { result ≡ self.draft }
+    {
         self.draft
     }
-    pub fn save(self) -> Save {
+    pub fn save(self) -> Save
+        //@ ensures { result ≡ self.save }
+    {
         self.save
     }
 }
@@ -170,7 +184,9 @@ pub struct Answer {
     evidence: Evidence,
 }
 impl Answer {
-    pub fn ticket(self) -> Ticket {
+    pub fn ticket(self) -> Ticket
+        //@ ensures { result ≡ self.ticket }
+    {
         self.ticket
     }
 }
@@ -214,10 +230,14 @@ pub struct Report {
     evidence: Evidence,
 }
 impl Report {
-    pub fn draft(self) -> Draft {
+    pub fn draft(self) -> Draft
+        //@ ensures { result ≡ self.draft }
+    {
         self.draft
     }
-    pub fn save(self) -> Save {
+    pub fn save(self) -> Save
+        //@ ensures { result ≡ self.save }
+    {
         self.save
     }
 

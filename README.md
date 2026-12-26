@@ -90,6 +90,7 @@ To give it a disk to read, add a copy of any raw image:
 | `lines/` | Who may ask whom, and who gets the answer. Safe Rust, proved with Rattle |
 | `abi/` | Every request that an app can make |
 | `permits/` | Who may do what with which file. Safe Rust, proved with Rattle |
+| `finish/` | When a file counts as saved, also after a crash. Safe Rust, proved with Rattle, not used yet |
 | `filing/` | What apps, `desk` and the reader say to each other, and how names are shown. Safe Rust |
 | `virtio/` | The disk driver's workings. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
