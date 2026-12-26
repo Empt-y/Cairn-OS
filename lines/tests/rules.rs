@@ -190,6 +190,10 @@ fn random_steps_keep_the_rules() {
                         // For the others, only what led to those who ended has changed.
                         match waits[p] {
                             Wait::Asking { to, .. } | Wait::Asked { by: to } if gone[to] => { done[3] += 1; assert_eq!(l.wait(p), Wait::Closed); }
+                            Wait::Asking { lend: Some(s), .. }
+                                if matches!(slots[p][s], Thing::Line { to, .. } if gone[to]) => {
+                                    assert_eq!(l.wait(p), Wait::Closed);
+                                }
                             before => assert_eq!(l.wait(p), before),
                         }
                         for s in 0..SLOTS {

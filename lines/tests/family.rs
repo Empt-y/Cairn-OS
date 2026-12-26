@@ -370,7 +370,9 @@ fn pending_loan_cannot_reach_a_new_maker() {
     k.collect(0, child, 1).unwrap();
     k.start(1, Some(0));
     k.lines().make_shared(1, 33).unwrap();
-    assert_eq!(k.lines().take(3, 2), Err(Refusal::Closed));
+    assert_eq!(k.lines().wait(2), Wait::Closed);
+    assert_eq!(k.lines().next(3), None);
+    assert_eq!(k.lines().take(3, 2), Err(Refusal::NotWaiting));
     assert_eq!(k.lines().thing(3, 0), Thing::Empty);
 }
 
