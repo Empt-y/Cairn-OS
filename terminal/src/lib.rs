@@ -9,7 +9,9 @@ use abi::{
 use alloc::vec::Vec;
 pub mod display;
 mod keys;
+mod utf8;
 pub use keys::Keys;
+pub use utf8::Utf8;
 
 /// A checked ROW request. No pointer is looked up until the request has
 /// passed these bounds. A query has no payload and ignores the coordinates.
@@ -101,8 +103,9 @@ impl Grid {
         Ok(())
     }
 
-    /// Stream bytes wrap at the edge, including the last column of the last row.
-    pub fn put(&mut self, byte: u8) {
+    /// Letters wrap at the edge, including the last column of the last row. Each takes one
+    /// cell, whatever it is. Only the control characters named here do anything.
+    pub fn put(&mut self, letter: char) {
         if self.row_mode {
             self.cells.fill(BLANK);
             self.cursor = Some(0);
@@ -110,22 +113,22 @@ impl Grid {
             self.row_mode = false;
         }
         let mut at = self.cursor.unwrap_or(0);
-        match byte {
-            b'\n' => at += self.cols - (at % self.cols),
-            8 if at > 0 => {
+        match letter {
+            '\n' => at += self.cols - (at % self.cols),
+            '\x08' if at > 0 => {
                 at -= 1;
                 self.cells[at] = BLANK;
             }
-            12 => {
+            '\x0c' => {
                 self.cells.fill(BLANK);
                 at = 0;
             }
-            0x10..=0x14 => self.color = byte - 0x10,
-            32..=126 => {
-                self.cells[at] = row::cell(byte as char, self.color);
+            '\x10'..='\x14' => self.color = letter as u8 - 0x10,
+            _ if letter.is_control() => {}
+            _ => {
+                self.cells[at] = row::cell(letter, self.color);
                 at += 1;
             }
-            _ => {}
         }
         if at == self.cells.len() {
             self.cells.copy_within(self.cols.., 0);

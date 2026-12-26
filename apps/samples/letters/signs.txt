@@ -1,0 +1,55 @@
+Digits and ASCII punctuation
+0 1 2 3 4 5 6 7 8 9
+! " # $ % & ' ( ) * + , - . / : ; < = > ? @ [ \ ] ^ _ ` { | } ~
+
+Money
+$ ¢ £ ¤ ¥ €
+
+Fractions, powers and units
+¼ ½ ¾   ¹ ² ³   ª º   ° µ % ‰
+
+Arithmetic and comparison
++ - − × ÷ ± = ≠ < > ≤ ≥ ¬
+
+Arrows
+← ↑ → ↓
+
+Punctuation, dashes and quotation marks
+« » ‹ ›   ‘ ’ ‚   “ ” „   – — …   · • † § ¶ ¦
+
+Spacing accents
+¨ ¯ ´ ¸
+
+Legal and marks
+© ® ™
+
+Latin capital and small letters
+Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj Kk Ll Mm
+Nn Oo Pp Qq Rr Ss Tt Uu Vv Ww Xx Yy Zz
+
+Western Latin pairs
+Àà Áá Ââ Ãã Ää Åå Ææ Çç Èè Éé Êê Ëë
+Ìì Íí Îî Ïï Ðð Ññ Òò Óó Ôô Õõ Öö Øø
+Ùù Úú Ûû Üü Ýý Þþ ßẞ Œœ Ÿÿ
+
+Central, Baltic, Turkish and Esperanto Latin pairs
+Āā Ăă Ąą Ćć Ĉĉ Ċċ Čč Ďď Đđ Ēē Ĕĕ Ėė Ęę Ěě
+Ĝĝ Ğğ Ġġ Ģģ Ĥĥ Ħħ Ĩĩ Īī Ĭĭ Įį İı Ĵĵ Ķķ
+Ĺĺ Ļļ Ľľ Łł Ńń Ņņ Ňň Ōō Ŏŏ Őő Ŕŕ Ŗŗ Řř
+Śś Ŝŝ Şş Šš Șș Ţţ Ťť Ŧŧ Țț Ũũ Ūū Ŭŭ Ůů Űű Ųų
+Ŵŵ Ŷŷ Źź Żż Žž
+
+Rare Latin letters
+ĸ   Ŋŋ   Ŧŧ   Ŗŗ   Ţţ   Ĕĕ Ĩĩ Ĭĭ Ōō Ŏŏ Ũũ
+
+Greek capitals, accents and dialytika
+Αα Ββ Γγ Δδ Εε Ζζ Ηη Θθ Ιι Κκ Λλ Μμ
+Νν Ξξ Οο Ππ Ρρ Σσς Ττ Υυ Φφ Χχ Ψψ Ωω
+Άά Έέ Ήή Ίί Όό Ύύ Ώώ   Ϊϊ Ϋϋ ΐ ΰ
+
+Cyrillic capitals and extended letters
+Аа Бб Вв Гг Дд Ее Ёё Жж Зз Ии Йй Кк Лл Мм
+Нн Оо Пп Рр Сс Тт Уу Фф Хх Цц Чч Шш Щщ
+Ъъ Ыы Ьь Ээ Юю Яя
+Ґґ Ђђ Ѓѓ Єє Ѕѕ Іі Її Јј Љљ Њњ Ћћ Ќќ Ўў Џџ
+Ѐѐ Ѝѝ

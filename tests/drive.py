@@ -1,6 +1,6 @@
 """Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere, and
 ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
-import atexit, os, re, shutil, socket, subprocess, tempfile, time
+import atexit, os, queue, re, shutil, socket, subprocess, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
@@ -23,6 +23,7 @@ class VM:
             "-serial", f"unix:{self.dir}/serial,server,nowait", "-monitor", f"unix:{self.dir}/monitor,server,nowait", *extra])
         atexit.register(self.close) # also when a test ends early
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
+        self.arrived = queue.Queue(); threading.Thread(target=self._listen, daemon=True).start()
         if syscall: self._switch_on_syscall()
         self.banner = self.until(ready, limit=60)
     def _connect(self, name):
@@ -31,6 +32,15 @@ class VM:
                 s = socket.socket(socket.AF_UNIX); s.connect(f"{self.dir}/{name}"); s.settimeout(.05); return s
             except OSError: time.sleep(.05)
         raise RuntimeError("QEMU did not start")
+    def _listen(self):
+        """Read the serial port all the time. After about 300 letters that nobody reads, QEMU takes no
+        more, and Cairn drops the rest rather than wait."""
+        while True:
+            try: data = self.serial.recv(65536)
+            except socket.timeout: continue
+            except OSError: data = b""
+            self.arrived.put(data)
+            if not data: return
     def _switch_on_syscall(self):
         "Set the lowest bit of EFER, which is register 32 (hex 20) to QEMU's debugger, and let the computer start."
         debug = self._connect("debug"); debug.settimeout(5)
@@ -45,10 +55,10 @@ class VM:
         out, end = "", time.time() + limit
         while time.time() < end:
             try:
-                data = self.serial.recv(65536)
-                if not data: return out + "<ENDED>"
+                data = self.arrived.get(timeout=.05)
+                if not data: self.arrived.put(data); return out + "<ENDED>"
                 out += data.decode("latin-1")
-            except socket.timeout: pass
+            except queue.Empty: pass
             if re.search(pattern, out): return out
         return out + "<TIMEOUT>"
     def send(self, text): self.serial.sendall(text.encode())
@@ -81,9 +91,11 @@ class VM:
         return Counter(zip(dots[::3], dots[1::3], dots[2::3]))
     def letters(self):
         """What the screen shows, a string for each row. The serial port may get only a part of what an
-        app draws in rows, so this reads the dots. A letter that isn't in the font is a `?`."""
-        dots = open(f"{HERE}/../kernel/src/font.rs").read().split("const DOTS", 1)[1]
-        font = {tuple(int(c, 16) for c in letter.split(",")): chr(32 + i) for i, letter in enumerate(re.findall(r"\[(0x[^\]]*)\]", dots))}
+        app draws in rows, so this reads the dots. A letter that isn't in the font is a `?`. Of letters
+        that look the same, such as the Latin and the Greek A, it gives the first in the font."""
+        font, self.twins = {}, {}
+        for code, dots in re.findall(r"^    \(0x(\w+), \[(.*?)\]\)", open(f"{HERE}/../font/src/lib.rs", encoding="utf-8").read(), re.M):
+            letter = chr(int(code, 16)); self.twins[ord(letter)] = font.setdefault(tuple(int(c, 16) for c in dots.split(", ")), letter)
         self.command(f"screendump {self.dir}/screen.ppm"); time.sleep(.3)
         data = open(f"{self.dir}/screen.ppm", "rb").read(); head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", data)
         width, height, data = int(head[1]), int(head[2]), data[len(head[0]):]
@@ -93,10 +105,12 @@ class VM:
         left, top, empty = (width - cols * w) // 2, (height - rows * h) // 2, data[:3]
         def letter(col, row):
             def lit(x, y): at = 3 * ((top + row * h + y * size) * width + left + col * w + x * size); return data[at:at + 3] != empty
-            shape = [[lit(x, y) for y in range(11)] for x in range(5)]
-            if all(column[1] for column in shape): shape = [[dot != (1 <= y < 9) for y, dot in enumerate(column)] for column in shape] # the cursor
-            return font.get(tuple(sum(column[2 + bit] << bit for bit in range(8)) for column in shape), "?")
+            shape = tuple(sum(lit(x, y) << y for y in range(11)) for x in range(5))
+            return font.get(shape) or font.get(tuple(column ^ 0x1FE for column in shape), "?") # or under the cursor
         return ["".join(letter(col, row) for col in range(cols)).rstrip() for row in range(rows)]
+    def look(self, text):
+        "This text as `letters` gives it, after at least one call of that."
+        return text.translate(self.twins)
     def shows(self, pattern, limit=8):
         "Wait until the screen shows this. Returns whether it did, and what it shows."
         end = time.time() + limit

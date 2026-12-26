@@ -8,3 +8,6 @@ workspace = true
 
 [dependencies]
 abi.workspace = true
+
+[dev-dependencies]
+font.workspace = true

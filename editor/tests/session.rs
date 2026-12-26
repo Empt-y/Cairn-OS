@@ -188,7 +188,7 @@ fn never_edit_or_confirm_an_obscured_picture() {
         assert!(d.screen[0].starts_with("This is a practice text."));
         assert!(d.screen[14].starts_with("Screen changed. Key ignored."));
         assert!(d.screen[15].starts_with("Line 1 Col 1  not changed"));
-        assert!(d.screen.iter().all(|s| s.len() == d.width));
+        assert!(d.screen.iter().all(|s| s.chars().count() == d.width));
     }
     let d = changed_screen(true, "", &[b'X', QUIT, b'y', QUIT, b'Y', b'!'], Change::WipeOnQuery(4));
     assert_eq!(d.keys, VecDeque::from([b'!']));
@@ -201,7 +201,7 @@ fn retry_incomplete_frames_before_reading_keys() {
     for change in [Change::ResizeOnRow(5), Change::WipeOnRow(9)] {
         let d = changed_screen(true, "", &[QUIT], change);
         assert_eq!(d.restarts, 2);
-        assert!(d.screen.iter().all(|s| s.len() == d.width));
+        assert!(d.screen.iter().all(|s| s.chars().count() == d.width));
         assert!(d.screen[0].starts_with("This is a practice text."));
         assert!(d.screen[15].starts_with("Line 1 Col 1"));
     }

@@ -13,11 +13,14 @@ fn random(state: &mut u32) -> usize {
 }
 
 // One independent token per stop. In this fixture the only high bytes are
-// precomposed e-acute and single FF. No key inserts another high byte.
+// precomposed e-acute and a Cyrillic letter, which are letters like any other, a character that the
+// font lacks, and single FF. No key inserts another high byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     Byte(u8),
     Accent,
+    Zhe,
+    Strange,
     Broken,
     CrLf,
 }
@@ -28,8 +31,10 @@ impl Token {
         matches!(self, Byte(b'\r' | b'\n') | CrLf)
     }
     fn len(self) -> usize {
-        if matches!(self, Accent | CrLf) {
+        if matches!(self, Accent | Zhe | CrLf) {
             2
+        } else if self == Strange {
+            3
         } else {
             1
         }
@@ -38,6 +43,8 @@ impl Token {
         match self {
             Byte(b'\t') => row::cell('>', 4),
             Byte(b @ 32..=126) => row::cell(b as char, 0),
+            Accent => row::cell('é', 0),
+            Zhe => row::cell('Ж', 0),
             _ => row::cell('?', 3),
         }
     }
@@ -56,6 +63,8 @@ impl State {
             match t {
                 Byte(b) => bytes.push(b),
                 Accent => bytes.extend([0xc3, 0xa9]),
+                Zhe => bytes.extend("Ж".bytes()),
+                Strange => bytes.extend([0xe6, 0x97, 0xa5]),
                 Broken => bytes.push(0xff),
                 CrLf => bytes.extend([13, 10]),
             }
@@ -157,13 +166,13 @@ impl Model {
                 }
                 let i = if back { at - 1 } else { at };
                 let neighbours = (tokens[..i].last(), tokens.get(i + 1));
-                if matches!(tokens[i], Broken | Accent | Byte(0)) {
+                if matches!(tokens[i], Broken | Strange | Byte(0)) {
                     message = Some("Cannot delete protected text.");
                 } else if matches!(
                     neighbours,
                     (Some(Byte(13)), Some(Byte(10)))
-                        | (Some(Broken), Some(Broken | Accent))
-                        | (Some(Accent), Some(Broken))
+                        | (Some(Broken), Some(Broken | Accent | Zhe | Strange))
+                        | (Some(Accent | Zhe | Strange), Some(Broken))
                 ) {
                     message = Some("Edit would join letters or line ends.");
                 } else {
@@ -231,6 +240,9 @@ fn changed_rows_match_fresh_picture() {
             Broken,
             Byte(b'x'),
             Byte(0),
+            Accent,
+            Strange,
+            Zhe,
             Accent,
             Byte(b'?'),
             CrLf,

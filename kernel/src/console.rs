@@ -1,26 +1,27 @@
 //! Text on the screen, copied to the serial port.
-use crate::font;
 use abi::{row::{self, Cell, BLANK}, Error};
-use terminal::{display::{echo, scale, Shown}, Grid};
+use terminal::{display::{echo, scale, Shown}, Grid, Utf8};
 use alloc::vec::Vec;
 use hal::Framebuffer;
 
 pub struct Serial;
 impl core::fmt::Write for Serial {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        s.bytes().for_each(|b| serial(b));
+        s.chars().for_each(serial);
         Ok(())
     }
 }
-fn serial(byte: u8) {
-    match byte {
-        b'\n' => {
+/// The other end may not know letters beyond ASCII, so it gets a `?` for each of them.
+fn serial(letter: char) {
+    match letter {
+        '\n' => {
             hal::serial_send(b'\r');
             hal::serial_send(b'\n');
         }
-        8 => [8, b' ', 8].into_iter().for_each(hal::serial_send),
-        32..=126 => hal::serial_send(byte),
-        _ => {} // colours mean nothing there
+        '\x08' => [8, b' ', 8].into_iter().for_each(hal::serial_send),
+        ' '..='~' => hal::serial_send(letter as u8),
+        _ if letter.is_control() => {} // colours mean nothing there
+        _ => hal::serial_send(b'?'),
     }
 }
 
@@ -43,7 +44,7 @@ struct Screen {
     shown: Vec<Shown>,
     revision: u64,
 }
-pub struct Console { screen: Option<Screen> }
+pub struct Console { screen: Option<Screen>, letters: Utf8 }
 
 fn time_left(start: u64) -> bool {
     hal::cycles().saturating_sub(start) < hal::cycles_per_ms()
@@ -62,7 +63,7 @@ impl Console {
             pixels.fill(BACKGROUND);
             Some(Screen { pixels, scale, margin, grid, shown, revision: 0 })
         });
-        Console { screen }
+        Console { screen, letters: Utf8::default() }
     }
 
     pub fn size(&self) -> Result<(usize, usize, u64), Error> {
@@ -78,6 +79,7 @@ impl Console {
         if screen.revision >= u64::MAX - 1 { return Err(Error::LimitReached); }
         screen.grid.row(y, cells, cursor)?;
         if !cells.is_empty() {
+            self.letters.clear();
             screen.show();
             // Only the lab serial copy can be cut short on a slow port.
             let start = hal::cycles();
@@ -87,12 +89,15 @@ impl Console {
     }
 
     /// Show the first part of this, as much as one millisecond allows, and say how much that
-    /// was. A serial port can be slow, and nobody else runs meanwhile.
+    /// was. It never stops within a letter. A serial port can be slow, and nobody else runs meanwhile.
     pub fn write(&mut self, bytes: &[u8]) -> usize {
         let (start, mut shown) = (hal::cycles(), 0);
-        while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || time_left(start)) {
-            serial(b);
-            if let Some(s) = &mut self.screen { s.grid.put(b); }
+        while let Some(&b) = bytes.get(shown).filter(|_| shown == 0 || self.letters.waiting() || time_left(start)) {
+            let screen = &mut self.screen;
+            self.letters.push(b, |letter| {
+                serial(letter);
+                if let Some(s) = screen { s.grid.put(letter); }
+            });
             shown += 1;
         }
         if shown != 0 {
@@ -117,17 +122,12 @@ impl Screen {
             }
             self.shown[i] = cell;
             let (x, y) = (self.margin.0 + i % cols * w, self.margin.1 + i / cols * h);
-            let code = cell.code();
+            let dots = char::from_u32(cell.code()).and_then(font::find).unwrap_or(&font::MISSING);
             let color = cell.color();
             for row in 0..h {
                 for (col, p) in line[..w].iter_mut().enumerate() {
                     let (fx, fy) = (col / self.scale, row / self.scale);
-                    let glyph = if code < 128 {
-                        font::dot(code as u8, fx, fy)
-                    } else {
-                        (2..=8).contains(&fy) && fx <= 4 && (fx == 0 || fx == 4 || fy == 2 || fy == 8)
-                    };
-                    *p = if cell.dot(fx, fy, glyph) { COLORS[color as usize] } else { BACKGROUND };
+                    *p = if cell.dot(fx, fy, font::dot(dots, fx, fy)) { COLORS[color as usize] } else { BACKGROUND };
                 }
                 self.pixels.draw(x, y + row, &line[..w]);
             }
@@ -146,21 +146,22 @@ impl LastWords {
         let scale = (pixels.height / 400).clamp(1, 6);
         Some(LastWords { x: 4 * font::WIDTH * scale, y: 4 * font::HEIGHT * scale, pixels, scale })
     }
-    fn put(&mut self, letter: u8) {
+    fn put(&mut self, letter: char) {
         let (w, h, margin) = (font::WIDTH * self.scale, font::HEIGHT * self.scale, 4 * font::WIDTH * self.scale);
         let full = self.x + w + margin > self.pixels.width;
-        if letter == b'\n' || full {
+        if letter == '\n' || full {
             self.x = margin;
             self.y += h;
         }
-        if letter == b'\n' || full && letter == b' ' || self.y + h > self.pixels.height || self.x + w > self.pixels.width {
+        if letter == '\n' || full && letter == ' ' || self.y + h > self.pixels.height || self.x + w > self.pixels.width {
             return;
         }
         let colors = [BACKGROUND, COLORS[0]];
+        let dots = font::find(letter).unwrap_or(&font::MISSING);
         for row in 0..h {
             let mut line = [0; font::WIDTH * 6];
             for (col, p) in line[..w].iter_mut().enumerate() {
-                *p = colors[font::dot(letter, col / self.scale, row / self.scale) as usize];
+                *p = colors[font::dot(dots, col / self.scale, row / self.scale) as usize];
             }
             self.pixels.draw(self.x, self.y + row, &line[..w]);
         }
@@ -172,11 +173,11 @@ impl core::fmt::Write for LastWords {
         // Break lines between words, unless a word is longer than a line.
         for word in s.split_inclusive([' ', '\n']) {
             let (w, margin) = (font::WIDTH * self.scale, 4 * font::WIDTH * self.scale);
-            let length = word.trim_end().len() * w;
+            let length = word.trim_end().chars().count() * w;
             if self.x > margin && self.x + length + margin > self.pixels.width && length + 2 * margin <= self.pixels.width {
-                self.put(b'\n');
+                self.put('\n');
             }
-            word.bytes().for_each(|b| self.put(b));
+            word.chars().for_each(|c| self.put(c));
         }
         Ok(())
     }

@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -40,6 +40,8 @@ def crate(name):
     check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
 @part
 def filing(): crate("filing")
+@part
+def font(): crate("font")
 @part
 def heap(): crate("heap")
 @part
@@ -226,7 +228,15 @@ def files():
     vm = VM(); out = vm.run("files")
     check("files are listed", re.search(r"3 folders, 1 file\n.*folder .*Letters.*\n.*Odd.*\n.*Photos.*\n.*Welcome.txt", out), out)
     check("examples are called examples", "not your disk" in out, out)
-    out = vm.run("show Letters/hello.txt"); check("a text is shown", "Dear reader," in out and "?, ? and ??." in out and "file itself is fine" in out, out)
+    out = vm.run("show Letters/hello.txt"); check("a text is shown", "Dear reader," in out and "yet: ??." in out and "file itself is fine" in out, out)
+    check("with its accents", *vm.shows("Cairn can show these: ä, é, Ж and €\\. It can't show these yet: \\?\\?\\."))
+    vm.run("show Letters/wide.txt"); now = "\n".join(vm.letters())
+    wide = ["Ж" * 78, "Ж" * 22, " ".join(["слово"] * 13), " ".join(["слово"] * 7), "é   b"]
+    check("long lines break between letters", vm.look("\n".join(wide)) in now, now)
+    texts = f"{ROOT}/apps/samples/letters"
+    for name in ("islenska.txt", "ellinika.txt", "ukrainska.txt"):
+        out = vm.run(f"show Letters/Languages/{name}"); now = "\n".join(vm.letters()); text = open(f"{texts}/{name}", encoding="utf-8").read()
+        check(f"{name} is shown to its end", vm.look("\n".join(text.rstrip().split("\n")[-9:])) in now and "file itself is fine" not in out, now)
     vm.send("show Letters/long.txt\r"); vm.until(r"q to stop$"); vm.send(" "); second = vm.until(r"q to stop$"); vm.send("q"); vm.until()
     check("a long one comes in pages", "00021 is" in second and "00040 is" in second and "00041" not in second, second)
     out = vm.run("about Photos/my dog.jpg"); check("a name can have spaces", "A file of 2.3 MB (2500000 bytes)" in out and "December 2026" in out, out)
@@ -401,8 +411,10 @@ def run(f):
     except Exception: check(f"the part '{f.__name__}' ran to its end", False, traceback.format_exc())
 wanted = sys.argv[1:] or list(PARTS)
 if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
-threads = [threading.Thread(target=run, args=(PARTS[w],)) for w in wanted]
-for t in threads: t.start()
-for t in threads: t.join()
+# `crowds` measures shares of the processor, which means nothing beside the other machines.
+for together in ([w for w in wanted if w != "crowds"], [w for w in wanted if w == "crowds"]):
+    threads = [threading.Thread(target=run, args=(PARTS[w],)) for w in together]
+    for t in threads: t.start()
+    for t in threads: t.join()
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(failed > 0)

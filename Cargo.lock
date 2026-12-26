@@ -110,6 +110,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "font"
+version = "0.1.0"
+
+[[package]]
 name = "guess"
 version = "0.1.0"
 dependencies = [
@@ -139,6 +143,7 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "font",
  "hal",
  "lines",
  "terminal",
@@ -208,6 +213,7 @@ dependencies = [
 name = "show"
 version = "0.1.0"
 dependencies = [
+ "font",
  "rt",
 ]
 
@@ -223,11 +229,15 @@ name = "terminal"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "font",
 ]
 
 [[package]]
 name = "text"
 version = "0.1.0"
+dependencies = [
+ "font",
+]
 
 [[package]]
 name = "virtio"

@@ -138,15 +138,15 @@ fn navigation_and_window() {
     assert_eq!(doc.position(), (0, 1));
     doc.move_cursor(Up);
     assert_eq!(doc.position(), (0, 1));
-    let mut cells = [Letter(b'X'); 13];
+    let mut cells = [Letter('X'); 13];
     doc.window(2, 0, 6, 2, &mut cells).unwrap();
     assert_eq!(cells[..6], [Blank; 6]);
     assert_eq!(
         cells[6..],
-        [Letter(b'?'), Protected, Protected, Tab, Letter(b'1'), Letter(b'2'), Letter(b'X')]
+        [Letter('?'), Protected, Protected, Tab, Letter('1'), Letter('2'), Letter('X')]
     );
     doc.window(0, 1, 3, 2, &mut cells).unwrap();
-    assert_eq!(cells[..6], [Letter(b'b'), Letter(b'c'), Letter(b'd'), Blank, Blank, Blank]);
+    assert_eq!(cells[..6], [Letter('b'), Letter('c'), Letter('d'), Blank, Blank, Blank]);
     doc.window(3, 2, 2, 1, &mut cells).unwrap();
     assert_eq!(cells[..2], [Protected, Tab]);
     doc.window(usize::MAX, usize::MAX, 2, 1, &mut cells).unwrap();
@@ -259,7 +259,7 @@ fn full_document_long_line_and_piece_limits() {
     doc.insert(b"z").unwrap();
     let mut cells = [Cell::Blank; 3];
     doc.window(1, LIMIT - PIECE - 3, 3, 1, &mut cells).unwrap();
-    assert_eq!(cells, [Cell::Letter(b'x'), Cell::Letter(b'z'), Cell::Blank]);
+    assert_eq!(cells, [Cell::Letter('x'), Cell::Letter('z'), Cell::Blank]);
     doc.undo().unwrap();
     doc.undo().unwrap();
     assert_eq!(contents(&doc), raw);
@@ -270,15 +270,20 @@ fn full_document_long_line_and_piece_limits() {
 
 #[test]
 fn punctuation_leaves_printable_neighbours_editable() {
-    for ch in "’–…€“Яά漢あア한🔒".chars() {
+    for (ch, letter) in "’–…€“Яά".chars().map(|c| (c, true)).chain("Ɔ漢あア한🔒".chars().map(|c| (c, false))) {
         let raw = format!("n{ch}t");
         let mut doc = open(raw.as_bytes());
         let mut cells = [Cell::Blank; 3];
         doc.window(0, 0, 3, 1, &mut cells).unwrap();
-        assert_eq!(cells, [Cell::Letter(b'n'), Cell::Protected, Cell::Letter(b't')], "{ch}");
+        let middle = if letter { Cell::Letter(ch) } else { Cell::Protected };
+        assert_eq!(cells, [Cell::Letter('n'), middle, Cell::Letter('t')], "{ch}");
         doc.seek(1).unwrap();
         assert!(doc.backspace().unwrap());
-        assert_eq!(doc.delete(), Err(Error::Protected));
+        assert_eq!(doc.delete(), if letter { Ok(true) } else { Err(Error::Protected) });
+        if letter {
+            assert_eq!(contents(&doc), b"t");
+            assert!(doc.undo().unwrap());
+        }
         doc.insert(b" ").unwrap();
         assert_eq!(contents(&doc), format!(" {ch}t").as_bytes());
     }
@@ -418,12 +423,12 @@ fn every_single_byte() {
     for byte in 0..=255u8 {
         let mut doc = open(&[byte]);
         let expected = match byte {
-            32..=126 => Cell::Letter(byte),
+            32..=126 => Cell::Letter(byte as char),
             9 => Cell::Tab,
             10 | 13 => Cell::Blank,
             _ => Cell::Protected,
         };
-        let mut cells = [Cell::Letter(0)];
+        let mut cells = [Cell::Letter('\0')];
         doc.window(0, 0, 1, 1, &mut cells).unwrap();
         assert_eq!(cells[0], expected, "{byte}");
         if expected == Cell::Protected {
@@ -482,7 +487,7 @@ fn only_separate_two_known_scalars() {
     assert_eq!(contents(&doc), "éé".as_bytes());
     let mut cells = [Cell::Blank; 2];
     doc.window(0, 0, 2, 1, &mut cells).unwrap();
-    assert_eq!(cells, [Cell::Protected; 2]);
+    assert_eq!(cells, [Cell::Letter('é'); 2]);
     assert!(doc.undo().unwrap());
     assert_eq!(contents(&doc), "été".as_bytes());
 }
@@ -522,4 +527,37 @@ fn enter_at_every_stop_of_mixed_lines() {
     let mut empty = open(b"");
     empty.newline().unwrap();
     assert_eq!(contents(&empty), b"\n");
+}
+
+#[test]
+fn each_letter_of_the_font_is_one_that_can_be_edited() {
+    for (letter, _) in font::all().filter(|(c, _)| !c.is_ascii()) {
+        let raw = format!("a{letter}{letter}b");
+        let mut doc = open(raw.as_bytes());
+        let mut cells = [Cell::Blank; 4];
+        doc.window(0, 0, 4, 1, &mut cells).unwrap();
+        assert_eq!(cells, [Cell::Letter('a'), Cell::Letter(letter), Cell::Letter(letter), Cell::Letter('b')]);
+        doc.move_cursor(Right);
+        doc.move_cursor(Right);
+        assert!(doc.backspace().unwrap());
+        assert_eq!(contents(&doc), format!("a{letter}b").as_bytes());
+        assert!(doc.undo().unwrap());
+        assert_eq!(contents(&doc), raw.as_bytes());
+        // With a mark on it that the font can't draw, it is hidden and stays.
+        let raw = format!("{letter}\u{301}");
+        let mut doc = open(raw.as_bytes());
+        doc.window(0, 0, 2, 1, &mut cells).unwrap();
+        assert_eq!(cells[..2], [Cell::Protected, Cell::Blank], "{letter}");
+        assert_eq!(doc.delete(), Err(Error::Protected));
+    }
+    // Taking the letter out must not give its mark, or half a letter, to the one before.
+    for raw in ["x é\u{301}".as_bytes(), b"\xc3 \xa9"] {
+        let mut doc = open(raw);
+        doc.seek(1).unwrap();
+        if raw[0] == b'x' {
+            assert!(doc.delete().unwrap());
+        } else {
+            assert_eq!(doc.delete(), Err(Error::WouldJoin));
+        }
+    }
 }

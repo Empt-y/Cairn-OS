@@ -414,9 +414,12 @@ impl Screen {
 impl core::fmt::Write for Screen {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         // The kernel shows a piece at a time and says how long it was, so that others get turns.
+        // A piece ends with a whole letter, since another app may write before the next one.
         let mut rest = s.as_bytes();
         while !rest.is_empty() {
-            let shown = ask_kernel(call::WRITE, [self.0, rest.as_ptr() as u64, rest.len().min(512) as u64]).map_err(|_| core::fmt::Error)?;
+            let at = s.len() - rest.len();
+            let length = s.floor_char_boundary(at + 512) - at;
+            let shown = ask_kernel(call::WRITE, [self.0, rest.as_ptr() as u64, length as u64]).map_err(|_| core::fmt::Error)?;
             rest = rest.get(shown as usize..).filter(|r| r.len() < rest.len()).ok_or(core::fmt::Error)?;
         }
         Ok(())

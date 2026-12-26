@@ -13,7 +13,7 @@ impl Pages {
     /// Show a line. False if whoever reads has seen enough.
     pub fn line(&mut self, line: &str) -> bool {
         // Colours take no room.
-        let letters = line.bytes().filter(|b| *b >= b' ').count();
+        let letters = line.chars().filter(|c| !c.is_control()).count();
         let rows = letters.div_ceil(COLUMNS).max(1);
         if self.left < rows && self.left < ROWS {
             if let Some(keyboard) = self.keyboard {

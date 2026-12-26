@@ -100,13 +100,19 @@ pub fn previous(bytes: &[u8], at: usize) -> usize {
     start
 }
 
-/// Line endings are handled by the caller. Each protected unit gets one marker.
+/// Line endings are handled by the caller. A single known scalar that the font has is a letter
+/// like any other. Each protected unit gets one marker.
 /// Tabs have their own visible symbol, distinct from both a space and padding.
 pub fn cell(bytes: &[u8], at: usize, end: usize) -> Cell {
     match bytes[at] {
         b'\t' => Cell::Tab,
-        b if printable(b) && end == at + 1 => Cell::Letter(b),
-        _ => Cell::Protected,
+        b if printable(b) && end == at + 1 => Cell::Letter(b as char),
+        _ => match scalar(&bytes[at..end]) {
+            Some((value, size)) if size == end - at && known(value) => {
+                char::from_u32(value).filter(|c| font::has(*c)).map_or(Cell::Protected, Cell::Letter)
+            }
+            _ => Cell::Protected,
+        },
     }
 }
 

@@ -21,6 +21,12 @@ keys and picture (`editor/`) and the screen's rows (`terminal/`) are crates of t
 on any computer. An app draws whole rows with the request ROW, and what it drew last goes when
 somebody writes in the ordinary way.
 
+**507 letters**, in the crate `font/`: Latin for most of Europe, Greek and Cyrillic. The screen, `show`
+and `edit` have them, and `edit` treats them like any other letter. What the font lacks is a `?`, or
+an empty box if an app draws it, and stays protected in `edit`. `samples` has a short letter in 33
+languages. An AI wrote them, and nobody who grew up with the language has read them. Still missing:
+typing these letters, showing them in file names, and accents that are stored as a sign of their own.
+
 An app and all that it started end in one step. For 16 small apps in QEMU that took up to
 0.5 ms, of which 0.06 ms for their lines. An app with all of its 4 MB took up to 0.16 ms.
 

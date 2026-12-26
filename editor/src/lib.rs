@@ -224,7 +224,7 @@ impl Editor {
             } else {
                 for (out, unit) in line.cells.iter_mut().zip(&self.window[start..start + width]) {
                     *out = match unit {
-                        Unit::Letter(b) => row::cell(*b as char, row::PLAIN),
+                        Unit::Letter(c) => row::cell(*c, row::PLAIN),
                         Unit::Protected => row::cell('?', row::BAD),
                         Unit::Tab => row::cell('>', row::ACCENT),
                         Unit::Blank => BLANK,

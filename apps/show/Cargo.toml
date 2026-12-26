@@ -7,4 +7,5 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+font.workspace = true
 rt.workspace = true

@@ -90,6 +90,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-26 | Lines can be bound to one container, by a number that no other container ever gets | A place is used again after an app has ended. A line for the old app must not become one for the new one |
 | 2026-12-26 | A question comes back if its asker gives up the line it asked through or the one it lends | It would otherwise be taken with something else in that slot, or through a line that is gone |
 | 2026-12-26 | The proofs also say who ends with an app, what the others lose, and that they are told | Planted mistakes in the code showed that the older claims allowed all of this to go wrong |
+| 2026-12-26 | The letters are a crate that the kernel and apps share | An app can tell whether a letter will be there, so `show` says when something is missing and `edit` protects it |
+| 2026-12-26 | File names keep a `?` for every letter beyond ASCII | Nobody can type those yet, and 51 groups of letters look exactly the same, such as the Latin and the Cyrillic a. A name must not pass for another |
 
 ## Third-party crates
 

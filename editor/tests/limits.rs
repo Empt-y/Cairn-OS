@@ -182,7 +182,7 @@ fn undo_every_step_and_confirm_quit() {
 #[test]
 fn protected_line_key_time() {
     let runs = if cfg!(debug_assertions) { 2 } else { 16 };
-    for raw in [b"\xc3\xa9".repeat(LIMIT / 2), vec![0xff; LIMIT]] {
+    for raw in ["\u{186}".as_bytes().repeat(LIMIT / 2), vec![0xff; LIMIT]] {
         let mut e = open(&raw);
         draw(&mut e);
         assert!(!e.key(key::END));

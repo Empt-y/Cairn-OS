@@ -4,8 +4,9 @@
 //! Only Loader::new allocates. All operations on an open document are bounded,
 //! including history. Compare version() with the value at the last confirmed save.
 //!
-//! Printable ASCII and tabs are editable. LF, CR and CRLF each take one step.
-//! Other controls and non-ASCII text are protected. Known neighbours get
+//! Letters that the font has and tabs are editable. LF, CR and CRLF each take one step.
+//! Insertion takes ASCII only, since no key gives anything else yet. Other controls and
+//! what the font lacks are protected. Known neighbours get
 //! separate markers. A possible mark stays with its base and any immediately
 //! following non-ASCII scalar (see units.rs). Markers are never saved as text.
 //! The flat byte buffer trades linear edits and line scans for a fixed footprint.
@@ -72,7 +73,7 @@ pub enum Motion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cell {
     Blank,
-    Letter(u8),
+    Letter(char),
     Tab,
     Protected,
 }

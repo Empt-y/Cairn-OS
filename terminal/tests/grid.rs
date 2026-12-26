@@ -99,10 +99,10 @@ fn stream_matches_old_console() {
             let byte = match i % 5 {
                 0 => [8, 10, 12, 16, 17, 18, 19, 20][(rng >> 24) as usize % 8],
                 1 => b'a',
-                _ => (rng >> 16) as u8,
+                _ => (rng >> 16) as u8 % 128, // the old one knew nothing beyond
             };
             prior.put(byte);
-            grid.put(byte);
+            grid.put(byte as char);
             assert_eq!(grid.cursor(), Some(prior.row * cols + prior.col));
             for (actual, &(ch, color)) in grid.cells().iter().zip(&prior.screen.cells) {
                 assert_eq!(*actual, cell(ch as char, color), "{cols}x{rows}, step {i}");
@@ -146,7 +146,7 @@ fn refused_rows_are_atomic() {
         assert!(Grid::new(w, h).is_err());
     }
     let mut g = Grid::new(3, 2).unwrap();
-    g.put(b'a');
+    g.put('a');
     let before = g.cells().to_vec();
     for (y, n, cursor) in [
         (2, 1, None),
@@ -166,7 +166,7 @@ fn refused_rows_are_atomic() {
         assert_eq!(g.cursor(), Some(1));
     }
     g.row(0, &[], None).unwrap();
-    g.put(b'b');
+    g.put('b');
     assert_eq!(g.cells()[..2], [cell('a', 0), cell('b', 0)]);
 }
 
@@ -188,16 +188,16 @@ fn wide_cells_round_trip() {
 fn stream_after_rows_starts_clean_once() {
     for cursor in [None, Some((2, 1))] {
         let mut g = Grid::new(3, 2).unwrap();
-        g.put(0x13);
-        g.put(b'!');
+        g.put('\x13');
+        g.put('!');
         g.row(1, &[cell('X', 2); 3], cursor).unwrap();
-        g.put(b'>');
-        g.put(b' ');
+        g.put('>');
+        g.put(' ');
         assert_eq!(g.cells(), &[cell('>', 0), BLANK, BLANK, BLANK, BLANK, BLANK]);
         assert_eq!(g.cursor(), Some(2));
         g.row(0, &[BLANK], None).unwrap();
-        g.put(0x14);
-        g.put(b'y');
+        g.put('\x14');
+        g.put('y');
         assert_eq!(g.cells()[0], cell('y', 4));
     }
 }

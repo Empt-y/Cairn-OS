@@ -10,7 +10,6 @@ mod apps;
 mod console;
 mod container;
 mod elf;
-mod font;
 mod input;
 mod turns;
 mod kernel;

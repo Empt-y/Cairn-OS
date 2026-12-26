@@ -30,11 +30,53 @@ the app read that one file, and nothing else.
 ";
 const LETTER: &str = "Dear reader,
 
-this letter has some letters that Cairn can't show yet: \u{e4}, \u{e9} and \u{65e5}\u{672c}.
+Cairn can show these: \u{e4}, \u{e9}, \u{416} and \u{20ac}. It can't show these yet: \u{65e5}\u{672c}.
 
 Yours,
 Cairn
 ";
+/// Lines that are longer than the screen is wide, of letters that take two bytes each.
+const WIDE: &str = "ЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖЖ
+слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово
+é\tb
+";
+/// A letter in each language that the font has the letters for. An AI wrote them and another
+/// checked them. Nobody who speaks the language from childhood has read them yet.
+const LANGUAGES: [(&str, &str); 33] = [
+    ("balgarski.txt", include_str!("../letters/balgarski.txt")),
+    ("belaruskaya.txt", include_str!("../letters/belaruskaya.txt")),
+    ("cestina.txt", include_str!("../letters/cestina.txt")),
+    ("cymraeg.txt", include_str!("../letters/cymraeg.txt")),
+    ("dansk.txt", include_str!("../letters/dansk.txt")),
+    ("deutsch.txt", include_str!("../letters/deutsch.txt")),
+    ("eesti.txt", include_str!("../letters/eesti.txt")),
+    ("ellinika.txt", include_str!("../letters/ellinika.txt")),
+    ("english.txt", include_str!("../letters/english.txt")),
+    ("espanol.txt", include_str!("../letters/espanol.txt")),
+    ("esperanto.txt", include_str!("../letters/esperanto.txt")),
+    ("francais.txt", include_str!("../letters/francais.txt")),
+    ("gaeilge.txt", include_str!("../letters/gaeilge.txt")),
+    ("hrvatski.txt", include_str!("../letters/hrvatski.txt")),
+    ("islenska.txt", include_str!("../letters/islenska.txt")),
+    ("italiano.txt", include_str!("../letters/italiano.txt")),
+    ("latviesu.txt", include_str!("../letters/latviesu.txt")),
+    ("lietuviu.txt", include_str!("../letters/lietuviu.txt")),
+    ("magyar.txt", include_str!("../letters/magyar.txt")),
+    ("makedonski.txt", include_str!("../letters/makedonski.txt")),
+    ("nederlands.txt", include_str!("../letters/nederlands.txt")),
+    ("norsk.txt", include_str!("../letters/norsk.txt")),
+    ("polski.txt", include_str!("../letters/polski.txt")),
+    ("portugues.txt", include_str!("../letters/portugues.txt")),
+    ("romana.txt", include_str!("../letters/romana.txt")),
+    ("russkiy.txt", include_str!("../letters/russkiy.txt")),
+    ("slovencina.txt", include_str!("../letters/slovencina.txt")),
+    ("slovenscina.txt", include_str!("../letters/slovenscina.txt")),
+    ("srpski.txt", include_str!("../letters/srpski.txt")),
+    ("suomi.txt", include_str!("../letters/suomi.txt")),
+    ("svenska.txt", include_str!("../letters/svenska.txt")),
+    ("turkce.txt", include_str!("../letters/turkce.txt")),
+    ("ukrainska.txt", include_str!("../letters/ukrainska.txt")),
+];
 
 fn main(_: App) {
     let mut s = Samples(vec![Node::Folder(Vec::new())]);
@@ -78,6 +120,12 @@ fn main(_: App) {
     // As on a disk that somebody prepared.
     let round = s.add(odd, "round", Node::Folder(Vec::new()));
     s.link(round, "again", round);
+    s.add(letters, "signs.txt", Node::Text(include_str!("../letters/signs.txt")));
+    s.add(letters, "wide.txt", Node::Text(WIDE));
+    let languages = s.add(letters, "Languages", Node::Folder(Vec::new()));
+    for (name, text) in LANGUAGES {
+        s.add(languages, name, Node::Text(text));
+    }
     serve_tree(|| (Some(s), State::Samples));
 }
 

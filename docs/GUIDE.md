@@ -14,7 +14,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 
 - **No saving:** Nothing is saved to disk yet. Notes live only in memory until you turn Cairn off.
 - **No real PC yet:** It has never run on a real PC. There is no USB keyboard driver (it needs a PS/2-style keyboard, or a serial port in Hyper-V) and only the UK keyboard layout works.
-- **Plain English text only:** It is a text screen, not windows. Letters outside plain English (ASCII) appear as `?`.
+- **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
 - **Safety limits today:**
   - Without a drive that Cairn can use, devices are not held back from memory. Only one Intel IOMMU (the hardware that restricts device memory access) is supported, not AMD's. Under QEMU 8.2, a rogue driver can still reset the machine.
@@ -112,7 +112,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 - **`clock`** — shows the date and time (if you allow it). Example: `clock`
 - **`guess`** — plays a number-guessing game from 1 to 100 (`Higher.`, `Lower.`, `That's it!`). Example: `guess`
 - **`files`** — shows what is inside a folder (names, sizes, and types, up to 5,000 entries or 1 MB of names). It cannot open any file. Examples: `files`, `files Photos`
-- **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows non-ASCII letters as `?`. Example: `show Letters/hello.txt`
+- **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows letters that Cairn doesn't have as `?`. Example: `show Letters/hello.txt`
 - **`edit`** — an editor to try out. It opens a practice text, **not your files, and keeps nothing**. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if you changed something. `Ctrl+C` stops at once. Example: `edit`
 - **`about`** — shows whether something is a file, folder, or link, its size, its change date (Greenwich time), and where a link leads, without reading the file. Examples: `about Photos/cat.jpg`, `about Photos/best`
 - **`check`** — reads every file inside a folder (up to 36 levels deep, 10,000 folders, 64 GB per file). It prints a line for each file with a **checksum** (a number calculated from the file's bytes, which you can compare with a copy elsewhere). The last lines say whether everything could be read. Examples: `check Letters`, `check /`. With the sample files, `check /` is meant to end with red lines: one file there is damaged on purpose, and one folder contains itself. On a large disk, check one folder at a time, since you can't scroll back.
@@ -149,7 +149,7 @@ If you built Cairn from the open source code, it always shows its built-in sampl
 ### Rules for paths and names
 
 - Always type the full path from the top using `/` (example: `Photos/my dog.jpg`). `.` and `..` are not allowed. Quotes are not needed, even with spaces, though `"..."` works.
-- Letters Cairn cannot show, misleading spaces, and `/` inside a name appear as `?`. Names over 60 characters end in `...`. Type a name exactly as `files` shows it, including any `?` and a final `...`. Capital letters matter in the names of files, but not in commands.
+- Letters outside plain English, misleading spaces, and `/` inside a name appear as `?`. Names over 60 characters end in `...`. Type a name exactly as `files` shows it, including any `?` and a final `...`. Capital letters matter in the names of files, but not in commands.
 - If two names in one folder look the same (such as `caf?.txt  #1` and `caf?.txt  #2` in `Odd`), add ` #1` or ` #2` to pick one.
 
 ### What each app can and cannot reach
@@ -175,7 +175,7 @@ If you built Cairn from the open source code, it always shows its built-in sampl
 | `X is a link, and Cairn doesn't follow links. It leads to ...` | Type the full path of what it leads to, from the top. A target that starts with `..` can't be typed as it is: `Photos/best` leads to `../Letters/hello.txt`, so type `show Letters/hello.txt`. |
 | `N things ... look like X. Say which: ... #1 to ... #N` | Two names display identically; add `  #1` (or `#2`, etc.) at the end. |
 | `This isn't a text, so I can't show it.` | `show` found non-text bytes (zeros). Use `about` instead. |
-| `Letters that I can't show yet appear as ?. The file itself is fine.` | Normal for non-ASCII text in this preview; nothing was altered. |
+| `Letters that I can't show yet appear as ?. The file itself is fine.` | Normal for scripts such as Chinese and for emoji; nothing was altered. |
 | `I'm getting your files ready. Ctrl+C stops waiting.` | Opening a large disk takes time (2 s for 200 MB in small files; 45 s for 13 GB). `Ctrl+C` gives you the prompt back, but opening goes on in the background. To give up, type the `stop` command that Cairn then shows. |
 | `If your files stay stuck: stop ...` | The service that has your files is busy or no longer answers. Try again first. If it keeps happening, type the `stop` command shown and answer `y`. It starts afresh at your next file command. |
 | `Part of your disk is damaged. What can still be read is right, and nothing was changed.` | Disk corruption detected. Readable files are intact; run `check /` to see which files fail. |

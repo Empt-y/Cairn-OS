@@ -53,7 +53,7 @@ fn peak_storage() {
     assert!(doc.redo().unwrap());
     let mut cells = alloc::vec![Cell::Blank; WINDOW_CELLS];
     doc.window(0, LIMIT - WINDOW_CELLS, WINDOW_CELLS, 1, &mut cells).unwrap();
-    assert_eq!(cells.last(), Some(&Cell::Letter(b'x')));
+    assert_eq!(cells.last(), Some(&Cell::Letter('x')));
     assert_eq!(doc.pieces().map(<[u8]>::len).sum::<usize>(), LIMIT);
     assert_eq!(doc.allocated(), reserved);
     let core = reserved + size_of::<Document>().max(size_of::<Loader>());

@@ -55,16 +55,17 @@ fn main(mut app: App) {
                 }
                 match c {
                     '\n' | '\r' => {}
-                    '\t' => line.push_str(&"    "[line.len() % 4..]),
-                    ' '..='~' => line.push(c),
+                    '\t' => line.push_str(&"    "[line.chars().count() % 4..]),
+                    _ if font::has(c) => line.push(c),
                     _ => {
                         replaced = true;
                         line.push('?');
                     }
                 }
-                if ends || line.len() > COLUMNS {
+                if ends || line.chars().count() > COLUMNS {
                     // Between words, if there is a good place.
-                    let end = if ends { line.len() } else { line.rfind(' ').filter(|at| *at > COLUMNS / 2).map_or(COLUMNS, |at| at + 1) };
+                    let after = |letters| line.char_indices().nth(letters).map_or(line.len(), |(at, _)| at);
+                    let end = if ends { line.len() } else { line.rfind(' ').filter(|at| *at > after(COLUMNS / 2)).map_or(after(COLUMNS), |at| at + 1) };
                     let next = line.split_off(end);
                     if !pages.line(line.trim_end()) {
                         return;

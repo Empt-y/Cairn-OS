@@ -258,10 +258,12 @@ fn edits_preserve_other_stops() {
                             let j = if back { i - 1 } else { i };
                             let start = stops[j];
                             let end = stops.remove(j + 1);
-                            assert!(matches!(
-                                &bytes[start..end],
-                                [b'\r', b'\n'] | [b'\t' | b'\n' | b'\r' | 32..=126]
-                            ));
+                            let unit = &bytes[start..end];
+                            assert!(
+                                matches!(unit, [b'\r', b'\n'] | [b'\t' | b'\n' | b'\r' | 32..=126])
+                                    || ["é", "À", "’", "м", "и", "р"].iter().any(|l| l.as_bytes() == unit),
+                                "{unit:x?}"
+                            );
                             bytes.drain(start..end);
                             for stop in &mut stops[j + 1..] {
                                 *stop -= end - start;
