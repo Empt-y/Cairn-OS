@@ -14,6 +14,9 @@
 //! copies. A maker's number is unavailable until its drop is read, except
 //! that a shared endpoint can be reopened as shared. `ask_for` names the
 //! intended child of a selection before the service accepts the work.
+//! A queued question closes if its asker gives up a copy of the line it
+//! asked through, or loses the particular slot it offered as a loan.
+//! Once taken, the question no longer depends on either slot.
 //!
 //! Reserve before selecting for a new app. A reservation can occupy a place
 //! and a family member indefinitely, but cannot run or reserve children.
@@ -432,6 +435,18 @@ impl Lines<'_> {
             }
         }
         self.set(who, slot, Thing::Empty);
+        self.check_loan(who);
+    }
+
+    // New slots are filled only from Empty. Check after every removal or
+    // cut, before another operation can replace the offered line.
+    fn check_loan(&mut self, who: usize) {
+        if let Wait::Asking { lend: Some(slot), .. } = self.wait(who) {
+            match self.thing(who, slot) {
+                Thing::Line { .. } => {}
+                _ => self.set_wait(who, Wait::Closed),
+            }
+        }
     }
 
     /// The row of the line with this number that leads to `who`.
@@ -567,6 +582,7 @@ impl Lines<'_> {
         let mut place = 0;
         while place < PLACES {
             self.cut_at(place, who, Some(entry));
+            self.check_loan(place);
             if let Wait::Asking { to, entry: Some(e), .. } = self.wait(place) {
                 if to == who && e == entry {
                     self.set_wait(place, Wait::Closed);
@@ -879,6 +895,7 @@ impl Lines<'_> {
                     }
                     slot += 1;
                 }
+                self.check_loan(who);
             }
             who += 1;
         }

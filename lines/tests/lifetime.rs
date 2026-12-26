@@ -712,3 +712,66 @@ fn queued_selection_closes_only_on_a_successful_move() {
         assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
     }
 }
+
+
+#[test]
+fn queued_loan_is_tied_to_one_slot_even_with_copies() {
+    let mut tables = Tables::new();
+    let mut l = tables.lines();
+    let desk = setup(&mut l);
+    let loan = l.make_shared(0, 3).unwrap();
+    let other = l.make_shared(0, 3).unwrap();
+    l.ask(0, desk, Some(loan), 1).unwrap();
+    l.close(0, other);
+    assert_eq!(l.next(1), Some(0));
+    l.close(0, loan);
+    assert_eq!(l.make_shared(0, 4), Ok(loan));
+    assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+    assert_eq!(l.wait(0), Wait::Closed);
+    assert_eq!(l.thing(1, 0), Thing::Empty);
+}
+
+#[test]
+fn queued_loan_closes_on_cut_or_expiry_before_slot_reuse() {
+    for cut in [true, false] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        let desk = setup(&mut l);
+        let (_, child) = launch(&mut l, 0, 2);
+        let src = l.make_shared(2, 3).unwrap();
+        let loan = l.put(0, l.thing(2, src)).unwrap();
+        l.ask(0, desk, Some(loan), 1).unwrap();
+        if cut { l.cut(2, 3).unwrap(); } else { l.leave(2); }
+        assert_eq!(l.thing(0, loan), Thing::Cut);
+        assert_eq!(l.wait(0), Wait::Closed);
+        assert_eq!(l.next(1), None);
+        assert_ne!(l.put(0, Thing::Clock), Some(loan));
+        l.close(0, loan);
+        assert_eq!(l.make_shared(0, 4), Ok(loan));
+        assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+        assert_eq!(l.thing(0, child), Thing::Child { place: 2 });
+    }
+}
+
+#[test]
+fn same_slot_for_question_and_loan_before_and_after_take() {
+    for taken in [true, false] {
+        let mut tables = Tables::new();
+        let mut l = tables.lines();
+        setup(&mut l);
+        let src = l.make_shared(1, 3).unwrap();
+        let both = l.put(0, l.thing(1, src)).unwrap();
+        l.ask(0, both, Some(both), 0).unwrap();
+        if taken {
+            let q = l.take(1, 0).unwrap();
+            assert_eq!(l.thing(1, q.lent.unwrap()), l.thing(0, both));
+            l.close(0, both);
+            l.cut(1, 3).unwrap();
+            assert_eq!(l.answer(1, 0, q.serial, None), Ok(None));
+        } else {
+            l.close(0, both);
+            assert_eq!(l.wait(0), Wait::Closed);
+            assert_eq!(l.take(1, 0), Err(Refusal::NotWaiting));
+        }
+    }
+}
