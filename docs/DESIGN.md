@@ -70,6 +70,12 @@ which touches no memory and no hardware, and they are proved (see `rattle/README
   An app gets its lines by name.
 - **The maker can cut a line,** for everyone it was passed on to. It is also told when nobody
   holds a line any more.
+- **A line can be made for one container only.** Then it moves from hand to hand and is never copied,
+  and it ends with the very container that it was made for. Whoever gets the same place later
+  has none of it. The rules for this are there and proved, but the kernel doesn't use them yet: all
+  lines that apps make today can be passed on freely.
+- **A question that waits keeps what it was asked with.** If its asker gives up the line that it asked
+  through, or the one that it lends, the question comes back.
 - **A line can go along with a question or an answer;** nothing else can. An app's other
   abilities stay what they were when it started.
 - **The kernel stores no messages.** It copies straight from one container to the other when

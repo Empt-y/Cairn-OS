@@ -1,7 +1,7 @@
 -- What the claims in `lines/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
-from Rattle.lines.types use Entry, Seat, Thing, Wait
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌⊎◌
-from Prim.Native.Nat use suc, zero
+from Rattle.lines.types use Entry, Id, Scope, Seat, Thing, Wait
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true, ⊤, ℕ, ◌≡◌, ◌≢◌, ◌<◌, ◌≤◌, ◌⊎◌
+from Prim.Native.Nat use suc, zero, ◌%◌
 from native.List use get_elem?
 
 abbrev pub Slots : Type 0
@@ -42,6 +42,53 @@ asked_in None = 0
 asked_in (Some seat) = seat.asked
 unfoldable pub asked_of : Seats → ℕ → ℕ
 asked_of seats who = asked_in (get_elem? seats who)
+-- The lifetime that an answer to it is bound to.
+abbrev pub reply_in : Option Seat → Option Scope
+reply_in None = None
+reply_in (Some seat) = seat.reply
+unfoldable pub reply_of : Seats → ℕ → Option Scope
+reply_of seats who = reply_in (get_elem? seats who)
+
+-- ---- Lifetimes
+
+-- Who lives in a place, running or reserved.
+abbrev pub lives_here : Bool → Bool → Id → Option Id
+lives_here true _ id = Some id
+lives_here false true id = Some id
+lives_here false false _ = None
+abbrev pub life_in : Option Seat → Option Id
+life_in None = None
+life_in (Some seat) = lives_here seat.«open» seat.reserved seat.id
+unfoldable pub life_of : Seats → ℕ → Option Id
+life_of seats who = life_in (get_elem? seats who)
+-- The place that an identity names, and whether the very container with this identity lives there.
+abbrev pub place_of : Id → ℕ
+place_of id = id.field-0 % 64
+abbrev pub Alive : Seats → Id → Type 0
+Alive seats id = life_of seats (place_of id) ≡ Some id
+abbrev pub IsAlive : Seats → Scope → Type 0
+IsAlive _ Scope.Fresh = ⊤
+IsAlive _ Scope.Shared = ⊤
+IsAlive seats (Scope.For id) = Alive seats id
+IsAlive seats (Scope.Pending id) = Alive seats id
+-- Such a line is in one pair of hands: it was made and not yet given to anybody, or is on its way to a new app.
+abbrev pub IsPrivate : Scope → Type 0
+IsPrivate Scope.Fresh = ⊤
+IsPrivate Scope.Shared = ⊥
+IsPrivate (Scope.For _) = ⊥
+IsPrivate (Scope.Pending _) = ⊤
+-- A running container is there, not just a place kept for one.
+abbrev pub IsOpen : Seats → ℕ → Type 0
+IsOpen seats who = (seat : Seat) × (get_elem? seats who ≡ Some seat) × (seat.«open» ≡ true)
+-- Whoever lived goes on living.
+abbrev pub KeepsLives : Seats → Seats → Type 0
+KeepsLives old new = (id : Id) → Alive old id → Alive new id
+-- Nobody has come or gone.
+abbrev pub SameLives : Seats → Seats → Type 0
+SameLives old new = (w : ℕ) → life_of new w ≡ life_of old w
+-- A saved lifetime was forgotten at most.
+abbrev pub KeepsReplies : Seats → Seats → Type 0
+KeepsReplies old new = (w : ℕ) → (reply_of new w ≡ reply_of old w) ⊎ (reply_of new w ≡ None)
 
 -- ---- What a step changed
 
@@ -56,6 +103,13 @@ SetsRow old new who entry value = (w e : ℕ) →
 abbrev pub SetsWait : Seats → Seats → ℕ → Wait → Type 0
 SetsWait old new who wait = (w : ℕ) → (asked_of new w ≡ asked_of old w)
     × ((wait_of new w ≡ wait_of old w) ⊎ ((w ≡ who) × (wait_of new w ≡ wait)))
+-- Nobody's count of questions has changed. So no number that a question had is ever given to another.
+abbrev pub SameCounts : Seats → Seats → Type 0
+SameCounts old new = (w : ℕ) → asked_of new w ≡ asked_of old w
+-- Whoever waits still waits for the same, or its question, which nobody had taken yet, has come back closed.
+abbrev pub CallsBack : Seats → Seats → Type 0
+CallsBack old new = (w : ℕ) → (wait_of new w ≡ wait_of old w)
+    ⊎ ((wait_of new w ≡ Wait.Closed) × ((to : ℕ) × (entry lend : Option ℕ) × (order : ℕ) × (wait_of old w ≡ Wait.Asking to entry lend order)))
 abbrev pub OthersWaitOn : Seats → Seats → ℕ → Type 0
 OthersWaitOn old new who = (w : ℕ) → w ≢ who → (wait_of new w ≡ wait_of old w) × (asked_of new w ≡ asked_of old w)
 
@@ -71,7 +125,10 @@ GivesOnly old new who thing = (w s : ℕ) →
 -- ---- What is always so
 
 abbrev pub Names : Entry → ℕ → Type 0
-Names entry number = (entry ≡ Entry.Held number) ⊎ (entry ≡ Entry.Dropped number)
+Names entry number = ((scope : Scope) × (entry ≡ Entry.Held number scope)) ⊎ ((shared : Bool) × (entry ≡ Entry.Dropped number shared))
+-- Somebody can hold it: a row with its number and lifetime.
+abbrev pub IsHeld : Entry → Type 0
+IsHeld entry = (n : ℕ) × (scope : Scope) × (entry ≡ Entry.Held n scope)
 
 -- Whom one waits for.
 abbrev pub target : Wait → Option ℕ
@@ -88,12 +145,27 @@ abbrev pub Ends : Seats → ℕ → ℕ → Type 0
 Ends _ zero _ = ⊥
 Ends seats (suc n) at = After (Ends seats n) (target (wait_of seats at))
 
+abbrev pub IsLine : Thing → Type 0
+IsLine thing = (to e : ℕ) × (thing ≡ Thing.Line to e)
+
 pub record Sound (slots : Slots) (entries : Tables) (seats : Seats) : Type 0 where
   -- Every line that anyone holds has its row, and so its number. None leads to a row that is free or was given again.
-  pub live : (w s to e : ℕ) → holds slots w s ≡ Thing.Line to e → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)
+  pub live : (w s to e : ℕ) → holds slots w s ≡ Thing.Line to e → IsHeld (row_of entries to e)
   -- Whoever asks through a line still holds it.
   pub asks : (w to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait_of seats w ≡ Wait.Asking to (Some e) lend order
       → (s : ℕ) × (holds slots w s ≡ Thing.Line to e)
+  -- And what it offers with the question is still a line, in that very slot.
+  pub lends : (w to : ℕ) (entry : Option ℕ) (s order : ℕ) → wait_of seats w ≡ Wait.Asking to entry (Some s) order
+      → IsLine (holds slots w s)
+  -- A line is bound to a container only while that very container is there. So nobody who comes later has it.
+  pub bound : (to e n : ℕ) (scope : Scope) → row_of entries to e ≡ Entry.Held n scope → IsAlive seats scope
+  -- The same for an answer that is still to come.
+  pub replies : (w : ℕ) (scope : Scope) → reply_of seats w ≡ Some scope → IsAlive seats scope
+  -- A private line was never copied.
+  pub single : (to e n : ℕ) (scope : Scope) → row_of entries to e ≡ Entry.Held n scope → IsPrivate scope
+      → (w s v u : ℕ) → holds slots w s ≡ Thing.Line to e → holds slots v u ≡ Thing.Line to e → (w ≡ v) × (s ≡ u)
+  -- No row is left half done, as while a set of containers ends.
+  pub settled : (to e n : ℕ) (scope : Scope) → row_of entries to e ≢ Entry.Marked n scope
   -- A number names one row.
   pub unique : (to e f n : ℕ) → Names (row_of entries to e) n → Names (row_of entries to f) n → e ≡ f
   -- And 0 none, since it stands for the parent.
@@ -101,15 +173,25 @@ pub record Sound (slots : Slots) (entries : Tables) (seats : Seats) : Type 0 whe
   -- Nobody waits for themselves, through however many others.
   pub no_circle : (at : ℕ) → (n : ℕ) × Ends seats n at
 
--- A line that was held before and is held now has the number that it had.
+-- A line that was held before and is held now, in the same slot, has the number and the lifetime that it had.
 abbrev pub KeepsNumbers : Slots → Slots → Tables → Tables → Type 0
-KeepsNumbers old new before after = (w s to e n : ℕ) → holds old w s ≡ Thing.Line to e → holds new w s ≡ Thing.Line to e
-    → row_of before to e ≡ Entry.Held n → row_of after to e ≡ Entry.Held n
+KeepsNumbers old new before after = (w s to e n : ℕ) (scope : Scope) → holds old w s ≡ Thing.Line to e → holds new w s ≡ Thing.Line to e
+    → row_of before to e ≡ Entry.Held n scope → row_of after to e ≡ Entry.Held n scope
+
+-- Whoever has a question that nobody has taken yet has just what it had when it asked: the line that it asks through leads
+-- to the same row, with the same number and lifetime, and the slot that it lends from holds the same.
+abbrev pub KeepsLoan : Slots → Slots → ℕ → Option ℕ → Type 0
+KeepsLoan _ _ _ None = ⊤
+KeepsLoan old new w (Some s) = holds new w s ≡ holds old w s
+abbrev pub KeepsWay : Tables → Tables → ℕ → Option ℕ → Type 0
+KeepsWay _ _ _ None = ⊤
+KeepsWay before after to (Some e) = row_of after to e ≡ row_of before to e
+abbrev pub KeepsQuestions : Slots → Slots → Tables → Tables → Seats → Seats → Type 0
+KeepsQuestions old new before after waited waits = (w to : ℕ) (entry lend : Option ℕ) (order : ℕ)
+    → wait_of waits w ≡ Wait.Asking to entry lend order
+    → (wait_of waited w ≡ Wait.Asking to entry lend order) × KeepsWay before after to entry × KeepsLoan old new w lend
 
 -- ---- Asking, taking and answering
-
-abbrev pub IsLine : Thing → Type 0
-IsLine thing = (to e : ℕ) × (thing ≡ Thing.Line to e)
 
 -- What was lent has come from this slot of `giver` to a slot of `to` that was empty, as `lent` says. It is a line,
 -- `giver` had it, and nothing else has moved.
@@ -121,7 +203,7 @@ Lent old new giver (Some slot) to lent = IsLine (holds old giver slot) × GivesO
 -- The number that a question comes with is that of the line in the asker's hands, and 0 from a parent.
 abbrev pub IsNumberOf : Tables → ℕ → Option ℕ → ℕ → Type 0
 IsNumberOf _ _ None number = number ≡ 0
-IsNumberOf entries who (Some e) number = row_of entries who e ≡ Entry.Held number
+IsNumberOf entries who (Some e) number = (scope : Scope) × (row_of entries who e ≡ Entry.Held number scope)
 
 -- `who` now asks `to`, through what it holds in this slot. What it lends is a line.
 abbrev pub leads : Option ℕ → ℕ → Thing
@@ -186,41 +268,145 @@ CutsAt old new place to which =
       ⊎ ((w ≡ place) × (e : ℕ) × (holds old w s ≡ Thing.Line to e) × Means which e × (holds new w s ≡ Thing.Cut)))
     × ((s e : ℕ) → Means which e → holds new place s ≢ Thing.Line to e)
 
--- What the kernel hands out itself has to be real: if it is a line, one that is there.
-abbrev pub IsReal : Tables → Thing → Type 0
-IsReal entries thing = (to e : ℕ) → thing ≡ Thing.Line to e → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)
-
 -- ---- A whole set ends at once
 
 abbrev pub Goes : List Bool → ℕ → Type 0
 Goes gone who = get_elem? gone who ≡ Some true
 
--- What it has done after its first half: whoever goes has nothing any more. Of the others' rows, some are marked.
+-- First the seats: whoever goes is not there any more, and waits for nothing.
+abbrev pub IsShut : Seats → Seats → ℕ → Type 0
+IsShut old new w = (wait_of new w ≡ Wait.Nothing) × (reply_of new w ≡ None) × (asked_of new w ≡ asked_of old w)
+    × (life_of new w ≡ None)
+abbrev pub Shuts : List Bool → Seats → Seats → Type 0
+Shuts gone old new = (w : ℕ) → (get_elem? new w ≡ get_elem? old w) ⊎ (Goes gone w × IsShut old new w)
+-- Then its things: it has nothing any more. Rows that it had a line of are marked.
 abbrev pub Departs : List Bool → Slots → Slots → Type 0
 Departs gone old new = (w s : ℕ) → (holds new w s ≡ holds old w s) ⊎ (Goes gone w × (holds new w s ≡ Thing.Empty))
-abbrev pub Marks : List Bool → Tables → Tables → Type 0
-Marks gone old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
-    ⊎ (((n : ℕ) × (row_of old to e ≡ Entry.Held n) × (row_of new to e ≡ Entry.Dropped n))
-    ⊎ (Goes gone to × (row_of new to e ≡ Entry.Free)))
-abbrev pub Quiets : List Bool → Seats → Seats → Type 0
-Quiets gone old new = (w : ℕ) → (asked_of new w ≡ asked_of old w)
-    × ((wait_of new w ≡ wait_of old w) ⊎ (Goes gone w × (wait_of new w ≡ Wait.Nothing)))
-abbrev pub IsOver : Slots → Tables → Seats → ℕ → Type 0
-IsOver slots entries seats w = ((s : ℕ) → holds slots w s ≡ Thing.Empty) × ((e : ℕ) → row_of entries w e ≡ Entry.Free)
-    × (wait_of seats w ≡ Wait.Nothing)
-
--- And in its second half: lines to whoever goes are cut, and marks on lines that others hold are taken back.
-abbrev pub CutsTo : List Bool → Slots → Slots → Type 0
-CutsTo gone old new = (w s : ℕ) → (holds new w s ≡ holds old w s)
-    ⊎ ((to e : ℕ) × (holds old w s ≡ Thing.Line to e) × Goes gone to × (holds new w s ≡ Thing.Cut))
-abbrev pub Revives : List Bool → Tables → Tables → Type 0
-Revives gone old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
-    ⊎ ((n : ℕ) × (Goes gone to → ⊥) × (row_of old to e ≡ Entry.Dropped n) × (row_of new to e ≡ Entry.Held n))
+abbrev pub Marks : Tables → Tables → Type 0
+Marks old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
+    ⊎ ((n : ℕ) × (scope : Scope) × (row_of old to e ≡ Entry.Held n scope) × (row_of new to e ≡ Entry.Marked n scope))
+-- A line can stay: whom it leads to stays, and whom it is bound to lives.
+abbrev pub HasRow : Entry → ℕ → Scope → Type 0
+HasRow entry n scope = (entry ≡ Entry.Held n scope) ⊎ (entry ≡ Entry.Marked n scope)
+abbrev pub IsGood : List Bool → Tables → Seats → ℕ → ℕ → Type 0
+IsGood gone entries seats to e = (Goes gone to → ⊥) × ((n : ℕ) × (scope : Scope) × HasRow (row_of entries to e) n scope × IsAlive seats scope)
+-- Then the others: lines that can't stay are cut, and marks on lines that others hold are taken back.
+abbrev pub CutsBad : List Bool → Tables → Seats → Slots → Slots → Type 0
+CutsBad gone entries seats old new = (w s : ℕ) → (holds new w s ≡ holds old w s)
+    ⊎ ((to e : ℕ) × (holds old w s ≡ Thing.Line to e) × (IsGood gone entries seats to e → ⊥) × (holds new w s ≡ Thing.Cut))
+abbrev pub Revives : Tables → Tables → Type 0
+Revives old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
+    ⊎ ((n : ℕ) × (scope : Scope) × (row_of old to e ≡ Entry.Marked n scope) × (row_of new to e ≡ Entry.Held n scope))
 abbrev pub Closes : List Bool → Seats → Seats → Type 0
-Closes gone old new = (w : ℕ) → (asked_of new w ≡ asked_of old w) × ((wait_of new w ≡ wait_of old w) ⊎ (wait_of new w ≡ Wait.Closed))
--- A line in somebody's hands leads to one who stays, and has no mark.
-abbrev pub IsLive : List Bool → Tables → Thing → Type 0
-IsLive gone entries thing = (to e : ℕ) → thing ≡ Thing.Line to e
-    → (Goes gone to → ⊥) × ((n : ℕ) → row_of entries to e ≢ Entry.Dropped n)
-abbrev pub IsQuiet : List Bool → Wait → Type 0
-IsQuiet gone wait = (to : ℕ) → target wait ≡ Some to → Goes gone to → ⊥
+Closes gone old new = (w : ℕ) → (asked_of new w ≡ asked_of old w)
+    × ((wait_of new w ≡ wait_of old w) ⊎ ((Goes gone w → ⊥) × (wait_of new w ≡ Wait.Closed)))
+-- What is left in the hands of those who stay, and what they wait for.
+abbrev pub IsLive : List Bool → Tables → Seats → Thing → Type 0
+IsLive gone entries seats thing = (to e : ℕ) → thing ≡ Thing.Line to e
+    → (Goes gone to → ⊥) × ((n : ℕ) × (scope : Scope) × (row_of entries to e ≡ Entry.Held n scope) × IsAlive seats scope)
+abbrev pub IsQuiet : List Bool → Tables → Seats → Wait → Type 0
+IsQuiet gone entries seats wait = ((to : ℕ) → target wait ≡ Some to → Goes gone to → ⊥)
+    × ((to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait ≡ Wait.Asking to (Some e) lend order → IsGood gone entries seats to e)
+-- If it offers something, that is a line.
+abbrev pub OffersALine : Slots → Seats → ℕ → Type 0
+OffersALine slots seats who = (to : ℕ) (entry : Option ℕ) (s order : ℕ) → wait_of seats who ≡ Wait.Asking to entry (Some s) order → IsLine (holds slots who s)
+abbrev pub IsSettled : Slots → Seats → ℕ → Type 0
+IsSettled slots seats w = OffersALine slots seats w
+    × ((scope : Scope) → reply_of seats w ≡ Some scope → IsAlive seats scope)
+-- Last the rows: those of whoever goes are free, and a line that nobody holds, or that is bound to somebody who is gone, becomes a notice.
+abbrev pub Finishes : List Bool → Seats → Entry → Entry → ℕ → Type 0
+Finishes gone seats before after to = (Goes gone to × (after ≡ Entry.Free))
+    ⊎ (((Goes gone to → ⊥) × (after ≡ before) × ((n : ℕ) (scope : Scope) → HasRow before n scope → (before ≡ Entry.Held n scope) × IsAlive seats scope))
+    ⊎ ((Goes gone to → ⊥) × ((n : ℕ) × (scope : Scope) × (shared : Bool) × HasRow before n scope
+        × ((before ≡ Entry.Marked n scope) ⊎ (IsAlive seats scope → ⊥)) × (after ≡ Entry.Dropped n shared))))
+abbrev pub Settles : List Bool → Seats → Tables → Tables → Type 0
+Settles gone seats old new = (to e : ℕ) → (row_of new to e ≡ row_of old to e) ⊎ Finishes gone seats (row_of old to e) (row_of new to e) to
+abbrev pub SettlesAll : List Bool → Seats → Tables → Tables → Type 0
+SettlesAll gone seats old new = (to e : ℕ) → Finishes gone seats (row_of old to e) (row_of new to e) to
+
+-- Who ends with a set: everybody in it, and only who was started by one of them, or by somebody that one of them started, and so on.
+abbrev pub IsChildOf : Seats → ℕ → ℕ → Type 0
+IsChildOf seats w to = (seat : Seat) × (get_elem? seats w ≡ Some seat) × (seat.parent.field-0 ≢ 0) × (to ≡ place_of seat.parent)
+abbrev pub IsUnder : Seats → ℕ → ℕ → ℕ → Type 0
+IsUnder _ zero w at = at ≡ w
+IsUnder seats (suc n) w at = (mid : ℕ) × IsUnder seats n w mid × IsChildOf seats mid at
+abbrev pub OnlyUnder : List Bool → Seats → List Bool → Type 0
+OnlyUnder roots seats gone = (w : ℕ) → Goes gone w → (n at : ℕ) × IsUnder seats n w at × Goes roots at
+-- And all of those, as far as 64 steps up.
+abbrev pub AllUnder : List Bool → Seats → List Bool → Type 0
+AllUnder roots seats gone = (w n at : ℕ) → n ≤ 64 → IsUnder seats n w at → Goes roots at → Goes gone w
+-- Whoever else there is keeps every thing, apart from lines that led to somebody who has ended or were bound to one. Those are cut.
+abbrev pub IsFor : Scope → ℕ → Type 0
+IsFor Scope.Fresh _ = ⊥
+IsFor Scope.Shared _ = ⊥
+IsFor (Scope.For id) w = place_of id ≡ w
+IsFor (Scope.Pending id) w = place_of id ≡ w
+abbrev pub IsLost : List Bool → Tables → ℕ → ℕ → Type 0
+IsLost gone entries to e = Goes gone to ⊎ ((n : ℕ) × (scope : Scope) × (w : ℕ) × (row_of entries to e ≡ Entry.Held n scope) × IsFor scope w × Goes gone w)
+abbrev pub LosesOnly : List Bool → Tables → Slots → Slots → Type 0
+LosesOnly gone entries old new = (w s : ℕ) → (Goes gone w → ⊥) → (holds new w s ≡ holds old w s)
+    ⊎ ((to e : ℕ) × (holds old w s ≡ Thing.Line to e) × IsLost gone entries to e × (holds new w s ≡ Thing.Cut))
+-- It goes on living, and waits for the same or is told that nothing will come.
+abbrev pub Tells : List Bool → Seats → Seats → Type 0
+Tells gone old new = (w : ℕ) → (Goes gone w → ⊥) → (life_of new w ≡ life_of old w) × ((wait_of new w ≡ wait_of old w) ⊎ (wait_of new w ≡ Wait.Closed))
+-- And its table still has every line, or a notice with the line's number.
+abbrev pub Reports : List Bool → Tables → Tables → Type 0
+Reports gone old new = (to e : ℕ) → (Goes gone to → ⊥) → (row_of new to e ≡ row_of old to e)
+    ⊎ ((n : ℕ) × (scope : Scope) × (shared : Bool) × (row_of old to e ≡ Entry.Held n scope) × (row_of new to e ≡ Entry.Dropped n shared))
+abbrev pub EndsOnly : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → Type 0
+EndsOnly roots old new before after waited waits = (gone : List Bool) × OnlyUnder roots waited gone × LosesOnly gone before old new
+    × Tells gone waited waits × Reports gone before after
+
+-- ---- A line changes hands
+
+-- What a step does to the slots when it hands a line from `slot` of `from` to `dest`: with a new lifetime it moves, and else it is copied.
+abbrev pub Hands : Slots → Slots → ℕ → ℕ → ℕ → ℕ → Option Scope → Type 0
+Hands old new giver slot dest out change = IsLine (holds old giver slot) × (holds old dest out ≡ Thing.Empty) × (holds new dest out ≡ holds old giver slot)
+    × ((w s : ℕ) → (holds new w s ≡ holds old w s) ⊎ (((w ≡ dest) × (s ≡ out)) ⊎ ((change ≢ None) × (w ≡ giver) × (s ≡ slot) × (holds new w s ≡ Thing.Empty))))
+-- Only its own row changes, and there only the lifetime.
+abbrev pub Rebinds : Tables → Tables → Thing → Option Scope → Type 0
+Rebinds old new thing None = new ≡ old
+Rebinds old new thing (Some scope) = (to e : ℕ) → (row_of new to e ≡ row_of old to e)
+    ⊎ ((thing ≡ Thing.Line to e) × ((n : ℕ) × (was : Scope) × (row_of old to e ≡ Entry.Held n was) × (row_of new to e ≡ Entry.Held n scope)))
+abbrev pub or_else : Option Scope → Scope → Scope
+or_else None was = was
+or_else (Some scope) _ = scope
+-- There is a line in this slot, with this lifetime, which lasts.
+abbrev pub Bound : Slots → Tables → Seats → ℕ → ℕ → Scope → Type 0
+Bound slots entries seats who slot scope = (to e n : ℕ) × (holds slots who slot ≡ Thing.Line to e) × (row_of entries to e ≡ Entry.Held n scope)
+    × IsAlive seats scope
+-- With a new lifetime only a private line may go, and only to somebody who lives. Without one, never a private line.
+abbrev pub Fits : Seats → Scope → Option Scope → Type 0
+Fits _ was None = IsPrivate was → ⊥
+Fits seats was (Some scope) = IsPrivate was × IsAlive seats scope
+-- What came with an answer: a line that is shared, or one for the lifetime that the question was asked for, and no other.
+abbrev pub Carries : Slots → Tables → Seats → Option Scope → ℕ → Option ℕ → Option ℕ → Type 0
+Carries _ _ _ _ _ None lent = lent ≡ None
+Carries slots entries seats reply asker (Some _) lent = (out : ℕ) × (scope : Scope) × (lent ≡ Some out) × Bound slots entries seats asker out scope
+    × ((scope ≡ Scope.Shared) ⊎ (reply ≡ Some scope))
+abbrev pub HandsAny : Slots → Slots → ℕ → Option ℕ → ℕ → Option ℕ → Type 0
+HandsAny old new _ None _ _ = new ≡ old
+HandsAny old new giver (Some slot) dest lent = (out : ℕ) × (change : Option Scope) × (lent ≡ Some out) × Hands old new giver slot dest out change
+-- The answer to a question through a line is for whom that line is.
+abbrev pub KeepsScope : Tables → Seats → Seats → ℕ → ℕ → Type 0
+KeepsScope entries before after who asker = (e order n : ℕ) (lend : Option ℕ) (scope : Scope) → wait_of before asker ≡ Wait.Asking who (Some e) lend order
+    → row_of entries who e ≡ Entry.Held n scope → reply_of after asker ≡ Some scope
+
+-- ---- Words for single functions
+
+abbrev pub held : ℕ → Scope → Entry
+held n scope = Entry.Held n scope
+abbrev pub HasLine : Slots → Tables → Seats → ℕ → ℕ → ℕ → ℕ → ℕ → Scope → Type 0
+HasLine slots entries seats who slot to e n scope = (holds slots who slot ≡ Thing.Line to e) × (row_of entries to e ≡ Entry.Held n scope)
+    × IsAlive seats scope
+-- Nobody asks through this line there any more.
+abbrev pub AsksNoMore : Seats → ℕ → Thing → Type 0
+AsksNoMore seats who thing = (to e order : ℕ) (lend : Option ℕ) → thing ≡ Thing.Line to e → wait_of seats who ≢ Wait.Asking to (Some e) lend order
+abbrev pub IsNotice : Entry → ℕ → Type 0
+IsNotice entry n = (shared : Bool) × (entry ≡ Entry.Dropped n shared)
+abbrev pub IsNew : Seats → ℕ → Id → Type 0
+IsNew seats who id = (seat : Seat) × (get_elem? seats who ≡ Some seat) × (life_of seats who ≡ None) × (seat.id.field-0 < id.field-0)
+    × (seat.parent.field-0 ≡ 0)
+-- If there is a line in this slot, then not one that was only made and not yet given to anybody.
+abbrev pub WasGiven : Slots → Tables → ℕ → ℕ → Type 0
+WasGiven slots entries who slot = (to e n : ℕ) → holds slots who slot ≡ Thing.Line to e → row_of entries to e ≢ Entry.Held n Scope.Fresh

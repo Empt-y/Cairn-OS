@@ -3,9 +3,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some, same_or_not
 from Rattle.lines.crate.proofs.Progress use Best, LedTo, NobodyBefore
 from Rattle.lines.specs use
-    Asks, Avoids, CutsAt, IsRid, Means, NobodyHolds, OthersWaitOn, RowCuts, RowLacks, Seats, SetsRow, SetsSlot, SetsWait, Slots, Tables,
+    KeepsLives, KeepsReplies, SameCounts, SameLives, life_of, lives_here, place_of, reply_of, Asks, Avoids, CutsAt, IsRid, Means, NobodyHolds, OthersWaitOn, RowCuts, RowLacks, Seats, SetsRow, SetsSlot, SetsWait, Slots, Tables,
     asked_of, holds, or_empty, or_free, row_of, target, wait_of
-from Rattle.lines.types use Entry, Seat, Thing, Wait
+from Rattle.lines.types use Entry, Id, Scope, Seat, Thing, Wait
 from RattleGenerated.Prelude use None, Option, Some
 from native.Decide use dec_lt
 from native.List use get_elem?, get_elem?-eq-none, length, set
@@ -87,6 +87,101 @@ sets_wait seats who new wait found same is w = elim (same_or_not w who) [
 pub wait_there : (seats : Seats) (who : ℕ) (new : Seat) → who < length seats → wait_of (set seats who new) who ≡ new.wait
 unfolding wait_of
 wait_there seats who new below = rw (at_set_same seats who new below)
+
+-- One seat is replaced: the same for every reading of it.
+pub seat_at : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat → (w : ℕ)
+    → (get_elem? (set seats who new) w ≡ get_elem? seats w) ⊎ ((w ≡ who) × (get_elem? (set seats who new) w ≡ Some new) × (get_elem? seats w ≡ Some seat))
+seat_at seats who new found w = elim (same_or_not w who) [
+  | inr differs ↦ inl (at_set_other seats who w new differs)
+  | inl here ↦ inr (here, rw here (at_set_same seats who new (at_bound seats who found)), rw here found)
+]
+pub sets_reply : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → (new.reply ≡ seat.reply) ⊎ (new.reply ≡ None) → KeepsReplies seats (set seats who new)
+unfolding reply_of
+sets_reply seats who new found it w = elim (seat_at seats who new found w) [
+  | inl same ↦ inl (rw same refl)
+  | inr here ↦ elim it [ inl same ↦ inl (rw (here.1, here.2) same) | inr none ↦ inr (rw here.1 none) ]
+]
+pub same_reply : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → new.reply ≡ seat.reply → (w : ℕ) → reply_of (set seats who new) w ≡ reply_of seats w
+unfolding reply_of
+same_reply seats who new found it w = elim (seat_at seats who new found w) [
+  | inl same ↦ rw same refl
+  | inr here ↦ rw (here.1, here.2) it
+]
+pub same_wait : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → new.wait ≡ seat.wait → new.asked ≡ seat.asked → (w : ℕ) → (wait_of (set seats who new) w ≡ wait_of seats w) × (asked_of (set seats who new) w ≡ asked_of seats w)
+unfolding wait_of asked_of
+same_wait seats who new found one two w = elim (seat_at seats who new found w) [
+  | inl same ↦ (rw same refl, rw same refl)
+  | inr here ↦ (rw (here.1, here.2) one, rw (here.1, here.2) two)
+]
+pub same_life : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → lives_here new.«open» new.reserved new.id ≡ lives_here seat.«open» seat.reserved seat.id → SameLives seats (set seats who new)
+unfolding life_of
+same_life seats who new found it w = elim (seat_at seats who new found w) [
+  | inl same ↦ rw same refl
+  | inr here ↦ rw (here.1, here.2) it
+]
+pub same_counts : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat → new.asked ≡ seat.asked
+    → SameCounts seats (set seats who new)
+unfolding asked_of
+same_counts seats who new found it w = elim (seat_at seats who new found w) [
+  | inl same ↦ rw same refl
+  | inr here ↦ rw (here.1, here.2) it
+]
+pub more_life : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat
+    → life_of seats who ≡ None → KeepsLives seats (set seats who new)
+unfolding life_of
+more_life seats who new found it id alive = elim (seat_at seats who new found (place_of id)) [
+  | inl same ↦ rw same alive
+  | inr here ↦ absurd (grind only (rw here.0 at alive, it))
+]
+pub life_beyond : (seats : Seats) (w : ℕ) → length seats ≤ w → life_of seats w ≡ None
+unfolding life_of
+life_beyond seats w beyond = rw (get_elem?-eq-none seats beyond)
+pub reply_beyond : (seats : Seats) (w : ℕ) → length seats ≤ w → reply_of seats w ≡ None
+unfolding reply_of
+reply_beyond seats w beyond = rw (get_elem?-eq-none seats beyond)
+
+-- What a seat says of its container.
+pub reply_is : (seats : Seats) (w : ℕ) {seat : Seat} → get_elem? seats w ≡ Some seat → reply_of seats w ≡ seat.reply
+unfolding reply_of
+reply_is seats w found = rw found refl
+pub wait_is : (seats : Seats) (w : ℕ) {seat : Seat} → get_elem? seats w ≡ Some seat → wait_of seats w ≡ seat.wait
+unfolding wait_of
+wait_is seats w found = rw found refl
+pub asked_is : (seats : Seats) (w : ℕ) {seat : Seat} → get_elem? seats w ≡ Some seat → asked_of seats w ≡ seat.asked
+unfolding asked_of
+asked_is seats w found = rw found refl
+pub life_is : (seats : Seats) (w : ℕ) {seat : Seat} → get_elem? seats w ≡ Some seat → life_of seats w ≡ lives_here seat.«open» seat.reserved seat.id
+unfolding life_of
+life_is seats w found = rw found refl
+pub reply_other : (seats : Seats) (who w : ℕ) (new : Seat) → w ≢ who → reply_of (set seats who new) w ≡ reply_of seats w
+unfolding reply_of
+reply_other seats who w new differs = rw (at_set_other seats who w new differs) refl
+pub reply_there : (seats : Seats) (who : ℕ) (new : Seat) → who < length seats → reply_of (set seats who new) who ≡ new.reply
+unfolding reply_of
+reply_there seats who new below = rw (at_set_same seats who new below) refl
+pub wait_none : (seats : Seats) (w : ℕ) → get_elem? seats w ≡ None → wait_of seats w ≡ Wait.Nothing
+unfolding wait_of
+wait_none seats w none = rw none refl
+pub reply_none : (seats : Seats) (w : ℕ) → get_elem? seats w ≡ None → reply_of seats w ≡ None
+unfolding reply_of
+reply_none seats w none = rw none refl
+-- An identity is its number.
+pub id_same : (x y : Id) → x.field-0 ≡ y.field-0 → x ≡ y
+id_same x y is = grind
+
+-- Only the saved lifetime of one seat changes.
+pub replied : (seats : Seats) (who : ℕ) (new : Seat) {seat : Seat} → get_elem? seats who ≡ Some seat → new.wait ≡ seat.wait → new.asked ≡ seat.asked
+    → lives_here new.«open» new.reserved new.id ≡ lives_here seat.«open» seat.reserved seat.id
+    → ((w : ℕ) → (wait_of (set seats who new) w ≡ wait_of seats w) × (asked_of (set seats who new) w ≡ asked_of seats w))
+      × SameLives seats (set seats who new) × (reply_of (set seats who new) who ≡ new.reply)
+      × ((w : ℕ) → w ≢ who → reply_of (set seats who new) w ≡ reply_of seats w)
+unfolding reply_of
+replied seats who new found wait asked life = (same_wait seats who new found wait asked, same_life seats who new found life,
+    rw (at_set_same seats who new (at_bound seats who found)) refl, λ w differs. rw (at_set_other seats who w new differs) refl)
 
 -- ---- Past the end there is nothing
 

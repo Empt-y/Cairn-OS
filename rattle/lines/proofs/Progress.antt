@@ -1,9 +1,8 @@
 -- What the loops of `lines/src/lib.rs` have done so far. Nothing outside the proofs relies on these.
 from Rattle.lines.specs use
-    Asks, Avoids, Closes, CutsOnly, CutsTo, Departs, GivesNothing, Goes, IsFree, IsLive, IsOver, IsQuiet, IsRid, KeepsNumbers, Marks, Names,
-    Quiets, Revives, RowCuts, Seats, Slots, Sound, Tables,
-    asked_of, holds, row_of, target, wait_of
-from Rattle.lines.types use Entry, Thing, Wait
+    Asks, Avoids, CallsBack, Closes, CutsBad, CutsOnly, Departs, Finishes, Goes, IsAlive, IsLive, IsQuiet, IsRid, IsSettled, IsShut, KeepsReplies, Marks,
+    IsUnder, Names, OffersALine, OnlyUnder, Revives, RowCuts, SameLives, Seats, Shuts, Slots, Tables, asked_of, holds, reply_of, row_of, wait_of
+from Rattle.lines.types use Entry, Scope, Thing, Wait
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, ℕ, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Prim.Native.Nat use ◌+◌
 from native.List use get_elem?
@@ -28,31 +27,43 @@ Best seats who place (Some best) = Asks seats best.0 who best.1
 
 -- Questions that wait in one line have come back, as far as `place`, and no other wait has changed.
 abbrev pub CameBack : Seats → Seats → ℕ → ℕ → ℕ → Type 0
-CameBack before after who entry place =
-    ((w : ℕ) → (wait_of after w ≡ wait_of before w) ⊎ (wait_of after w ≡ Wait.Closed))
+CameBack before after who entry place = KeepsReplies before after × SameLives before after ×
+    ((w : ℕ) → (asked_of after w ≡ asked_of before w)) × CallsBack before after
     × ((w : ℕ) (lend : Option ℕ) (order : ℕ) → w < place → wait_of after w ≢ Wait.Asking who (Some entry) lend order)
 
--- What leaving keeps true throughout.
-abbrev pub Leaving : Slots → Slots → Tables → Tables → Seats → Seats → Type 0
-Leaving old new before after waited waits = GivesNothing old new × KeepsNumbers old new before after
-    × (Sound old before waited → Sound new after waits)
+-- Whoever may have lent the line that is being cut has no question any more.
+abbrev pub OffersBefore : Slots → Seats → ℕ → Type 0
+OffersBefore slots seats place = (w : ℕ) → w < place → OffersALine slots seats w
+
 abbrev pub EmptyBefore : Slots → ℕ → ℕ → Type 0
 EmptyBefore slots who slot = (s : ℕ) → s < slot → holds slots who s ≡ Thing.Empty
-abbrev pub GoneBefore : Slots → Seats → ℕ → ℕ → Type 0
-GoneBefore slots seats who place = ((w s e : ℕ) → w < place → holds slots w s ≢ Thing.Line who e)
-    × ((w : ℕ) → w < place → target (wait_of seats w) ≢ Some who)
-abbrev pub FreeBefore : Tables → ℕ → ℕ → Type 0
-FreeBefore entries who entry = (e : ℕ) → e < entry → row_of entries who e ≡ Entry.Free
 
 -- What a set that ends has done so far: `Before` of the first places.
-abbrev pub Marked : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → Type 0
-Marked gone old new before after waited waits = Departs gone old new × Marks gone before after × Quiets gone waited waits
-abbrev pub OverBefore : List Bool → Slots → Tables → Seats → ℕ → Type 0
-OverBefore gone slots entries seats who = (w : ℕ) → w < who → Goes gone w → IsOver slots entries seats w
+abbrev pub ShutBefore : List Bool → Seats → Seats → ℕ → Type 0
+ShutBefore gone old new who = (w : ℕ) → w < who → Goes gone w → IsShut old new w
+abbrev pub KeepsMarks : List Bool → List Bool → Type 0
+KeepsMarks roots gone = (w : ℕ) → Goes roots w → Goes gone w
+abbrev pub Marked : List Bool → Slots → Slots → Tables → Tables → ℕ → Type 0
+Marked gone old new before after who = Departs gone old new × Marks before after
+    × ((w s : ℕ) → w < who → Goes gone w → holds new w s ≡ Thing.Empty)
 abbrev pub Restored : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → Type 0
-Restored gone old new before after waited waits = CutsTo gone old new × Revives gone before after × Closes gone waited waits
-abbrev pub LiveBefore : List Bool → Slots → Tables → Seats → ℕ → Type 0
-LiveBefore gone slots entries seats place = (w : ℕ) → w < place → (Goes gone w → ⊥)
-    → ((s : ℕ) → IsLive gone entries (holds slots w s)) × IsQuiet gone (wait_of seats w)
-abbrev pub LiveSlots : List Bool → Slots → Tables → ℕ → ℕ → Type 0
-LiveSlots gone slots entries place slot = (s : ℕ) → s < slot → IsLive gone entries (holds slots place s)
+Restored gone old new before after waited waits = CutsBad gone before waited old new × Revives before after × Closes gone waited waits
+    × KeepsReplies waited waits × SameLives waited waits
+abbrev pub LiveBefore : List Bool → Slots → Tables → Tables → Seats → Seats → ℕ → Type 0
+LiveBefore gone new before after waited waits who = (w : ℕ) → w < who → (Goes gone w → ⊥)
+    → ((s : ℕ) → IsLive gone after waited (holds new w s)) × IsQuiet gone before waited (wait_of waits w) × IsSettled new waits w
+abbrev pub LiveSlots : List Bool → Slots → Tables → Seats → ℕ → ℕ → Type 0
+LiveSlots gone slots entries seats who slot = (s : ℕ) → s < slot → IsLive gone entries seats (holds slots who s)
+abbrev pub RepliesTo : Seats → ℕ → Type 0
+RepliesTo seats who = (scope : Scope) → reply_of seats who ≡ Some scope → IsAlive seats scope
+-- The rows of the first places are finished, and of the next one so many. The others are as they were.
+abbrev pub Finished : List Bool → Seats → Tables → Tables → ℕ → ℕ → Type 0
+Finished gone seats old new who e =
+    ((to f : ℕ) → (to < who) ⊎ ((to ≡ who) × (f < e)) → Finishes gone seats (row_of old to f) (row_of new to f) to)
+    × ((to f : ℕ) → (who < to) ⊎ ((to ≡ who) × (e ≤ f)) → row_of new to f ≡ row_of old to f)
+
+-- Everybody below `i` who is under one of the roots is in the set; and from `i`, no root is met in so many steps.
+abbrev pub AllBefore : List Bool → Seats → List Bool → ℕ → Type 0
+AllBefore roots seats gone i = (w n at : ℕ) → w < i → n ≤ 64 → IsUnder seats n w at → Goes roots at → Goes gone w
+abbrev pub NoRoot : List Bool → Seats → ℕ → ℕ → Type 0
+NoRoot roots seats i steps = (n at : ℕ) → 0 < n → n ≤ steps → IsUnder seats n i at → Goes roots at → ⊥

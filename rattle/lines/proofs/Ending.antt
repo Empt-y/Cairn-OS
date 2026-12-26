@@ -1,0 +1,404 @@
+-- A whole set of containers ends at once. In between, `Sound` doesn't hold: some rows are marked. Here is why it holds again after.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, same_or_not
+from Rattle.lines.crate.proofs.Lemmas use holds_beyond, holds_past, reply_beyond, wait_beyond
+from Rattle.lines.crate.proofs.Progress use LiveBefore, LiveSlots, Restored
+from Rattle.lines.crate.proofs.Rules use Stops, alive_on, same_back, same_keeps, shorter, stops_shorter
+from Rattle.lines.specs use
+    IsChildOf, IsUnder, Closes, CutsBad, IsFor, IsLost, LosesOnly, Reports, SameCounts, Tells, Departs, Finishes, Goes, HasRow, IsAlive, IsGood, IsHeld, IsLive, IsQuiet, IsSettled, IsShut, KeepsLives, KeepsLoan,
+    KeepsQuestions, KeepsReplies, KeepsWay, Marks, Names, OffersALine, Revives, SameLives, Seats, SetsRow, SetsSlot, SetsWait, SettlesAll, Shuts, Slots, Sound,
+    Tables, asked_of, holds, life_of, place_of, reply_of, row_of, wait_of
+from Rattle.lines.types use Entry, Id, Scope, Thing, Wait
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, false, true
+from native.Decide use dec_lt
+from native.List use get_elem?, length
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+pub goes_or_not : (gone : List Bool) (w : ℕ) → Goes gone w ⊎ (Goes gone w → ⊥)
+goes_or_not gone w = by_mark (get_elem? gone w) refl
+  where
+  by_mark : (it : Option Bool) → get_elem? gone w ≡ it → Goes gone w ⊎ (Goes gone w → ⊥)
+  by_mark None is = inr λ goes. grind only (is, goes)
+  by_mark (Some true) is = inl is
+  by_mark (Some false) is = inr λ goes. grind only (is, goes)
+
+-- The same seat says the same.
+pub asked_same : (a b : Seats) (w : ℕ) → get_elem? a w ≡ get_elem? b w → asked_of a w ≡ asked_of b w
+unfolding asked_of
+asked_same a b w same = rw same refl
+pub wait_same : (a b : Seats) (w : ℕ) → get_elem? a w ≡ get_elem? b w → wait_of a w ≡ wait_of b w
+unfolding wait_of
+wait_same a b w same = rw same refl
+pub life_same : (a b : Seats) (w : ℕ) → get_elem? a w ≡ get_elem? b w → life_of a w ≡ life_of b w
+unfolding life_of
+life_same a b w same = rw same refl
+pub shut_same : (old a b : Seats) (w : ℕ) → get_elem? b w ≡ get_elem? a w → IsShut old a w → IsShut old b w
+unfolding wait_of reply_of asked_of life_of
+shut_same old a b w same shut = (rw same shut.0, rw same shut.1, rw same shut.2, rw same shut.3)
+
+-- ---- Waiting
+
+pub quiet_closed : (gone : List Bool) (entries : Tables) (seats : Seats) → IsQuiet gone entries seats Wait.Closed
+quiet_closed _ _ _ = (λ to is. absurd (grind only (is)), λ to e lend order is. absurd (grind only (is)))
+pub quiet_nothing : (gone : List Bool) (entries : Tables) (seats : Seats) → IsQuiet gone entries seats Wait.Nothing
+quiet_nothing _ _ _ = (λ to is. absurd (grind only (is)), λ to e lend order is. absurd (grind only (is)))
+pub quiet_on : (gone : List Bool) (entries : Tables) (seats : Seats) (was now : Wait) → IsQuiet gone entries seats was
+    → (now ≡ was) ⊎ (now ≡ Wait.Closed) → IsQuiet gone entries seats now
+quiet_on gone entries seats was now quiet step = elim step [
+  | inl same ↦ rw same quiet
+  | inr shut ↦ rw shut (quiet_closed gone entries seats)
+]
+pub sets_twice : {a b c : Seats} (who : ℕ) → SetsWait a b who Wait.Closed → SetsWait b c who Wait.Closed → SetsWait a c who Wait.Closed
+sets_twice who one two w = let x = one w in let y = two w in (rw y.0 x.0, elim y.1 [
+  | inl same ↦ elim x.1 [ inl too ↦ inl (rw same too) | inr new ↦ inr (new.0, rw same new.1) ]
+  | inr new ↦ inr new
+])
+pub replies_twice : {a b c : Seats} → KeepsReplies a b → KeepsReplies b c → KeepsReplies a c
+replies_twice one two w = elim (two w) [
+  | inl same ↦ elim (one w) [ inl too ↦ inl (rw same too) | inr none ↦ inr (rw same none) ]
+  | inr none ↦ inr none
+]
+pub lives_twice : {a b c : Seats} → SameLives a b → SameLives b c → SameLives a c
+lives_twice one two w = rw (two w) (one w)
+
+-- ---- One turn of the loop that repairs those who stay
+
+abbrev pub Turn : List Bool → Slots → Slots → Tables → Tables → Seats → Seats → ℕ → ℕ → Type 0
+Turn gone old now before after waited waits who slot = LiveSlots gone now after waited who slot × LiveBefore gone now before after waited waits who
+    × Restored gone old now before after waited waits
+
+next_slot : (s slot : ℕ) → s < slot + 1 → (s < slot) ⊎ (s ≡ slot)
+next_slot s slot less = elim (same_or_not s slot) [ inl same ↦ inr same | inr differs ↦ inl (omega (less, differs)) ]
+
+pub turn_same : (gone : List Bool) (old now : Slots) (before after : Tables) (waited waits : Seats) (who slot : ℕ)
+    → Turn gone old now before after waited waits who slot → IsLive gone after waited (holds now who slot)
+    → Turn gone old now before after waited waits who (slot + 1)
+turn_same gone old now before after waited waits who slot turn live = (λ s less. elim (next_slot s slot less) [
+    | inl below ↦ turn.0 s below
+    | inr same ↦ rw same live
+  ], turn.1, turn.2)
+
+pub turn_cut : (gone : List Bool) (old now next : Slots) (before after : Tables) (waited waits : Seats) (who slot to e : ℕ)
+    → Turn gone old now before after waited waits who slot → holds now who slot ≡ Thing.Line to e → (IsGood gone before waited to e → ⊥)
+    → SetsSlot now next who slot Thing.Cut → holds next who slot ≡ Thing.Cut
+    → Turn gone old next before after waited waits who (slot + 1)
+turn_cut gone old now next before after waited waits who slot to e turn line bad sets there = (λ s less. elim (next_slot s slot less) [
+    | inl below ↦ elim (sets who s) [
+      | inl same ↦ rw same (turn.0 s below)
+      | inr new ↦ rw new.2 cut_lives
+    ]
+    | inr same ↦ rw (same, there) cut_lives
+  ], (λ w less stays. let it = turn.1 w less stays in (λ s. elim (sets w s) [
+      | inl same ↦ rw same (it.0 s)
+      | inr new ↦ rw new.2 cut_lives
+    ], it.1, (λ t entry s order asks. elim (sets w s) [
+      | inl same ↦ rw same (it.2.0 t entry s order asks)
+      | inr new ↦ absurd (omega (less, new.0))
+    ], it.2.1))),
+  (λ w s. elim (sets w s) [
+    | inl same ↦ rw same (turn.2.0 w s)
+    | inr new ↦ elim (turn.2.0 w s) [
+      | inl kept ↦ inr (to, e, rw (← kept, new.0, new.1) line, bad, new.2)
+      | inr cut ↦ absurd (grind only (cut.4, new.0, new.1, line))
+    ]
+  ], turn.2.1, turn.2.2, turn.2.3, turn.2.4))
+  where
+  cut_lives : IsLive gone after waited Thing.Cut
+  cut_lives t f is = absurd (grind only (is))
+
+live_row : (gone : List Bool) (after rows : Tables) (waited : Seats) (to e n : ℕ) (scope : Scope) → row_of after to e ≡ Entry.Marked n scope
+    → SetsRow after rows to e (Entry.Held n scope) → (thing : Thing) → IsLive gone after waited thing → IsLive gone rows waited thing
+live_row gone after rows waited to e n scope marked sets thing live t f is = let it = live t f is in (it.0, (it.1.0, it.1.1, elim (sets t f) [
+    | inl same ↦ rw same it.1.2
+    | inr new ↦ absurd (grind only (new.0, new.1, marked, it.1.2))
+  ], it.1.3))
+pub turn_revive : (gone : List Bool) (old now : Slots) (before after rows : Tables) (waited waits : Seats) (who slot to e n : ℕ) (scope : Scope)
+    → Turn gone old now before after waited waits who slot → holds now who slot ≡ Thing.Line to e → row_of after to e ≡ Entry.Marked n scope
+    → (Goes gone to → ⊥) → IsAlive waited scope → SetsRow after rows to e (Entry.Held n scope) → row_of rows to e ≡ Entry.Held n scope
+    → Turn gone old now before rows waited waits who (slot + 1)
+turn_revive gone old now before after rows waited waits who slot to e n scope turn line marked stays alive sets there = turn_same gone old now before rows waited waits who slot
+  ((λ s less. on (holds now who s) (turn.0 s less)),
+   (λ w less still. let it = turn.1 w less still in (λ s. on (holds now w s) (it.0 s), it.1, it.2)),
+   (turn.2.0, (λ t f. elim (sets t f) [
+      | inl same ↦ rw same (turn.2.1 t f)
+      | inr new ↦ elim (turn.2.1 t f) [
+        | inl kept ↦ inr (n, scope, rw (← kept, new.0, new.1) marked, new.2)
+        | inr held ↦ absurd (grind only (held.3, new.0, new.1, marked))
+      ]
+    ]), turn.2.2, turn.2.3, turn.2.4))
+  (λ t f is. (rw (let a : t ≡ to = grind only (is, line) in a) stays, (n, scope,
+    rw (let a : t ≡ to = grind only (is, line) in a, let b : f ≡ e = grind only (is, line) in b) there, alive)))
+  where
+  on : (thing : Thing) → IsLive gone after waited thing → IsLive gone rows waited thing
+  on = live_row gone after rows waited to e n scope marked sets
+
+-- A row has one lifetime, and a repaired mark is the same row.
+pub one_row : (entry : Entry) (n m : ℕ) (a b : Scope) → HasRow entry n a → HasRow entry m b → a ≡ b
+one_row entry n m a b x y = elim x [
+  | inl p ↦ elim y [ inl q ↦ grind only (p, q) | inr q ↦ absurd (grind only (p, q)) ]
+  | inr p ↦ elim y [ inl q ↦ absurd (grind only (p, q)) | inr q ↦ grind only (p, q) ]
+]
+pub row_was : {before after : Tables} (to e n : ℕ) (scope : Scope) → Revives before after → HasRow (row_of after to e) n scope → HasRow (row_of before to e) n scope
+row_was to e n scope revives has = elim (revives to e) [
+  | inl same ↦ rw same at has
+  | inr it ↦ elim has [ inl held ↦ inr (grind only (it.2, it.3, held)) | inr marked ↦ absurd (grind only (it.3, marked)) ]
+]
+pub dead_is_bad : (gone : List Bool) {before after : Tables} {waited waits : Seats} (to e n : ℕ) (scope : Scope) → Revives before after → SameLives waited waits
+    → HasRow (row_of after to e) n scope → (IsAlive waits scope → ⊥) → IsGood gone before waited to e → ⊥
+dead_is_bad gone {before} to e n scope revives lives has dead good =
+    let same = one_row (row_of before to e) good.1.0 n good.1.1 scope good.1.2 (row_was to e n scope revives has) in
+    dead (alive_on (same_keeps lives) scope (rw same at good.1.3))
+pub no_row_is_bad : (gone : List Bool) {before after : Tables} {waited : Seats} (to e : ℕ) → Revives before after
+    → ((n : ℕ) (scope : Scope) → HasRow (row_of after to e) n scope → ⊥) → IsGood gone before waited to e → ⊥
+no_row_is_bad gone to e revives none good = elim (revives to e) [
+  | inl same ↦ none good.1.0 good.1.1 (rw same good.1.2)
+  | inr it ↦ none it.0 it.1 (inl it.3)
+]
+
+-- ---- The whole of it
+
+pub record Ended (gone : List Bool) (s0 s2 s3 : Slots) (e0 e1 e2 e3 : Tables) (w0 w1 w2 : Seats) : Type 0 where
+  pub shuts : Shuts gone w0 w1
+  pub shut : (w : ℕ) → Goes gone w → IsShut w0 w1 w
+  pub departs : Departs gone s0 s2
+  pub marks : Marks e0 e1
+  pub empty : (w s : ℕ) → Goes gone w → holds s2 w s ≡ Thing.Empty
+  pub cuts : CutsBad gone e1 w1 s2 s3
+  pub revives : Revives e1 e2
+  pub closes : Closes gone w1 w2
+  pub replies : KeepsReplies w1 w2
+  pub lives : SameLives w1 w2
+  pub live : (w s : ℕ) → (Goes gone w → ⊥) → IsLive gone e2 w1 (holds s3 w s)
+  pub quiet : (w : ℕ) → (Goes gone w → ⊥) → IsQuiet gone e1 w1 (wait_of w2 w)
+  pub settled : (w : ℕ) → (Goes gone w → ⊥) → IsSettled s3 w2 w
+  pub finished : SettlesAll gone w2 e2 e3
+
+pub ended_nothing : {gone : List Bool} {s0 s2 s3 : Slots} {e0 e1 e2 e3 : Tables} {w0 w1 w2 : Seats} → Ended gone s0 s2 s3 e0 e1 e2 e3 w0 w1 w2
+    → (w : ℕ) → Goes gone w → wait_of w2 w ≡ Wait.Nothing
+ended_nothing end w goes = elim ((end.closes w).1) [ inl same ↦ rw same (end.shut w goes).0 | inr shut ↦ absurd (shut.0 goes) ]
+
+mod _ {gone : List Bool} {s0 s2 s3 : Slots} {e0 e1 e2 e3 : Tables} {w0 w1 w2 : Seats} (end : Ended gone s0 s2 s3 e0 e1 e2 e3 w0 w1 w2)
+    (sound : Sound s0 e0 w0) where
+  -- Whoever still asks stays, and asked the same before.
+  asked_before : (w to : ℕ) (entry lend : Option ℕ) (order : ℕ) → wait_of w2 w ≡ Wait.Asking to entry lend order
+      → (Goes gone w → ⊥) × (wait_of w0 w ≡ Wait.Asking to entry lend order)
+  asked_before w to entry lend order is = elim ((end.closes w).1) [
+    | inr shut ↦ absurd (grind only (shut.1, is))
+    | inl same ↦
+        let stays : Goes gone w → ⊥ = λ goes. grind only (same, (end.shut w goes).0, is) in
+        (stays, elim (end.shuts w) [
+          | inl kept ↦ grind only (wait_same w1 w0 w kept, same, is)
+          | inr goes ↦ absurd (stays goes.0)
+        ])
+  ]
+  stopped : Stops w0 w2
+  stopped w = elim ((end.closes w).1) [
+    | inr shut ↦ inr (inr shut.1)
+    | inl same ↦ elim (end.shuts w) [
+      | inl kept ↦ inl (rw same (wait_same w1 w0 w kept))
+      | inr goes ↦ inr (inl (rw same goes.1.0))
+    ]
+  ]
+  held_stays : (w s to e : ℕ) → holds s3 w s ≡ Thing.Line to e → Goes gone w → ⊥
+  held_stays w s to e is goes = elim (end.cuts w s) [
+    | inl same ↦ grind only (same, end.empty w s goes, is)
+    | inr cut ↦ grind only (cut.4, is)
+  ]
+  held_before : (w s to e : ℕ) → holds s3 w s ≡ Thing.Line to e → holds s0 w s ≡ Thing.Line to e
+  held_before w s to e is = elim (end.cuts w s) [
+    | inl same ↦ elim (end.departs w s) [ inl kept ↦ grind only (same, kept, is) | inr goes ↦ absurd (grind only (same, goes.1, is)) ]
+    | inr cut ↦ absurd (grind only (cut.4, is))
+  ]
+  -- A row that is held after all this was held before.
+  row_before : (to e n : ℕ) (scope : Scope) → HasRow (row_of e2 to e) n scope → row_of e0 to e ≡ Entry.Held n scope
+  row_before to e n scope has = elim (row_was to e n scope end.revives has) [
+    | inl held ↦ elim (end.marks to e) [ inl same ↦ grind only (same, held) | inr it ↦ absurd (grind only (it.3, held)) ]
+    | inr marked ↦ elim (end.marks to e) [
+      | inl same ↦ absurd (sound.settled to e n scope (grind only (same, marked)))
+      | inr it ↦ grind only (it.2, it.3, marked)
+    ]
+  ]
+  held_after : (to e n : ℕ) (scope : Scope) → row_of e3 to e ≡ Entry.Held n scope
+      → (Goes gone to → ⊥) × (row_of e2 to e ≡ Entry.Held n scope) × IsAlive w2 scope
+  held_after to e n scope is = elim (end.finished to e) [
+    | inl free ↦ absurd (grind only (free.1, is))
+    | inr (inl kept) ↦
+        let was : row_of e2 to e ≡ Entry.Held n scope = grind only (kept.1, is) in
+        (kept.0, was, (kept.2 n scope (inl was)).1)
+    | inr (inr told) ↦ absurd (grind only (told.1.5, is))
+  ]
+  names_before : (to e n : ℕ) → Names (row_of e3 to e) n → Names (row_of e0 to e) n
+  names_before to e n names = elim (end.finished to e) [
+    | inl free ↦ absurd (grind only (free.1, names))
+    | inr (inl kept) ↦ elim names [
+      | inl held ↦ inl (held.0, row_before to e n held.0 (inl (grind only (kept.1, held.1))))
+      | inr told ↦
+          let was : row_of e2 to e ≡ Entry.Dropped n told.0 = grind only (kept.1, told.1) in
+          elim (end.revives to e) [
+            | inl same ↦ elim (end.marks to e) [
+              | inl too ↦ inr (told.0, grind only (too, same, was))
+              | inr it ↦ absurd (grind only (it.3, same, was))
+            ]
+            | inr it ↦ absurd (grind only (it.3, was))
+          ]
+    ]
+    | inr (inr told) ↦
+        let it = told.1 in
+        let same : it.0 ≡ n = grind only (it.5, names) in
+        inl (it.1, rw same at (row_before to e it.0 it.1 it.3))
+  ]
+  -- What is held and led to somebody who lives keeps its row.
+  row_stays : (w s to e : ℕ) → holds s3 w s ≡ Thing.Line to e → (n : ℕ) × (scope : Scope) × (row_of e3 to e ≡ Entry.Held n scope) × (row_of e2 to e ≡ Entry.Held n scope)
+  row_stays w s to e is =
+      let it = end.live w s (held_stays w s to e is) to e is in
+      let row = it.1.2 in
+      (it.1.0, it.1.1, elim (end.finished to e) [
+        | inl free ↦ absurd (it.0 free.0)
+        | inr (inl kept) ↦ rw kept.1 row
+        | inr (inr told) ↦
+            let that = told.1 in
+            elim that.4 [
+              | inl marked ↦ absurd (grind only (marked, row))
+              | inr dead ↦
+                  let same = one_row (row_of e2 to e) it.1.0 that.0 it.1.1 that.1 (inl row) that.3 in
+                  absurd (dead (rw same at (alive_on (same_keeps end.lives) it.1.1 it.1.3)))
+            ]
+      ], row)
+  asks_after : (w to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait_of w2 w ≡ Wait.Asking to (Some e) lend order → (s : ℕ) × (holds s3 w s ≡ Thing.Line to e)
+  asks_after w to e lend order is =
+      let was = asked_before w to (Some e) lend order is in
+      let it = sound.asks w to e lend order was.1 in
+      let kept : holds s2 w it.0 ≡ Thing.Line to e = elim (end.departs w it.0) [ inl same ↦ grind only (same, it.1) | inr goes ↦ absurd (was.0 goes.0) ] in
+      (it.0, elim (end.cuts w it.0) [
+        | inl same ↦ grind only (same, kept)
+        | inr cut ↦
+            let a : cut.0 ≡ to = grind only (cut.2, kept) in
+            let b : cut.1 ≡ e = grind only (cut.2, kept) in
+            absurd ((rw (a, b) at cut.3) ((end.quiet w was.0).1 to e lend order is))
+      ])
+
+  pub sound_ended : Sound s3 e3 w2
+  sound_ended = record {
+    live = λ w s to e is. let it = row_stays w s to e is in (it.0, it.1, it.2);
+    asks = asks_after;
+    lends = λ w to entry s order is. (end.settled w (asked_before w to entry (Some s) order is).0).0 to entry s order is;
+    bound = λ to e n scope is. (held_after to e n scope is).2;
+    replies = λ w scope is. elim (goes_or_not gone w) [
+      | inl goes ↦ elim (end.replies w) [
+        | inl same ↦ absurd (grind only (same, (end.shut w goes).1, is))
+        | inr none ↦ absurd (grind only (none, is))
+      ]
+      | inr stays ↦ (end.settled w stays).1 scope is
+    ];
+    single = λ to e n scope is private w s v u a b.
+      sound.single to e n scope (row_before to e n scope (inl (held_after to e n scope is).1)) private w s v u (held_before w s to e a) (held_before v u to e b);
+    settled = λ to e n scope is. elim (end.finished to e) [
+      | inl free ↦ grind only (free.1, is)
+      | inr (inl kept) ↦
+          let was : row_of e2 to e ≡ Entry.Marked n scope = grind only (kept.1, is) in
+          grind only ((kept.2 n scope (inr was)).0, was)
+      | inr (inr told) ↦ grind only (told.1.5, is)
+    ];
+    unique = λ to e f n a b. sound.unique to e f n (names_before to e n a) (names_before to f n b);
+    nonzero = λ to e names. sound.nonzero to e (names_before to e 0 names);
+    no_circle = λ at. let it = sound.no_circle at in (it.0, shorter w0 w2 (stops_shorter stopped) it.0 at it.1);
+  }
+
+  -- What the others lose, and that they are told.
+  keeps_life : (w : ℕ) → (Goes gone w → ⊥) → life_of w1 w ≡ life_of w0 w
+  keeps_life w stays = elim (end.shuts w) [ inl kept ↦ life_same w1 w0 w kept | inr goes ↦ absurd (stays goes.0) ]
+  is_lost : (to e n : ℕ) (scope : Scope) → row_of e0 to e ≡ Entry.Held n scope → (Goes gone to → ⊥) → (IsGood gone e1 w1 to e → ⊥) → IsLost gone e0 to e
+  is_lost to e n scope row stays bad = by_scope scope row (sound.bound to e n scope row) (λ alive. bad (stays, (n, scope, elim (end.marks to e) [
+      | inl same ↦ inl (rw same row)
+      | inr it ↦ inr (grind only (it.2, it.3, row))
+    ], alive)))
+    where
+    by_id : (id : Id) → life_of w0 (place_of id) ≡ Some id → (life_of w1 (place_of id) ≡ Some id → ⊥) → Goes gone (place_of id)
+    by_id id alive dead = elim (goes_or_not gone (place_of id)) [
+      | inl goes ↦ goes
+      | inr on ↦ absurd (dead (rw (keeps_life (place_of id) on) alive))
+    ]
+    by_scope : (it : Scope) → row_of e0 to e ≡ Entry.Held n it → IsAlive w0 it → (IsAlive w1 it → ⊥) → IsLost gone e0 to e
+    by_scope Scope.Fresh _ _ dead = absurd (dead tt)
+    by_scope Scope.Shared _ _ dead = absurd (dead tt)
+    by_scope (Scope.For id) held alive dead = inr (n, Scope.For id, place_of id, held, refl, by_id id alive dead)
+    by_scope (Scope.Pending id) held alive dead = inr (n, Scope.Pending id, place_of id, held, refl, by_id id alive dead)
+  pub ended_loses : LosesOnly gone e0 s0 s3
+  ended_loses w s stays =
+      let kept : holds s2 w s ≡ holds s0 w s = elim (end.departs w s) [ inl same ↦ same | inr goes ↦ absurd (stays goes.0) ] in
+      elim (end.cuts w s) [
+        | inl same ↦ inl (rw same kept)
+        | inr cut ↦
+            let line : holds s0 w s ≡ Thing.Line cut.0 cut.1 = grind only (kept, cut.2) in
+            let row = sound.live w s cut.0 cut.1 line in
+            inr (cut.0, cut.1, line, elim (goes_or_not gone cut.0) [
+              | inl goes ↦ inl goes
+              | inr on ↦ is_lost cut.0 cut.1 row.0 row.1 row.2 on cut.3
+            ], cut.4)
+      ]
+  pub ended_reports : Reports gone e0 e3
+  ended_reports to e stays = elim (end.finished to e) [
+    | inl free ↦ absurd (stays free.0)
+    | inr (inl kept) ↦ elim (end.revives to e) [
+      | inl same ↦ elim (end.marks to e) [
+        | inl too ↦ inl (rw (kept.1, same) too)
+        | inr it ↦
+            let marked : row_of e2 to e ≡ Entry.Marked it.0 it.1 = rw same it.3 in
+            absurd (grind only (marked, (kept.2 it.0 it.1 (inr marked)).0))
+      ]
+      | inr it ↦ inl (rw (kept.1, it.3) (grind only (row_before to e it.0 it.1 (inl it.3))))
+    ]
+    | inr (inr told) ↦ let it = told.1 in inr (it.0, it.1, it.2, row_before to e it.0 it.1 it.3, it.5)
+  ]
+
+  pub questions_ended : KeepsQuestions s0 s3 e0 e3 w0 w2
+  questions_ended w to entry lend order is = let was = asked_before w to entry lend order is in (was.1, way entry is, loan lend is)
+    where
+    way : (entry : Option ℕ) → wait_of w2 w ≡ Wait.Asking to entry lend order → KeepsWay e0 e3 to entry
+    way None _ = tt
+    way (Some e) is =
+        let held = asks_after w to e lend order is in
+        let it = row_stays w held.0 to e held.1 in
+        rw (it.2, row_before to e it.0 it.1 (inl it.3)) refl
+    loan : (lend : Option ℕ) → wait_of w2 w ≡ Wait.Asking to entry lend order → KeepsLoan s0 s3 w lend
+    loan None _ = tt
+    loan (Some s) is =
+        let was = asked_before w to entry (Some s) order is in
+        let line = (end.settled w was.0).0 to entry s order is in
+        grind only (held_before w s line.0 line.1 line.2, line.2)
+
+pub ended_tells : {gone : List Bool} {s0 s2 s3 : Slots} {e0 e1 e2 e3 : Tables} {w0 w1 w2 : Seats} → Ended gone s0 s2 s3 e0 e1 e2 e3 w0 w1 w2
+    → Tells gone w0 w2
+ended_tells {w0} {w1} end w stays = elim (end.shuts w) [
+  | inr goes ↦ absurd (stays goes.0)
+  | inl kept ↦ (rw (end.lives w) (life_same w1 w0 w kept), elim ((end.closes w).1) [
+    | inl same ↦ inl (rw same (wait_same w1 w0 w kept))
+    | inr shut ↦ inr shut.1
+  ])
+]
+pub ended_counts : {gone : List Bool} {s0 s2 s3 : Slots} {e0 e1 e2 e3 : Tables} {w0 w1 w2 : Seats} → Ended gone s0 s2 s3 e0 e1 e2 e3 w0 w1 w2
+    → SameCounts w0 w2
+ended_counts {w0} {w1} end w = rw (end.closes w).0 (elim (end.shuts w) [ inl kept ↦ asked_same w1 w0 w kept | inr goes ↦ goes.1.2 ])
+
+-- ---- Who started whom
+
+pub under_same : (seats : Seats) (n w a b : ℕ) → IsUnder seats n w a → IsUnder seats n w b → a ≡ b
+under_same _ zero _ _ _ x y = rw (x, y) refl
+under_same seats (suc n) w a b x y =
+    let same = under_same seats n w x.0 y.0 x.1 y.1 in
+    grind only (same, x.2, y.2)
+pub under_there : (seats : Seats) (n w a : ℕ) → 0 < n → IsUnder seats n w a → w < length seats
+under_there _ zero _ _ some _ = absurd (omega (some))
+under_there seats (suc zero) _ _ _ x = rw x.1 at (at_bound seats x.0 x.2.1)
+under_there seats (suc (suc n)) w _ _ x = under_there seats (suc n) w x.0 (omega) x.1
+pub under_ends : (seats : Seats) (n w a : ℕ) → IsUnder seats n w a → ((b : ℕ) → IsChildOf seats a b → ⊥) → (m b : ℕ) → IsUnder seats m w b → m ≤ n
+under_ends _ _ _ _ _ _ zero _ _ = omega
+under_ends seats n w a here none (suc m) b there =
+    let so_far = under_ends seats n w a here none m there.0 there.1 in
+    elim (same_or_not m n) [
+      | inl same ↦
+          let one = under_same seats n w there.0 a (rw same at there.1) here in
+          absurd (none b (rw one at there.2))
+      | inr differs ↦ omega (so_far, differs)
+    ]

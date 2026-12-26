@@ -1,11 +1,14 @@
--- Each kind of step keeps what `Sound` promises.
+-- Each kind of step keeps what `Sound` promises, and what a queued question relies on.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
-from Rattle.lines.crate.proofs.Progress use EmptyBefore, FreeBefore, GoneBefore, Leaving
+from Rattle.lines.crate.proofs.Lemmas use more_life, same_life, same_reply, same_wait
+from native.List use get_elem?, set
 from Rattle.lines.specs use
-    After, Avoids, CutsAt, CutsOnly, Ends, GivesNothing, GivesOnly, IsLine, IsReal, Lent, Names, NobodyHolds, NobodyLeadsTo, Seats,
-    SetsRow, SetsWait, Slots, Sound, Tables, asked_of, holds, leads, row_of, target, wait_of
-from Rattle.lines.types use Entry, Thing, Wait
+    Bound, IsHeld, KeepsNumbers, asked_of, life_of, lives_here,
+    After, AsksNoMore, Avoids, Ends, Fits, GivesNothing, IsAlive, IsLine, IsPrivate, KeepsLives, KeepsLoan, KeepsQuestions, KeepsReplies,
+    KeepsWay, LendsALine, Names, NobodyHolds, OffersALine, SameLives, Seats, SetsRow, SetsSlot, SetsWait, Slots, Sound, Tables, holds, leads,
+    or_else, place_of, reply_of, row_of, target, wait_of
+from Rattle.lines.types use Entry, Scope, Seat, Thing, Wait
 from RattleGenerated.Prelude use None, Option, Some
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use refl, ◌≡◌
@@ -49,107 +52,194 @@ ends_further old new who to m agrees next there (suc n) at h = elim (same_or_not
       (suc it.0, rw (agrees at differs) it.1)
 ]
 
--- ---- Everything together
+-- ---- Lives
 
-abbrev pub Asking : Wait → ℕ → ℕ → Type 0
-Asking wait to e = (lend : Option ℕ) × (order : ℕ) × (wait ≡ Wait.Asking to (Some e) lend order)
+pub alive_on : {old new : Seats} → KeepsLives old new → (scope : Scope) → IsAlive old scope → IsAlive new scope
+alive_on _ Scope.Fresh _ = tt
+alive_on _ Scope.Shared _ = tt
+alive_on keeps (Scope.For id) alive = keeps id alive
+alive_on keeps (Scope.Pending id) alive = keeps id alive
 
-pub sound_by : {slots now : Slots} {entries rows : Tables} {seats waits : Seats} → Sound slots entries seats
-    → ((w s to e : ℕ) → holds now w s ≡ Thing.Line to e → (n : ℕ) × (row_of rows to e ≡ Entry.Held n))
-    → ((w s to e : ℕ) → Asking (wait_of waits w) to e → holds slots w s ≡ Thing.Line to e → holds now w s ≡ Thing.Line to e)
-    → ((w to e : ℕ) → Asking (wait_of waits w) to e → Asking (wait_of seats w) to e)
-    → Shorter seats waits
-    → ((to e f n : ℕ) → Names (row_of rows to e) n → Names (row_of rows to f) n → e ≡ f)
-    → ((to e : ℕ) → Names (row_of rows to e) 0 → ⊥)
-    → Sound now rows waits
-sound_by {seats} {waits} sound live kept asked less unique nonzero = record {
-  live = live;
-  asks = λ w to e lend order is.
-      let before = asked w to e (lend, order, is) in
-      let it = sound.asks w to e before.0 before.1 before.2 in
-      (it.0, kept w it.0 to e (lend, order, is) it.1);
-  unique = unique;
-  nonzero = nonzero;
-  no_circle = λ at. let it = sound.no_circle at in (it.0, shorter seats waits less it.0 at it.1);
-}
+pub same_keeps : {old new : Seats} → SameLives old new → KeepsLives old new
+same_keeps same id alive = rw (same (place_of id)) alive
+pub same_back : {old new : Seats} → SameLives old new → KeepsLives new old
+same_back same id alive = rw (← same (place_of id)) alive
+
+pub alive_change : {seats : Seats} (change : Option Scope) (was : Scope) → Fits seats was change → IsAlive seats was → IsAlive seats (or_else change was)
+alive_change None _ _ alive = alive
+alive_change (Some _) _ fits _ = fits.1
+
+-- ---- The steps, one at a time
 
 -- Somebody stops waiting.
 abbrev pub Stops : Seats → Seats → Type 0
 Stops old new = (w : ℕ) → (wait_of new w ≡ wait_of old w) ⊎ (wait_of new w ≡ Wait.Nothing) ⊎ (wait_of new w ≡ Wait.Closed)
-
-stops_shorter : {old new : Seats} → Stops old new → Shorter old new
+pub stops_shorter : {old new : Seats} → Stops old new → Shorter old new
 stops_shorter stops w = grind (stops w)
-stops_asked : {old new : Seats} → Stops old new → (w to e : ℕ) → Asking (wait_of new w) to e → Asking (wait_of old w) to e
-stops_asked stops w to e it = (it.0, it.1, grind (stops w, it.2))
 
-pub sound_stops : {slots : Slots} {entries : Tables} {seats waits : Seats} → Sound slots entries seats → Stops seats waits
-    → Sound slots entries waits
-sound_stops sound stops = sound_by sound sound.live (λ _ _ _ _ _ h. h) (stops_asked stops) (stops_shorter stops) sound.unique sound.nonzero
+pub reply_on : {slots : Slots} {entries : Tables} {old new : Seats} → Sound slots entries old → KeepsLives old new → KeepsReplies old new
+    → (w : ℕ) (scope : Scope) → reply_of new w ≡ Some scope → IsAlive new scope
+reply_on sound lives keeps w scope is = elim (keeps w) [
+  | inl same ↦ alive_on lives scope (sound.replies w scope (grind only (same, is)))
+  | inr none ↦ absurd (grind only (none, is))
+]
 
--- A question is asked.
-pub sound_ask : {slots : Slots} {entries : Tables} {seats waits : Seats} (who slot to : ℕ) (entry lend : Option ℕ) (order n : ℕ)
-    → Sound slots entries seats → Agrees seats waits who → wait_of waits who ≡ Wait.Asking to entry lend order
-    → holds slots who slot ≡ leads entry to → Avoids seats who n to → Sound slots entries waits
-sound_ask {seats} {waits} who slot to entry lend order n sound agrees now holds_it avoids = record {
+pub sound_calmer : {slots : Slots} {entries : Tables} {seats waits : Seats} → Sound slots entries seats → Stops seats waits
+    → KeepsLives seats waits → ((w : ℕ) (scope : Scope) → reply_of waits w ≡ Some scope → IsAlive waits scope) → Sound slots entries waits
+sound_calmer {seats} {waits} sound stops lives replies = record {
   live = sound.live;
-  asks = λ w to' e lend' order' is. elim (same_or_not w who) [
-    | inl same ↦ (slot, grind (is, now, holds_it, same))
-    | inr differs ↦ sound.asks w to' e lend' order' (grind (agrees w differs, is))
-  ];
+  asks = λ w to e lend order is. sound.asks w to e lend order (grind (stops w, is));
+  lends = λ w to entry s order is. sound.lends w to entry s order (grind (stops w, is));
+  bound = λ to e n scope is. alive_on lives scope (sound.bound to e n scope is);
+  replies = replies;
+  single = sound.single;
+  settled = sound.settled;
   unique = sound.unique;
   nonzero = sound.nonzero;
-  no_circle = λ at. let it = sound.no_circle at in
-      ends_further seats waits who to n agrees (rw now refl) (still_ends seats waits who agrees n to avoids) it.0 at it.1;
+  no_circle = λ at. let it = sound.no_circle at in (it.0, shorter seats waits (stops_shorter stops) it.0 at it.1);
 }
 
--- A question is taken or answered, and a line may move with it.
-pub sound_lent : {slots now : Slots} {entries : Tables} {seats waits : Seats} (giver to who : ℕ) (lend lent : Option ℕ)
-    → Sound slots entries seats → Lent slots now giver lend to lent → Agrees seats waits who
-    → ((to e : ℕ) → Asking (wait_of waits who) to e → ⊥)
-    → (target (wait_of waits who) ≡ target (wait_of seats who)) ⊎ (target (wait_of waits who) ≡ None)
-    → Sound now entries waits
-sound_lent {slots} {now} {entries} giver to who lend lent sound moved agrees quiet less = sound_by sound
-    (live_after lend moved) (λ w s to e _. kept_after lend moved w s to e)
-    (λ w to e it. elim (same_or_not w who) [
-      | inl same ↦ absurd (quiet to e (rw same at it))
-      | inr differs ↦ rw (agrees w differs) at it
-    ])
-    (λ w. elim (same_or_not w who) [ inl same ↦ rw same less | inr differs ↦ inl (rw (agrees w differs) refl) ])
-    sound.unique sound.nonzero
+pub sound_calm : {slots : Slots} {entries : Tables} {seats waits : Seats} → Sound slots entries seats → Stops seats waits
+    → KeepsLives seats waits → KeepsReplies seats waits → Sound slots entries waits
+sound_calm sound stops lives keeps = sound_calmer sound stops lives (reply_on sound lives keeps)
+
+-- Slots are emptied or cut, and no question loses its way or its loan.
+pub sound_less : {slots now : Slots} {entries : Tables} {seats : Seats} → Sound slots entries seats → GivesNothing slots now
+    → ((w to e : ℕ) (lend : Option ℕ) (order : ℕ) → wait_of seats w ≡ Wait.Asking to (Some e) lend order → (s : ℕ) × (holds now w s ≡ Thing.Line to e))
+    → ((w : ℕ) → OffersALine now seats w) → Sound now entries seats
+sound_less {slots} {now} sound less asks offers = record {
+  live = λ w s to e is. sound.live w s to e (was w s to e is);
+  asks = asks;
+  lends = offers;
+  bound = sound.bound;
+  replies = sound.replies;
+  single = λ to e n scope is private w s v u a b. sound.single to e n scope is private w s v u (was w s to e a) (was v u to e b);
+  settled = sound.settled;
+  unique = sound.unique;
+  nonzero = sound.nonzero;
+  no_circle = sound.no_circle;
+}
   where
-  live_after : (lend : Option ℕ) → Lent slots now giver lend to lent → (w s to e : ℕ) → holds now w s ≡ Thing.Line to e
-      → (n : ℕ) × (row_of entries to e ≡ Entry.Held n)
-  live_after None moved w s to e is = sound.live w s to e (rw moved.0 at is)
-  live_after (Some slot) moved w s to' e is = elim (moved.1 w s) [
-    | inl same ↦ sound.live w s to' e (grind only (same, is))
-    | inr new ↦ sound.live giver slot to' e (grind only (new.2, is))
-  ]
-  kept_after : (lend : Option ℕ) → Lent slots now giver lend to lent → (w s to e : ℕ) → holds slots w s ≡ Thing.Line to e
-      → holds now w s ≡ Thing.Line to e
-  kept_after None moved w s to e is = rw moved.0 is
-  kept_after (Some slot) moved w s to' e is = elim (moved.1 w s) [
-    | inl same ↦ grind only (same, is)
-    | inr new ↦ absurd (grind only (new.1, is))
+  was : (w s to e : ℕ) → holds now w s ≡ Thing.Line to e → holds slots w s ≡ Thing.Line to e
+  was w s to e is = grind only (less w s, is)
+
+-- An empty slot is filled. If it is with a line, that line is real, and a private one is in nobody else's hands.
+abbrev pub IsReal : Slots → Tables → Thing → Type 0
+IsReal slots entries thing = (to e : ℕ) → thing ≡ Thing.Line to e
+    → (n : ℕ) × (scope : Scope) × (row_of entries to e ≡ Entry.Held n scope) × ((IsPrivate scope → ⊥) ⊎ NobodyHolds slots to e)
+pub sound_fill : {slots now : Slots} {entries : Tables} {seats : Seats} (who slot : ℕ) (thing : Thing) → Sound slots entries seats
+    → IsReal slots entries thing → SetsSlot slots now who slot thing → holds slots who slot ≡ Thing.Empty → Sound now entries seats
+sound_fill {slots} {now} {entries} who slot thing sound real sets empty = record {
+  live = λ w s to e is. elim (sets w s) [
+    | inl same ↦ sound.live w s to e (grind only (same, is))
+    | inr new ↦ let it = real to e (grind only (new.2, is)) in (it.0, it.1, it.2)
+  ];
+  asks = λ w to e lend order is. let it = sound.asks w to e lend order is in (it.0, kept w it.0 to e it.1);
+  lends = λ w to entry s order is. let it = sound.lends w to entry s order is in (it.0, it.1, kept w s it.0 it.1 it.2);
+  bound = sound.bound;
+  replies = sound.replies;
+  single = λ to e n scope is private w s v u a b. elim (sets w s) [
+    | inl same ↦ elim (sets v u) [
+      | inl too ↦ sound.single to e n scope is private w s v u (grind only (same, a)) (grind only (too, b))
+      | inr new ↦ absurd (alone to e n scope is private (grind only (new.2, b)) w s (grind only (same, a)))
+    ]
+    | inr new ↦ elim (sets v u) [
+      | inl too ↦ absurd (alone to e n scope is private (grind only (new.2, a)) v u (grind only (too, b)))
+      | inr also ↦ (grind only (new.0, also.0), grind only (new.1, also.1))
+    ]
+  ];
+  settled = sound.settled;
+  unique = sound.unique;
+  nonzero = sound.nonzero;
+  no_circle = sound.no_circle;
+}
+  where
+  kept : (w s to e : ℕ) → holds slots w s ≡ Thing.Line to e → holds now w s ≡ Thing.Line to e
+  kept w s to e is = elim (sets w s) [ inl same ↦ grind only (same, is) | inr new ↦ absurd (grind only (new.0, new.1, empty, is)) ]
+  alone : (to e n : ℕ) (scope : Scope) → row_of entries to e ≡ Entry.Held n scope → IsPrivate scope → thing ≡ Thing.Line to e → NobodyHolds slots to e
+  alone to e n scope is private line = let it = real to e line in elim it.3 [
+    | inl common ↦ absurd (common (rw (let same : scope ≡ it.1 = grind only (it.2, is) in same) at private))
+    | inr nobody ↦ nobody
   ]
 
--- A line is made, or one more of a line that is there.
-pub sound_make : {slots now : Slots} {entries rows : Tables} {seats : Seats} (who e number : ℕ) → Sound slots entries seats
-    → number ≢ 0 → (Names (row_of entries who e) number ⊎ ((f : ℕ) → Names (row_of entries who f) number → ⊥))
-    → (Names (row_of entries who e) number ⊎ (row_of entries who e ≡ Entry.Free))
-    → GivesOnly slots now who (Thing.Line who e) → SetsRow entries rows who e (Entry.Held number)
-    → row_of rows who e ≡ Entry.Held number → Sound now rows seats
-sound_make {slots} {now} {entries} {rows} {seats} who e number sound not0 fresh was gives sets there = sound_by sound
-    (λ w s to f is. elim (gives w s) [
-      | inl same ↦ let it = sound.live w s to f (grind only (same, is)) in held to f it.0 it.1
-      | inr new ↦ (number, grind only (new.2, is, there))
-    ])
-    (λ w s to f _ is. elim (gives w s) [ inl same ↦ grind only (same, is) | inr new ↦ absurd (grind only (new.1, is)) ])
-    (λ _ _ _ it. it) (λ _. inl refl)
-    (λ to f g n a b. grind (names to f n a, names to g n b, sound.unique to f g n))
-    (λ to f a. grind (names to f 0 a, sound.nonzero to f))
+-- A row that nobody holds becomes free, or a notice.
+abbrev pub IsIdle : Entry → Type 0
+IsIdle value = (n : ℕ) (scope : Scope) → (value ≢ Entry.Held n scope) × (value ≢ Entry.Marked n scope)
+pub sound_idle : {slots : Slots} {entries rows : Tables} {seats : Seats} (who e : ℕ) (value : Entry) → Sound slots entries seats
+    → NobodyHolds slots who e → SetsRow entries rows who e value → IsIdle value
+    → ((n : ℕ) → Names value n → Names (row_of entries who e) n) → Sound slots rows seats
+sound_idle {entries} {rows} who e value sound nobody sets idle fewer = record {
+  live = λ w s to f is. let it = sound.live w s to f is in elim (sets to f) [
+    | inl same ↦ (it.0, it.1, grind only (same, it.2))
+    | inr new ↦ absurd (nobody w s (grind only (new.0, new.1, is)))
+  ];
+  asks = sound.asks;
+  lends = sound.lends;
+  bound = λ to f n scope is. sound.bound to f n scope (held to f n scope is);
+  replies = sound.replies;
+  single = λ to f n scope is. sound.single to f n scope (held to f n scope is);
+  settled = λ to f n scope is. elim (sets to f) [
+    | inl same ↦ sound.settled to f n scope (grind only (same, is))
+    | inr new ↦ (idle n scope).1 (grind only (new.2, is))
+  ];
+  unique = λ to f g n a b. sound.unique to f g n (names to f n a) (names to g n b);
+  nonzero = λ to f a. sound.nonzero to f (names to f 0 a);
+  no_circle = sound.no_circle;
+}
   where
-  held : (to f n : ℕ) → row_of entries to f ≡ Entry.Held n → (n : ℕ) × (row_of rows to f ≡ Entry.Held n)
-  held to f n is = elim (sets to f) [ inl same ↦ (n, grind only (same, is)) | inr new ↦ (number, new.2) ]
+  held : (to f n : ℕ) (scope : Scope) → row_of rows to f ≡ Entry.Held n scope → row_of entries to f ≡ Entry.Held n scope
+  held to f n scope is = elim (sets to f) [ inl same ↦ grind only (same, is) | inr new ↦ absurd ((idle n scope).0 (grind only (new.2, is))) ]
+  names : (to f n : ℕ) → Names (row_of rows to f) n → Names (row_of entries to f) n
+  names to f n is = elim (sets to f) [
+    | inl same ↦ rw same at is
+    | inr new ↦ rw (new.0, new.1) (fewer n (rw new.2 at is))
+  ]
+
+-- A row gets its number: a new one, or one more line of a shared one. Nobody holds it, if it is to be private.
+pub sound_named : {slots : Slots} {entries rows : Tables} {seats : Seats} (who e number : ℕ) (scope : Scope) → Sound slots entries seats
+    → number ≢ 0 → (Names (row_of entries who e) number ⊎ ((f : ℕ) → Names (row_of entries who f) number → ⊥))
+    → (IsPrivate scope → NobodyHolds slots who e) → IsAlive seats scope
+    → SetsRow entries rows who e (Entry.Held number scope) → Sound slots rows seats
+sound_named {entries} {rows} who e number scope sound not0 fresh alone alive sets = record {
+  live = λ w s to f is. let it = sound.live w s to f is in elim (sets to f) [
+    | inl same ↦ (it.0, it.1, grind only (same, it.2))
+    | inr new ↦ (number, scope, new.2)
+  ];
+  asks = sound.asks;
+  lends = sound.lends;
+  bound = λ to f n was is. elim (sets to f) [
+    | inl same ↦ sound.bound to f n was (grind only (same, is))
+    | inr new ↦ rw (let it : was ≡ scope = grind only (new.2, is) in it) alive
+  ];
+  replies = sound.replies;
+  single = λ to f n was is private w s v u a b. elim (sets to f) [
+    | inl same ↦ sound.single to f n was (grind only (same, is)) private w s v u a b
+    | inr new ↦ absurd (alone (rw (let it : was ≡ scope = grind only (new.2, is) in it) at private) w s (grind only (new.0, new.1, a)))
+  ];
+  settled = λ to f n was is. elim (sets to f) [
+    | inl same ↦ sound.settled to f n was (grind only (same, is))
+    | inr new ↦ grind only (new.2, is)
+  ];
+  unique = λ to f g n a b. elim (names to f n a) [
+    | inl x ↦ elim (names to g n b) [
+      | inl y ↦ sound.unique to f g n x y
+      | inr y ↦ clash to f g n x y
+    ]
+    | inr x ↦ elim (names to g n b) [
+      | inl y ↦ let it = clash to g f n y x in grind only (it)
+      | inr y ↦ grind only (x.1, y.1)
+    ]
+  ];
+  nonzero = λ to f a. grind (names to f 0 a, sound.nonzero to f);
+  no_circle = sound.no_circle;
+}
+  where
+  clash : (to f g n : ℕ) → Names (row_of entries to f) n → ((to ≡ who) × (g ≡ e) × (n ≡ number)
+      × (Names (row_of entries who e) number ⊎ ((h : ℕ) → Names (row_of entries who h) number → ⊥))) → f ≡ g
+  clash to f g n x y = let here : Names (row_of entries who f) number = rw (y.0, y.2) at x in elim y.3 [
+    | inl had ↦ let it = sound.unique who f e number here had in grind only (it, y.1)
+    | inr nobody ↦ absurd (nobody f here)
+  ]
   names : (to f n : ℕ) → Names (row_of rows to f) n → (Names (row_of entries to f) n) ⊎ ((to ≡ who) × (f ≡ e) × (n ≡ number)
       × (Names (row_of entries who e) number ⊎ ((g : ℕ) → Names (row_of entries who g) number → ⊥)))
   names to f n is = elim (sets to f) [
@@ -157,108 +247,301 @@ sound_make {slots} {now} {entries} {rows} {seats} who e number sound not0 fresh 
     | inr new ↦ inr (new.0, new.1, grind only (new.2, is), fresh)
   ]
 
--- A row is free again, once nobody holds its line.
-pub sound_free : {slots : Slots} {entries rows : Tables} {seats : Seats} (who e : ℕ) → Sound slots entries seats
-    → NobodyHolds slots who e → SetsRow entries rows who e Entry.Free → Sound slots rows seats
-sound_free {entries} {rows} who e sound nobody sets = sound_by sound
-    (λ w s to f is. let it = sound.live w s to f is in elim (sets to f) [
-      | inl same ↦ (it.0, grind only (same, it.1))
-      | inr new ↦ absurd (nobody w s (grind only (new.0, new.1, is)))
-    ])
-    (λ _ _ _ _ _ h. h) (λ _ _ _ it. it) (λ _. inl refl)
-    (λ to f g n a b. sound.unique to f g n (names to f n a) (names to g n b))
-    (λ to f a. sound.nonzero to f (names to f 0 a))
+-- A private line gets its lifetime, while it is still in the one pair of hands.
+pub sound_rebind : {slots : Slots} {entries rows : Tables} {seats : Seats} (who e n : ℕ) (was scope : Scope) → Sound slots entries seats
+    → row_of entries who e ≡ Entry.Held n was → IsPrivate was → IsAlive seats scope → SetsRow entries rows who e (Entry.Held n scope)
+    → Sound slots rows seats
+sound_rebind {slots} {entries} {rows} who e n was scope sound had private alive sets = record {
+  live = λ w s to f is. let it = sound.live w s to f is in elim (sets to f) [
+    | inl same ↦ (it.0, it.1, grind only (same, it.2))
+    | inr new ↦ (n, scope, new.2)
+  ];
+  asks = sound.asks;
+  lends = sound.lends;
+  bound = λ to f m now is. elim (sets to f) [
+    | inl same ↦ sound.bound to f m now (grind only (same, is))
+    | inr new ↦ rw (let it : now ≡ scope = grind only (new.2, is) in it) alive
+  ];
+  replies = sound.replies;
+  single = λ to f m now is private' w s v u a b. elim (sets to f) [
+    | inl same ↦ sound.single to f m now (grind only (same, is)) private' w s v u a b
+    | inr new ↦ sound.single who e n was had private w s v u (grind only (new.0, new.1, a)) (grind only (new.0, new.1, b))
+  ];
+  settled = λ to f m now is. elim (sets to f) [
+    | inl same ↦ sound.settled to f m now (grind only (same, is))
+    | inr new ↦ grind only (new.2, is)
+  ];
+  unique = λ to f g m a b. sound.unique to f g m (names to f m a) (names to g m b);
+  nonzero = λ to f a. sound.nonzero to f (names to f 0 a);
+  no_circle = sound.no_circle;
+}
   where
-  names : (to f n : ℕ) → Names (row_of rows to f) n → Names (row_of entries to f) n
-  names to f n is = elim (sets to f) [ inl same ↦ rw same at is | inr new ↦ absurd (grind only (new.2, is)) ]
+  names : (to f m : ℕ) → Names (row_of rows to f) m → Names (row_of entries to f) m
+  names to f m is = elim (sets to f) [
+    | inl same ↦ rw same at is
+    | inr new ↦ inl (was, grind only (new.0, new.1, new.2, had, is))
+  ]
 
--- Lines are cut, along with the questions that wait in them.
-pub sound_cut : {slots now : Slots} {entries : Tables} {seats waits : Seats} → Sound slots entries seats
-    → ((w s : ℕ) → (holds now w s ≡ holds slots w s) ⊎ (holds now w s ≡ Thing.Cut))
-    → Stops seats waits
-    → ((w s to e : ℕ) → Asking (wait_of waits w) to e → holds slots w s ≡ Thing.Line to e → holds now w s ≡ holds slots w s)
-    → Sound now entries waits
-sound_cut sound cuts stops kept = sound_by sound
-    (λ w s to e is. sound.live w s to e (elim (cuts w s) [ inl same ↦ grind only (same, is) | inr cut ↦ absurd (grind only (cut, is)) ]))
-    (λ w s to e asks is. rw (kept w s to e asks is) is) (stops_asked stops) (stops_shorter stops) sound.unique sound.nonzero
-
--- ---- The turns of the loops in `leave`
-
-pub leave_place : {first slots now : Slots} {before entries : Tables} {waited seats waits : Seats} (who place next : ℕ)
-    → EmptyBefore slots who 64 → GoneBefore slots seats who place → Leaving first slots before entries waited seats
-    → CutsAt slots now place who None
-    → ((w : ℕ) → (wait_of waits w ≡ wait_of seats w) ⊎ ((w ≡ place) × (wait_of waits w ≡ Wait.Closed)))
-    → target (wait_of waits place) ≢ Some who → next ≡ place + 1
-    → EmptyBefore now who 64 × GoneBefore now waits who next × Leaving first now before entries waited waits
-leave_place {first} {slots} {now} {seats} {waits} who place next empty gone so_far cuts closes quiet is = (
-    λ s below. elim (cuts.0 who s) [
-      | inl same ↦ grind only (same, empty s below)
-      | inr cut ↦ absurd (grind only (empty s below, cut.2))
-    ],
-    (λ w s e below held. elim (same_or_not w place) [
-      | inl here ↦ cuts.1 s e tt (rw here at held)
-      | inr other ↦ gone.0 w s e (omega only (is, below, other)) (grind only (cuts.0 w s, other, held))
-    ],
-    λ w below. elim (same_or_not w place) [
-      | inl here ↦ rw here quiet
-      | inr other ↦ rw (stays w other) (gone.1 w (omega only (is, below, other)))
-    ]),
-    (λ w s. elim (cuts.0 w s) [
-      | inl same ↦ rw same (so_far.0 w s)
-      | inr cut ↦ inr (inr cut.4)
-    ],
-    λ w s to e n had has. so_far.1 w s to e n had (uncut w s to e has),
-    λ sound. sound_cut (so_far.2 sound)
-      (λ w s. elim (cuts.0 w s) [ inl same ↦ inl same | inr cut ↦ inr cut.4 ])
-      (λ w. elim (closes w) [ inl same ↦ inl same | inr closed ↦ inr (inr closed.1) ])
-      (λ w s to e asks had. elim (cuts.0 w s) [
-        | inl same ↦ same
-        | inr cut ↦
-            let leads : to ≡ who = grind only (had, cut.2) in
-            let is_place : wait_of waits place ≡ Wait.Asking to (Some e) asks.0 asks.1 = rw cut.0 at asks.2 in
-            absurd (quiet (rw (is_place, leads) refl))
-      ])))
+-- A question is asked. Nobody else waits for anything new.
+pub sound_ask : {slots : Slots} {entries : Tables} {seats waits : Seats} (who slot to : ℕ) (entry lend : Option ℕ) (order n : ℕ)
+    → Sound slots entries seats → Agrees seats waits who → wait_of waits who ≡ Wait.Asking to entry lend order
+    → holds slots who slot ≡ leads entry to → LendsALine slots who lend → Avoids seats who n to → KeepsLives seats waits
+    → ((w : ℕ) (scope : Scope) → reply_of waits w ≡ Some scope → IsAlive waits scope) → Sound slots entries waits
+sound_ask {slots} {seats} {waits} who slot to entry lend order n sound agrees now holds_it loan avoids lives replies = record {
+  live = sound.live;
+  asks = λ w to' e lend' order' is. elim (same_or_not w who) [
+    | inl same ↦ (slot, grind (is, now, holds_it, same))
+    | inr differs ↦ sound.asks w to' e lend' order' (grind (agrees w differs, is))
+  ];
+  lends = λ w to' entry' s order' is. elim (same_or_not w who) [
+    | inl same ↦ rw same (offered lend loan s (grind only (is, now, same)))
+    | inr differs ↦ sound.lends w to' entry' s order' (grind (agrees w differs, is))
+  ];
+  bound = λ to e n scope is. alive_on lives scope (sound.bound to e n scope is);
+  replies = replies;
+  single = sound.single;
+  settled = sound.settled;
+  unique = sound.unique;
+  nonzero = sound.nonzero;
+  no_circle = λ at. let it = sound.no_circle at in
+      ends_further seats waits who to n agrees (rw now refl) (still_ends seats waits who agrees n to avoids) it.0 at it.1;
+}
   where
-  stays : (w : ℕ) → w ≢ place → wait_of waits w ≡ wait_of seats w
-  stays w other = elim (closes w) [ inl same ↦ same | inr closed ↦ absurd (other closed.0) ]
-  uncut : (w s to e : ℕ) → holds now w s ≡ Thing.Line to e → holds slots w s ≡ Thing.Line to e
-  uncut w s to e has = elim (cuts.0 w s) [ inl same ↦ grind only (same, has) | inr cut ↦ absurd (grind only (cut.4, has)) ]
+  offered : (lend : Option ℕ) → LendsALine slots who lend → (s : ℕ) → lend ≡ Some s → IsLine (holds slots who s)
+  offered None _ _ is = absurd (grind only (is))
+  offered (Some one) line s is = rw (let it : s ≡ one = grind only (is) in it) line
 
-pub leave_entry : {first slots : Slots} {before entries rows : Tables} {waited seats : Seats} (who entry next : ℕ)
-    → NobodyLeadsTo slots who → FreeBefore entries who entry → Leaving first slots before entries waited seats
-    → SetsRow entries rows who entry Entry.Free → row_of rows who entry ≡ Entry.Free → next ≡ entry + 1
-    → FreeBefore rows who next × Leaving first slots before rows waited seats
-leave_entry {slots} {entries} {rows} who entry next nobody free so_far sets there is = (
-    λ e below. elim (same_or_not e entry) [
-      | inl here ↦ rw here there
-      | inr other ↦ grind only (sets who e, other, free e (omega only (is, below, other)))
-    ],
-    (so_far.0,
-    λ w s to e n had has was. elim (sets to e) [
-      | inl same ↦ grind only (same, so_far.1 w s to e n had has was)
-      | inr new ↦ absurd (nobody e w s (rw new.0 at has))
-    ],
-    λ sound. sound_free who entry (so_far.2 sound) (nobody entry) sets))
+-- A question is taken, by the one it was for.
+pub sound_taken : {slots : Slots} {entries : Tables} {seats waits : Seats} (who asker : ℕ) → Sound slots entries seats
+    → Agrees seats waits asker → wait_of waits asker ≡ Wait.Asked who → target (wait_of seats asker) ≡ Some who
+    → KeepsLives seats waits → ((w : ℕ) (scope : Scope) → reply_of waits w ≡ Some scope → IsAlive waits scope) → Sound slots entries waits
+sound_taken {seats} {waits} who asker sound agrees now for_who lives replies = record {
+  live = sound.live;
+  asks = λ w to e lend order is. sound.asks w to e lend order (before w to (Some e) lend order is);
+  lends = λ w to entry s order is. sound.lends w to entry s order (before w to entry (Some s) order is);
+  bound = λ to e n scope is. alive_on lives scope (sound.bound to e n scope is);
+  replies = replies;
+  single = sound.single;
+  settled = sound.settled;
+  unique = sound.unique;
+  nonzero = sound.nonzero;
+  no_circle = λ at. let it = sound.no_circle at in (it.0, shorter seats waits less it.0 at it.1);
+}
+  where
+  before : (w to : ℕ) (entry lend : Option ℕ) (order : ℕ) → wait_of waits w ≡ Wait.Asking to entry lend order → wait_of seats w ≡ Wait.Asking to entry lend order
+  before w to entry lend order is = elim (same_or_not w asker) [
+    | inl same ↦ absurd (grind only (same, now, is))
+    | inr differs ↦ grind only (agrees w differs, is)
+  ]
+  less : Shorter seats waits
+  less w = elim (same_or_not w asker) [ inl same ↦ inl (rw (same, now, for_who) refl) | inr differs ↦ inl (rw (agrees w differs) refl) ]
 
--- ---- The start, and what the kernel hands out
+-- ---- What a queued question keeps, for each of these steps
+
+pub questions_on : {a b c : Slots} {d e f : Tables} {g h i : Seats} → KeepsQuestions a b d e g h → KeepsQuestions b c e f h i → KeepsQuestions a c d f g i
+questions_on {a} {b} {c} {d} {e} {f} first then w to entry lend order is =
+    let two = then w to entry lend order is in
+    let one = first w to entry lend order two.0 in
+    (one.0, way entry one.1 two.1, loan lend one.2 two.2)
+  where
+  way : (entry : Option ℕ) → KeepsWay d e to entry → KeepsWay e f to entry → KeepsWay d f to entry
+  way None _ _ = tt
+  way (Some _) one two = grind only (one, two)
+  loan : (lend : Option ℕ) → KeepsLoan a b w lend → KeepsLoan b c w lend → KeepsLoan a c w lend
+  loan None _ _ = tt
+  loan (Some _) one two = grind only (one, two)
+
+pub way_same : (entries : Tables) (to : ℕ) (entry : Option ℕ) → KeepsWay entries entries to entry
+way_same _ _ None = tt
+way_same _ _ (Some _) = refl
+pub loan_same : (slots : Slots) (w : ℕ) (lend : Option ℕ) → KeepsLoan slots slots w lend
+loan_same _ _ None = tt
+loan_same _ _ (Some _) = refl
+
+abbrev pub Stiller : Seats → Seats → Type 0
+Stiller old new = (w : ℕ) → (wait_of new w ≡ wait_of old w) ⊎ ((to : ℕ) (entry lend : Option ℕ) (order : ℕ) → wait_of new w ≢ Wait.Asking to entry lend order)
+pub questions_calm : {slots : Slots} {entries : Tables} {seats waits : Seats} → Stiller seats waits
+    → KeepsQuestions slots slots entries entries seats waits
+questions_calm {slots} {entries} still w to entry lend order is = elim (still w) [
+  | inl same ↦ (grind only (same, is), way_same entries to entry, loan_same slots w lend)
+  | inr none ↦ absurd (none to entry lend order is)
+]
+pub stops_still : {old new : Seats} → Stops old new → Stiller old new
+stops_still stops w = elim (stops w) [
+  | inl same ↦ inl same
+  | inr (inl none) ↦ inr (λ _ _ _ _ is. grind only (none, is))
+  | inr (inr shut) ↦ inr (λ _ _ _ _ is. grind only (shut, is))
+]
+
+pub questions_slots : {slots now : Slots} {entries : Tables} {seats : Seats}
+    → ((w to : ℕ) (entry : Option ℕ) (s order : ℕ) → wait_of seats w ≡ Wait.Asking to entry (Some s) order → holds now w s ≡ holds slots w s)
+    → KeepsQuestions slots now entries entries seats seats
+questions_slots {slots} {now} {entries} {seats} same w to entry lend order is = (is, way_same entries to entry, loan lend is)
+  where
+  loan : (lend : Option ℕ) → wait_of seats w ≡ Wait.Asking to entry lend order → KeepsLoan slots now w lend
+  loan None _ = tt
+  loan (Some s) is = same w to entry s order is
+pub questions_less : {slots now : Slots} {entries : Tables} {seats : Seats} → GivesNothing slots now → ((w : ℕ) → OffersALine now seats w)
+    → KeepsQuestions slots now entries entries seats seats
+questions_less less offers = questions_slots λ w to entry s order is.
+    let it = offers w to entry s order is in grind only (less w s, it.2)
+pub questions_fill : {slots now : Slots} {entries : Tables} {seats : Seats} (who slot : ℕ) (thing : Thing) → Sound slots entries seats
+    → SetsSlot slots now who slot thing → holds slots who slot ≡ Thing.Empty → KeepsQuestions slots now entries entries seats seats
+questions_fill who slot thing sound sets empty = questions_slots λ w to entry s order is.
+    let it = sound.lends w to entry s order is in
+    elim (sets w s) [ inl same ↦ same | inr new ↦ absurd (grind only (new.0, new.1, empty, it.2)) ]
+
+-- A row changes that nobody holds, so nobody has a question that goes there.
+pub questions_row : {slots held_now : Slots} {entries rows before : Tables} {seats : Seats} (who e : ℕ) (value : Entry)
+    → Sound held_now before seats → NobodyHolds held_now who e → SetsRow entries rows who e value
+    → KeepsQuestions slots slots entries rows seats seats
+questions_row {slots} {entries} {rows} {seats} who e value sound nobody sets w to entry lend order is
+    = (is, way entry is, loan_same slots w lend)
+  where
+  way : (entry : Option ℕ) → wait_of seats w ≡ Wait.Asking to entry lend order → KeepsWay entries rows to entry
+  way None _ = tt
+  way (Some f) is = elim (sets to f) [
+    | inl same ↦ same
+    | inr new ↦ let it = sound.asks w to f lend order is in absurd (nobody w it.0 (grind only (new.0, new.1, it.1)))
+  ]
+
+-- ---- A slot is given up, along with a question that needs it
+
+abbrev pub Released : Slots → Slots → Seats → Seats → ℕ → ℕ → Type 0
+Released slots now seats waits who slot = SetsSlot slots now who slot Thing.Empty × (holds now who slot ≡ Thing.Empty) × SetsWait seats waits who Wait.Closed
+    × AsksNoMore waits who (holds slots who slot) × OffersALine now waits who × KeepsReplies seats waits × SameLives seats waits
+
+pub closes_stops : {seats waits : Seats} {who : ℕ} → SetsWait seats waits who Wait.Closed → Stops seats waits
+closes_stops sets w = elim ((sets w).1) [ inl same ↦ inl same | inr new ↦ inr (inr new.1) ]
+pub empties : {slots now : Slots} {who slot : ℕ} → SetsSlot slots now who slot Thing.Empty → GivesNothing slots now
+empties sets w s = elim (sets w s) [ inl same ↦ inl same | inr new ↦ inr (inl new.2) ]
+
+pub release_offers : {slots now : Slots} {entries : Tables} {seats waits : Seats} (who slot : ℕ) → Sound slots entries seats
+    → Released slots now seats waits who slot → (w : ℕ) → OffersALine now waits w
+release_offers {slots} {now} {seats} {waits} who slot sound done w = elim (same_or_not w who) [
+  | inl same ↦ rw same done.4
+  | inr differs ↦ λ to entry s order is.
+      let was : wait_of seats w ≡ Wait.Asking to entry (Some s) order = grind only ((done.2 w).1, differs, is) in
+      let it = sound.lends w to entry s order was in
+      (it.0, it.1, grind only (done.0 w s, differs, it.2))
+]
+pub sound_release : {slots now : Slots} {entries : Tables} {seats waits : Seats} (who slot : ℕ) → Sound slots entries seats
+    → Released slots now seats waits who slot → Sound now entries waits
+sound_release {slots} {now} {entries} {seats} {waits} who slot sound done =
+    let calm = sound_calm sound (closes_stops done.2) (same_keeps done.6) done.5 in
+    sound_less calm (empties done.0) (λ w to e lend order is.
+      let it = calm.asks w to e lend order is in
+      (it.0, elim (done.0 w it.0) [
+        | inl same ↦ grind only (same, it.1)
+        | inr new ↦ absurd (done.3 to e order lend (grind only (new.0, new.1, it.1)) (rw new.0 at is))
+      ])) (release_offers who slot sound done)
+pub questions_release : {slots now : Slots} {entries : Tables} {seats waits : Seats} (who slot : ℕ) → Sound slots entries seats
+    → Released slots now seats waits who slot → KeepsQuestions slots now entries entries seats waits
+questions_release {slots} {now} {entries} {seats} {waits} who slot sound done =
+    questions_on {b = slots} {e = entries} {h = waits} (questions_calm (stops_still (closes_stops done.2)))
+      (questions_less (empties done.0) (release_offers who slot sound done))
+
+-- ---- One seat is replaced, and nobody's wait changes
+
+abbrev pub Reseats : Seats → Seats → Type 0
+Reseats old new = (new ≡ old) ⊎ ((who : ℕ) × (seat it : Seat) × (get_elem? old who ≡ Some seat) × (new ≡ set old who it)
+    × (it.wait ≡ seat.wait) × (it.asked ≡ seat.asked) × (it.reply ≡ seat.reply)
+    × ((lives_here it.«open» it.reserved it.id ≡ lives_here seat.«open» seat.reserved seat.id) ⊎ (life_of old who ≡ None)))
+pub reseats_waits : {old new : Seats} → Reseats old new → (w : ℕ) → (wait_of new w ≡ wait_of old w) × (asked_of new w ≡ asked_of old w)
+reseats_waits {old} step w = elim step [
+  | inl same ↦ rw same (refl, refl)
+  | inr it ↦ rw it.4 (same_wait old it.0 it.2 it.3 it.5 it.6 w)
+]
+pub reseats_replies : {old new : Seats} → Reseats old new → (w : ℕ) → reply_of new w ≡ reply_of old w
+reseats_replies {old} step w = elim step [
+  | inl same ↦ rw same refl
+  | inr it ↦ rw it.4 (same_reply old it.0 it.2 it.3 it.7 w)
+]
+pub reseats_lives : {old new : Seats} → Reseats old new → KeepsLives old new
+reseats_lives {old} step = elim step [
+  | inl same ↦ rw same (λ _ alive. alive)
+  | inr it ↦ rw it.4 (elim it.8 [
+    | inl here ↦ same_keeps (same_life old it.0 it.2 it.3 here)
+    | inr none ↦ more_life old it.0 it.2 it.3 none
+  ])
+]
+pub sound_reseats : {slots : Slots} {entries : Tables} {old new : Seats} → Sound slots entries old → Reseats old new → Sound slots entries new
+sound_reseats sound step = sound_calm sound (λ w. inl (reseats_waits step w).0) (reseats_lives step) (λ w. inl (reseats_replies step w))
+pub questions_reseats : {slots : Slots} {entries : Tables} {old new : Seats} → Reseats old new → KeepsQuestions slots slots entries entries old new
+questions_reseats step = questions_calm (λ w. inl (reseats_waits step w).0)
+
+-- ---- A line moves, and with that gets its lifetime
+
+pub nobody_after : {slots mid : Slots} {entries : Tables} {seats waits : Seats} (giver slot to e n : ℕ) (was : Scope) → Sound slots entries seats
+    → holds slots giver slot ≡ Thing.Line to e → row_of entries to e ≡ Entry.Held n was → IsPrivate was → Released slots mid seats waits giver slot
+    → NobodyHolds mid to e
+nobody_after giver slot to e n was sound had row private done w s is = elim (done.0 w s) [
+  | inl same ↦
+      let here = sound.single to e n was row private w s giver slot (grind only (same, is)) had in
+      grind only (done.1, here.0, here.1, is)
+  | inr new ↦ grind only (new.2, is)
+]
+abbrev pub Moves : Slots → Slots → Slots → Tables → Tables → Seats → Seats → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Scope → Scope → Type 0
+Moves slots mid now entries rows seats waits giver slot dest out to e n was scope =
+    (holds slots giver slot ≡ Thing.Line to e) × (row_of entries to e ≡ Entry.Held n was) × IsPrivate was × IsAlive seats scope
+    × SetsRow entries rows to e (Entry.Held n scope) × (row_of rows to e ≡ Entry.Held n scope) × Released slots mid seats waits giver slot
+    × (holds slots dest out ≡ Thing.Empty) × SetsSlot mid now dest out (Thing.Line to e)
+pub sound_moves : {slots mid now : Slots} {entries rows : Tables} {seats waits : Seats} (giver slot dest out to e n : ℕ) (was scope : Scope)
+    → Sound slots entries seats → Moves slots mid now entries rows seats waits giver slot dest out to e n was scope
+    → Sound now rows waits × KeepsQuestions slots now entries rows seats waits × KeepsNumbers slots now entries rows
+sound_moves {slots} {mid} {now} {entries} {rows} {seats} {waits} giver slot dest out to e n was scope sound step =
+    (sound_fill dest out (Thing.Line to e) two real step.8 empty,
+     questions_on {b = slots} {e = entries} {h = waits} (questions_calm (stops_still (closes_stops step.6.2)))
+      (questions_on {b = slots} {e = rows} {h = waits} (questions_row to e (Entry.Held n scope) two nobody step.4)
+        (questions_on {b = mid} {e = rows} {h = waits} (questions_less (empties step.6.0) (λ w t entry s order is. two.lends w t entry s order is))
+          (questions_fill dest out (Thing.Line to e) two step.8 empty))),
+     numbers)
+  where
+  one : Sound slots rows seats
+  one = sound_rebind to e n was scope sound step.1 step.2 step.3 step.4
+  two : Sound mid rows waits
+  two = sound_release giver slot one step.6
+  nobody : NobodyHolds mid to e
+  nobody = nobody_after giver slot to e n was sound step.0 step.1 step.2 step.6
+  empty : holds mid dest out ≡ Thing.Empty
+  empty = elim (step.6.0 dest out) [ inl same ↦ grind only (same, step.7) | inr new ↦ new.2 ]
+  real : IsReal mid rows (Thing.Line to e)
+  real t f is = (n, scope, grind only (is, step.5), inr (rw (let a : t ≡ to = grind only (is) in a, let b : f ≡ e = grind only (is) in b) nobody))
+  numbers : KeepsNumbers slots now entries rows
+  numbers w s t f m other had has row = elim (step.4 t f) [
+    | inl same ↦ grind only (same, row)
+    | inr new ↦
+        let here = sound.single to e n was step.1 step.2 w s giver slot (grind only (had, new.0, new.1)) step.0 in
+        absurd (elim (step.8 w s) [
+          | inl same ↦ grind only (same, has, here.0, here.1, step.6.1)
+          | inr put ↦ grind only (put.0, put.1, step.7, had)
+        ])
+  ]
+
+-- What is bound stays bound, if nobody has ended.
+pub bound_on : {slots : Slots} {entries : Tables} {old new : Seats} (who slot : ℕ) (scope : Scope) → KeepsLives old new
+    → Bound slots entries old who slot scope → Bound slots entries new who slot scope
+bound_on who slot scope lives it = (it.0, it.1, it.2, it.3, it.4, alive_on lives scope it.5)
+-- A free row is one that nobody holds a line of.
+pub free_alone : {slots : Slots} {entries : Tables} {seats : Seats} (who e : ℕ) → Sound slots entries seats → row_of entries who e ≡ Entry.Free
+    → NobodyHolds slots who e
+free_alone who e sound free w s is = let it = sound.live w s who e is in grind only (it.2, free)
+
+-- ---- The start
 
 -- `Sound` holds before anything has happened, so it holds always.
 pub sound_start : (slots : Slots) (entries : Tables) (seats : Seats) → ((w s : ℕ) → holds slots w s ≡ Thing.Empty)
-    → ((to e : ℕ) → row_of entries to e ≡ Entry.Free) → ((w : ℕ) → wait_of seats w ≡ Wait.Nothing) → Sound slots entries seats
-sound_start slots entries seats empty free idle = record {
+    → ((to e : ℕ) → row_of entries to e ≡ Entry.Free) → ((w : ℕ) → wait_of seats w ≡ Wait.Nothing)
+    → ((w : ℕ) → reply_of seats w ≡ None) → Sound slots entries seats
+sound_start slots entries seats empty free idle none = record {
   live = λ w s to e is. absurd (grind only (empty w s, is));
   asks = λ w to e lend order is. absurd (grind only (idle w, is));
+  lends = λ w to entry s order is. absurd (grind only (idle w, is));
+  bound = λ to e n scope is. absurd (grind only (free to e, is));
+  replies = λ w scope is. absurd (grind only (none w, is));
+  single = λ to e n scope is. absurd (grind only (free to e, is));
+  settled = λ to e n scope is. grind only (free to e, is);
   unique = λ to e f n names _. absurd (grind only (free to e, names));
   nonzero = λ to e names. grind only (free to e, names);
   no_circle = λ at. (1, rw (idle at) tt);
 }
-
-pub sound_put : {slots now : Slots} {entries : Tables} {seats : Seats} (who : ℕ) (thing : Thing) → Sound slots entries seats
-    → IsReal entries thing → GivesOnly slots now who thing → Sound now entries seats
-sound_put who thing sound real gives = sound_by sound
-    (λ w s to e is. elim (gives w s) [
-      | inl same ↦ sound.live w s to e (grind only (same, is))
-      | inr new ↦ real to e (grind only (new.2, is))
-    ])
-    (λ w s to e _ is. elim (gives w s) [ inl same ↦ grind only (same, is) | inr new ↦ absurd (grind only (new.1, is)) ])
-    (λ _ _ _ it. it) (λ _. inl refl) sound.unique sound.nonzero

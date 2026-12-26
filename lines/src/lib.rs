@@ -22,7 +22,8 @@
 //! and a family member indefinitely, but cannot run or reserve children.
 //! A refused transfer changes nothing. Cancel abandoned launches through
 //! `cancel`, including when loading the app fails. Deliver any notices only
-//! after the operation returns. The lifetime changes are tested, not proved.
+//! after the operation returns, and wake everybody whose question is closed.
+//! `rattle/README.md` says what of all this is proved, and what isn't.
 #![cfg_attr(not(test), no_std)]
 
 #[cfg(test)]
@@ -65,8 +66,10 @@ const NONE: Id = Id(0);
 const FAMILY: usize = 16;
 const LAST_SERIAL: u64 = u64::MAX >> 8;
 impl Id {
-    pub fn place(self) -> usize {
-        (self.0 & 63) as usize
+    pub fn place(self) -> usize
+        //@ ensures { result ≡ specs.place_of self }
+    {
+        (self.0 % 64) as usize
     }
 }
 
@@ -190,15 +193,21 @@ impl Lines<'_> {
     fn set_wait(&mut self, who: usize, wait: Wait)
         //@ ensures seats { specs.SetsWait self.old.seats.old self.new.seats.old who wait }
         //@ ensures there { who < 64 → specs.wait_of self.new.seats.old who ≡ wait }
+        //@ ensures forgotten { specs.reply_of self.new.seats.old who ≡ None }
         //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
         //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
     {
         if let Some(seat) = self.seats.get_mut(who) {
             seat.wait = wait;
             seat.reply = None;
         }
     }
-    fn is_open(&self, who: usize) -> bool {
+    fn is_open(&self, who: usize) -> bool
+        //@ ensures yes { result ≡ true → specs.IsOpen self.now.seats.old who }
+        //@ ensures no { result ≡ false → specs.IsOpen self.now.seats.old who → ⊥ }
+    {
         match self.seats.get(who) {
             Some(seat) => seat.open,
             None => false,
@@ -230,7 +239,15 @@ impl Lines<'_> {
 
     /// Legacy startup or the shell. New child launches use reserve and start.
     /// Never overwrite an uncollected Child or a reservation.
-    pub fn enter(&mut self, who: usize) {
+    pub fn enter(&mut self, who: usize)
+        //@ ensures waits { (w : ℕ) → (specs.wait_of self.new.seats.old w ≡ specs.wait_of self.old.seats.old w) × (specs.asked_of self.new.seats.old w ≡ specs.asked_of self.old.seats.old w) }
+        //@ ensures replies { (w : ℕ) → specs.reply_of self.new.seats.old w ≡ specs.reply_of self.old.seats.old w }
+        //@ ensures lives { specs.KeepsLives self.old.seats.old self.new.seats.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures collected { (to : ℕ) → specs.IsChildOf self.old.seats.old who to → self.new.seats.old ≡ self.old.seats.old }
+    {
         if let Ok(id) = self.vacant(who) {
             if let Some(seat) = self.seats.get_mut(who) {
                 seat.id = id;
@@ -240,7 +257,9 @@ impl Lines<'_> {
         }
     }
 
-    fn vacant(&self, who: usize) -> Result<Id, Refusal> {
+    fn vacant(&self, who: usize) -> Result<Id, Refusal>
+        //@ ensures fresh { (id : types.Id) → result ≡ Ok id → specs.IsNew self.now.seats.old who id }
+    {
         let Some(seat) = self.seats.get(who) else { return Err(Refusal::Full) };
         if seat.open || seat.reserved || seat.parent.0 != 0 {
             return Err(Refusal::Full);
@@ -252,7 +271,9 @@ impl Lines<'_> {
         Ok(Id(previous + 64))
     }
 
-    pub fn identity(&self, who: usize) -> Option<Id> {
+    pub fn identity(&self, who: usize) -> Option<Id>
+        //@ ensures { result ≡ specs.life_of self.now.seats.old who }
+    {
         let seat = self.seats.get(who)?;
         if seat.open || seat.reserved { Some(seat.id) } else { None }
     }
@@ -260,13 +281,19 @@ impl Lines<'_> {
     /// Pending needs only the target: its owner is its unique parent.
     /// This depends on reservations ending with their owner, no reparenting,
     /// and no reuse before collection. See the three lifetime tests.
-    fn child(&self, parent: usize, target: Id) -> bool {
+    fn child(&self, parent: usize, target: Id) -> bool
+        //@ ensures { result ≡ true → specs.Alive self.now.seats.old target }
+        //@ ensures owner { result ≡ true → specs.IsOpen self.now.seats.old parent }
+    {
         let Some(p) = self.seats.get(parent) else { return false };
         let Some(c) = self.seats.get(target.place()) else { return false };
         p.open && (c.open || c.reserved) && c.id.0 == target.0 && c.parent.0 == p.id.0
     }
 
-    fn live(&self, scope: Scope) -> bool {
+    fn live(&self, scope: Scope) -> bool
+        //@ ensures yes { result ≡ true → specs.IsAlive self.now.seats.old scope }
+        //@ ensures no { result ≡ false → specs.IsAlive self.now.seats.old scope → ⊥ }
+    {
         match scope {
             Scope::For(id) | Scope::Pending(id) => match self.identity(id.place()) {
                 Some(now) => now.0 == id.0,
@@ -278,7 +305,16 @@ impl Lines<'_> {
 
     /// A held reservation occupies one place and one family member, just
     /// like a running child. The shell's direct children start new families.
-    pub fn reserve(&mut self, parent: usize, place: usize) -> Result<Id, Refusal> {
+    pub fn reserve(&mut self, parent: usize, place: usize) -> Result<Id, Refusal>
+        //@ ensures waits { (w : ℕ) → (specs.wait_of self.new.seats.old w ≡ specs.wait_of self.old.seats.old w) × (specs.asked_of self.new.seats.old w ≡ specs.asked_of self.old.seats.old w) }
+        //@ ensures replies { (w : ℕ) → specs.reply_of self.new.seats.old w ≡ specs.reply_of self.old.seats.old w }
+        //@ ensures lives { specs.KeepsLives self.old.seats.old self.new.seats.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures vacant { (id : types.Id) → result ≡ Ok id → (to : ℕ) → specs.IsChildOf self.old.seats.old place to → ⊥ }
+    {
         let Some(p) = self.seats.get(parent) else { return Err(Refusal::Closed) };
         if !p.open { return Err(Refusal::Closed); }
         let owner = p.id;
@@ -302,7 +338,12 @@ impl Lines<'_> {
     }
 
     /// Failed startup and explicit cancellation both use the exit transition.
-    pub fn cancel(&mut self, parent: usize, id: Id) -> Result<(), Refusal> {
+    pub fn cancel(&mut self, parent: usize, id: Id) -> Result<(), Refusal>
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         if !self.child(parent, id) || self.is_open(id.place()) { return Err(Refusal::NotAllowed); }
         self.leave(id.place());
         Ok(())
@@ -310,18 +351,33 @@ impl Lines<'_> {
 
     /// Start without a grant. On abandoned launches the caller uses cancel
     /// before freeing the reserved place, including on allocation failure.
-    pub fn start(&mut self, parent: usize, id: Id) -> Result<usize, Refusal> {
+    pub fn start(&mut self, parent: usize, id: Id) -> Result<usize, Refusal>
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         let (handle, _) = self.activate(parent, id, None)?;
         Ok(handle)
     }
 
     /// Launch with a grant and the sole Child handle in one step. A refusal
     /// leaves the reservation and the source untouched for retry or cancel.
-    pub fn start_with(&mut self, parent: usize, id: Id, slot: usize) -> Result<(usize, usize), Refusal> {
+    pub fn start_with(&mut self, parent: usize, id: Id, slot: usize) -> Result<(usize, usize), Refusal>
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         self.activate(parent, id, Some(slot))
     }
 
-    fn activate(&mut self, parent: usize, id: Id, gift: Option<usize>) -> Result<(usize, usize), Refusal> {
+    fn activate(&mut self, parent: usize, id: Id, gift: Option<usize>) -> Result<(usize, usize), Refusal>
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         if !self.child(parent, id) || self.is_open(id.place()) { return Err(Refusal::NotAllowed); }
         let Some(slot) = self.free_slot(parent) else { return Err(Refusal::Full) };
         let out = match gift {
@@ -354,7 +410,16 @@ impl Lines<'_> {
     /// Bootstrap installation. Only explicit shared lines may be copied
     /// without a transfer from a named holder. Legacy launch enters a new
     /// seat before installing Child. A seat cannot acquire a second parent.
-    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize> {
+    pub fn put(&mut self, who: usize, thing: Thing) -> Option<usize>
+        //@ ensures full { result ≡ None → self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures one { (slot : ℕ) → result ≡ Some slot → specs.GivesOnly self.old.slots.old self.new.slots.old who thing × (specs.holds self.new.slots.old who slot ≡ thing) }
+        //@ ensures waits { (w : ℕ) → (specs.wait_of self.new.seats.old w ≡ specs.wait_of self.old.seats.old w) × (specs.asked_of self.new.seats.old w ≡ specs.asked_of self.old.seats.old w) }
+        //@ ensures replies { (w : ℕ) → specs.reply_of self.new.seats.old w ≡ specs.reply_of self.old.seats.old w }
+        //@ ensures lives { specs.KeepsLives self.old.seats.old self.new.seats.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         if !self.is_open(who) { return None; }
         let slot = self.free_slot(who)?;
         match thing {
@@ -405,7 +470,16 @@ impl Lines<'_> {
     }
     /// Empty a slot and record the last drop. A Child handle stays until
     /// its child is over. Collecting it releases the seat for reuse.
-    pub fn close(&mut self, who: usize, slot: usize) {
+    pub fn close(&mut self, who: usize, slot: usize)
+        //@ ensures slots { specs.SetsSlot self.old.slots.old self.new.slots.old who slot types.Thing.Empty }
+        //@ ensures there { specs.IsLine (specs.holds self.old.slots.old who slot) → specs.holds self.new.slots.old who slot ≡ types.Thing.Empty }
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Closed }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.KeepsLives self.old.seats.old self.new.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let thing = self.thing(who, slot);
         if let Thing::Child { place } = thing {
             if let Some(child) = self.seats.get_mut(place) {
@@ -426,7 +500,16 @@ impl Lines<'_> {
 
     // Asking names a maker and entry, not a particular copy. Cancel before
     // the entry can be reused or change scope. Asked already has its reply.
-    fn release(&mut self, who: usize, slot: usize) {
+    fn release(&mut self, who: usize, slot: usize)
+        //@ ensures slots { specs.SetsSlot self.old.slots.old self.new.slots.old who slot types.Thing.Empty }
+        //@ ensures there { specs.holds self.new.slots.old who slot ≡ types.Thing.Empty }
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Closed }
+        //@ ensures through { specs.AsksNoMore self.new.seats.old who (specs.holds self.old.slots.old who slot) }
+        //@ ensures loan { specs.OffersALine self.new.slots.old self.new.seats.old who }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+    {
         if let Wait::Asking { to, entry: Some(e), .. } = self.wait(who) {
             if let Thing::Line { to: maker, entry } = self.thing(who, slot) {
                 if maker == to && entry == e {
@@ -440,7 +523,15 @@ impl Lines<'_> {
 
     // New slots are filled only from Empty. Check after every removal or
     // cut, before another operation can replace the offered line.
-    fn check_loan(&mut self, who: usize) {
+    fn check_loan(&mut self, who: usize)
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Closed }
+        //@ ensures loan { specs.OffersALine self.new.slots.old self.new.seats.old who }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures back { specs.CallsBack self.old.seats.old self.new.seats.old }
+    {
         if let Wait::Asking { lend: Some(slot), .. } = self.wait(who) {
             match self.thing(who, slot) {
                 Thing::Line { .. } => {}
@@ -479,15 +570,36 @@ impl Lines<'_> {
     /// Only a shared line can be made twice, including before its notice
     /// is read. Fresh lines have one source. A private notice reserves the
     /// number until collected, even against make_shared and cut.
-    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal> {
+    pub fn make(&mut self, who: usize, number: u64) -> Result<usize, Refusal>
+        //@ ensures made { (slot : ℕ) → result ≡ Ok slot → (e : ℕ) × (specs.holds self.new.slots.old who slot ≡ specs.line who e) × (specs.row_of self.new.entries.old who e ≡ specs.held number types.Scope.Fresh) × specs.GivesOnly self.old.slots.old self.new.slots.old who (specs.line who e) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         self.create(who, number, Scope::Fresh)
     }
 
-    pub fn make_shared(&mut self, who: usize, number: u64) -> Result<usize, Refusal> {
+    pub fn make_shared(&mut self, who: usize, number: u64) -> Result<usize, Refusal>
+        //@ ensures made { (slot : ℕ) → result ≡ Ok slot → (e : ℕ) × (specs.holds self.new.slots.old who slot ≡ specs.line who e) × (specs.row_of self.new.entries.old who e ≡ specs.held number types.Scope.Shared) × specs.GivesOnly self.old.slots.old self.new.slots.old who (specs.line who e) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         self.create(who, number, Scope::Shared)
     }
 
-    fn create(&mut self, who: usize, number: u64, scope: Scope) -> Result<usize, Refusal> {
+    fn create(&mut self, who: usize, number: u64, scope: Scope) -> Result<usize, Refusal>
+        //@ ensures made { (slot : ℕ) → result ≡ Ok slot → (e : ℕ) × (specs.holds self.new.slots.old who slot ≡ specs.line who e) × (specs.row_of self.new.entries.old who e ≡ specs.held number scope) × specs.GivesOnly self.old.slots.old self.new.slots.old who (specs.line who e) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.IsAlive self.old.seats.old scope → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.IsAlive self.old.seats.old scope → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         if !self.is_open(who) { return Err(Refusal::Closed); }
         if number == 0 { return Err(Refusal::NotAllowed); }
         let entry = match self.find(who, number) {
@@ -510,7 +622,9 @@ impl Lines<'_> {
         Ok(slot)
     }
 
-    fn line(&self, who: usize, slot: usize) -> Result<(usize, usize, u64, Scope), Refusal> {
+    fn line(&self, who: usize, slot: usize) -> Result<(usize, usize, u64, Scope), Refusal>
+        //@ ensures { (it : ℕ × ℕ × ℕ × types.Scope) → result ≡ Ok it → specs.HasLine self.now.slots.old self.now.entries.old self.now.seats.old who slot it.0 it.1 it.2 it.3 }
+    {
         let (to, entry) = match self.thing(who, slot) {
             Thing::Line { to, entry } => (to, entry),
             Thing::Cut => return Err(Refusal::Closed),
@@ -521,13 +635,17 @@ impl Lines<'_> {
         Ok((to, entry, number, scope))
     }
 
-    pub fn scope(&self, who: usize, slot: usize) -> Result<Scope, Refusal> {
+    pub fn scope(&self, who: usize, slot: usize) -> Result<Scope, Refusal>
+        //@ ensures { (scope : types.Scope) → result ≡ Ok scope → specs.Bound self.now.slots.old self.now.entries.old self.now.seats.old who slot scope }
+    {
         let (_, _, _, scope) = self.line(who, slot)?;
         Ok(scope)
     }
 
     /// An ordinary loan never creates a binding or delegates a pending grant.
-    fn loan(&self, from: usize, slot: usize) -> Result<(), Refusal> {
+    fn loan(&self, from: usize, slot: usize) -> Result<(), Refusal>
+        //@ ensures { (it : ⊤) → result ≡ Ok it → (scope : types.Scope) × specs.Bound self.now.slots.old self.now.entries.old self.now.seats.old «from» slot scope × (specs.IsPrivate scope → ⊥) }
+    {
         match self.scope(from, slot)? {
             Scope::For(_) | Scope::Shared => Ok(()),
             _ => Err(Refusal::NotAllowed),
@@ -537,13 +655,32 @@ impl Lines<'_> {
     /// A parent either dedicates a fresh line or hands over a grant selected
     /// for this child. Bound and shared loans keep both their original scope
     /// and the source slot. No place numbers from an earlier launch suffice.
-    pub fn hand(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal> {
+    pub fn hand(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal>
+        //@ ensures given { (out : ℕ) → result ≡ Ok out → (scope : types.Scope) × specs.Bound self.new.slots.old self.new.entries.old self.new.seats.old (specs.place_of target) out scope × (specs.IsPrivate scope → ⊥) × ((scope ≡ types.Scope.For target) ⊎ specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old parent slot scope) }
+        //@ ensures moved { (out : ℕ) → result ≡ Ok out → (change : Option types.Scope) × specs.Hands self.old.slots.old self.new.slots.old parent slot (specs.place_of target) out change }
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old parent types.Wait.Closed }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures numbers { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures ready { (out : ℕ) → result ≡ Ok out → specs.IsOpen self.old.seats.old (specs.place_of target) }
+    {
         if !self.live(Scope::For(target)) { return Err(Refusal::Closed); }
         if !self.child(parent, target) || !self.is_open(target.place()) { return Err(Refusal::NotAllowed); }
         self.give_child(parent, slot, target)
     }
 
-    fn give_child(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal> {
+    fn give_child(&mut self, parent: usize, slot: usize, target: Id) -> Result<usize, Refusal>
+        //@ ensures given { specs.Alive self.old.seats.old target → (out : ℕ) → result ≡ Ok out → (scope : types.Scope) × specs.Bound self.new.slots.old self.new.entries.old self.new.seats.old (specs.place_of target) out scope × (specs.IsPrivate scope → ⊥) × ((scope ≡ types.Scope.For target) ⊎ specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old parent slot scope) }
+        //@ ensures moved { (out : ℕ) → result ≡ Ok out → (change : Option types.Scope) × specs.Hands self.old.slots.old self.new.slots.old parent slot (specs.place_of target) out change }
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old parent types.Wait.Closed }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures numbers { specs.Alive self.old.seats.old target → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Alive self.old.seats.old target → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Alive self.old.seats.old target → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let (_, _, _, scope) = self.line(parent, slot)?;
         let change = match scope {
             Scope::Pending(id) if id.0 != target.0 => return Err(Refusal::NotAllowed),
@@ -555,7 +692,19 @@ impl Lines<'_> {
 
     /// All checks, including destination capacity, precede either write.
     /// A changed scope always moves the only source. It is never copied.
-    fn transfer(&mut self, from: usize, slot: usize, dest: usize, change: Option<Scope>) -> Result<usize, Refusal> {
+    fn transfer(&mut self, from: usize, slot: usize, dest: usize, change: Option<Scope>) -> Result<usize, Refusal>
+        //@ ensures moved { (out : ℕ) → result ≡ Ok out → specs.Hands self.old.slots.old self.new.slots.old «from» slot dest out change }
+        //@ ensures rows { (out : ℕ) → result ≡ Ok out → specs.Rebinds self.old.entries.old self.new.entries.old (specs.holds self.old.slots.old «from» slot) change }
+        //@ ensures has { (out : ℕ) → result ≡ Ok out → (was : types.Scope) → specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old «from» slot was → specs.IsAlive self.old.seats.old (specs.or_else change was) → specs.Bound self.new.slots.old self.new.entries.old self.new.seats.old dest out (specs.or_else change was) }
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old «from» types.Wait.Closed }
+        //@ ensures stays { change ≡ None → self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures numbers { (was : types.Scope) → specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old «from» slot was → specs.Fits self.old.seats.old was change → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { (was : types.Scope) → specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old «from» slot was → specs.Fits self.old.seats.old was change → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { (was : types.Scope) → specs.Bound self.old.slots.old self.old.entries.old self.old.seats.old «from» slot was → specs.Fits self.old.seats.old was change → specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let (to, entry, number, _) = self.line(from, slot)?;
         let Some(out) = self.free_slot(dest) else { return Err(Refusal::Full) };
         if let Some(scope) = change {
@@ -574,6 +723,11 @@ impl Lines<'_> {
         //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
         //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
         //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+        //@ ensures back { specs.CallsBack self.old.seats.old self.new.seats.old }
     {
         let Some(entry) = self.find(who, number) else { return Err(Refusal::NotAllowed) };
         if let Entry::Dropped { shared: false, .. } = self.entry(who, entry) {
@@ -605,11 +759,12 @@ impl Lines<'_> {
     }
     /// Tell `who` of a line that nobody holds any more. Its number is free again.
     pub fn dropped(&mut self, who: usize) -> Option<u64>
-        //@ ensures told { (n : ℕ) → result ≡ Some n → (e : ℕ) × (specs.row_of self.old.entries.old who e ≡ types.Entry.Dropped n) × specs.SetsRow self.old.entries.old self.new.entries.old who e types.Entry.Free }
+        //@ ensures told { (n : ℕ) → result ≡ Some n → (e : ℕ) × specs.IsNotice (specs.row_of self.old.entries.old who e) n × specs.SetsRow self.old.entries.old self.new.entries.old who e types.Entry.Free }
         //@ ensures none { result ≡ None → self.new.entries.old ≡ self.old.entries.old }
         //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
         //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
         //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
     {
         let mut entry = 0;
         while entry < LINES {
@@ -641,7 +796,16 @@ impl Lines<'_> {
     }
     /// Direct selection through a Child. The target is the asker's own
     /// running or reserved child. A plain Child question lacks a target.
-    pub fn ask_for(&mut self, who: usize, slot: usize, target: Id, order: u64) -> Result<usize, Refusal> {
+    pub fn ask_for(&mut self, who: usize, slot: usize, target: Id, order: u64) -> Result<usize, Refusal>
+        //@ ensures asks { (to : ℕ) → result ≡ Ok to → specs.NowAsks self.old.slots.old self.new.seats.old who slot None order to × specs.OthersWaitOn self.old.seats.old self.new.seats.old who }
+        //@ ensures reply { (to : ℕ) → result ≡ Ok to → (specs.reply_of self.new.seats.old who ≡ Some (types.Scope.Pending target)) × specs.Alive self.new.seats.old target }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         if !self.child(who, target) { return Err(Refusal::NotAllowed); }
         let Thing::Child { .. } = self.thing(who, slot) else { return Err(Refusal::NotAllowed) };
         let to = self.ask(who, slot, None, order)?;
@@ -651,7 +815,16 @@ impl Lines<'_> {
         Ok(to)
     }
 
-    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal> {
+    pub fn ask(&mut self, who: usize, slot: usize, lend: Option<usize>, order: u64) -> Result<usize, Refusal>
+        //@ ensures asks { (to : ℕ) → result ≡ Ok to → specs.NowAsks self.old.slots.old self.new.seats.old who slot lend order to × specs.OthersWaitOn self.old.seats.old self.new.seats.old who }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+        //@ ensures given { (to : ℕ) → result ≡ Ok to → specs.WasGiven self.old.slots.old self.old.entries.old who slot }
+    {
         if !self.is_open(who) { return Err(Refusal::Closed); }
         let (to, entry) = match self.thing(who, slot) {
             Thing::Line { to, entry } => {
@@ -702,7 +875,16 @@ impl Lines<'_> {
     }
     /// Snapshot the question's lifetime independently of the line's later
     /// use. A serial must fit in the high 56 bits of the kernel reply token.
-    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal> {
+    pub fn take(&mut self, who: usize, asker: usize) -> Result<Taken, Refusal>
+        //@ ensures taken { (it : types.Taken) → result ≡ Ok it → specs.WasTaken self.old.slots.old self.new.slots.old self.old.entries.old self.old.seats.old who asker it.number it.lent }
+        //@ ensures serial { (it : types.Taken) → result ≡ Ok it → specs.WaitsFor self.new.seats.old asker who it.serial × (it.serial ≡ specs.asked_of self.old.seats.old asker + 1) × specs.OthersWaitOn self.old.seats.old self.new.seats.old asker }
+        //@ ensures scope { (it : types.Taken) → result ≡ Ok it → specs.KeepsScope self.old.entries.old self.old.seats.old self.new.seats.old who asker }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+    {
         let Wait::Asking { to, entry, lend, .. } = self.wait(asker) else { return Err(Refusal::NotWaiting) };
         if to != who { return Err(Refusal::NotWaiting); }
         let Some(seat) = self.seats.get(asker) else { return Err(Refusal::NotWaiting) };
@@ -745,7 +927,17 @@ impl Lines<'_> {
     /// LimitReached on both sides. The answerer gets NotAllowed for a
     /// mismatch, Closed for expiry, and the asker gets Closed for either.
     /// NotWaiting means a stale answer (NotFound) and wakes nobody.
-    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal> {
+    pub fn answer(&mut self, who: usize, asker: usize, serial: u64, lend: Option<usize>) -> Result<Option<usize>, Refusal>
+        //@ ensures answers { (lent : Option ℕ) → result ≡ Ok lent → specs.WaitsFor self.old.seats.old asker who serial × (specs.wait_of self.new.seats.old asker ≡ types.Wait.Nothing) × specs.HandsAny self.old.slots.old self.new.slots.old who lend asker lent }
+        //@ ensures carries { (lent : Option ℕ) → result ≡ Ok lent → specs.Carries self.new.slots.old self.new.entries.old self.new.seats.old (specs.reply_of self.old.seats.old asker) asker lend lent }
+        //@ ensures others { (w : ℕ) → w ≢ asker → (specs.asked_of self.new.seats.old w ≡ specs.asked_of self.old.seats.old w) × ((specs.wait_of self.new.seats.old w ≡ specs.wait_of self.old.seats.old w) ⊎ ((w ≡ who) × (specs.wait_of self.new.seats.old w ≡ types.Wait.Closed))) }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.slots.old ≡ self.old.slots.old) × (self.new.entries.old ≡ self.old.entries.old) × (self.new.seats.old ≡ self.old.seats.old) }
+        //@ ensures numbers { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+    {
         if !self.is_waiting(who, asker, serial) { return Err(Refusal::NotWaiting); }
         let lent = match lend {
             None => None,
@@ -781,7 +973,11 @@ impl Lines<'_> {
     /// Include reservations, which have no kernel Container yet. Also
     /// close descendants on a single leave. At most PLACES parent links
     /// per seat, independent of the order of places.
-    fn family_set(&self, roots: &[bool; PLACES]) -> [bool; PLACES] {
+    fn family_set(&self, roots: &[bool; PLACES]) -> [bool; PLACES]
+        //@ ensures roots { (w : ℕ) → specs.Goes roots.now w → specs.Goes result w }
+        //@ ensures only { specs.OnlyUnder roots.now self.now.seats.old result }
+        //@ ensures all { specs.AllUnder roots.now self.now.seats.old result }
+    {
         let mut gone = *roots;
         let mut i = 0;
         while i < PLACES {
@@ -813,6 +1009,11 @@ impl Lines<'_> {
         //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
         //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
         //@ ensures quiet { (w : ℕ) → specs.Goes roots.now w → specs.wait_of self.new.seats.old w ≡ types.Wait.Nothing }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+        //@ ensures ended { (w : ℕ) → specs.Goes roots.now w → specs.life_of self.new.seats.old w ≡ None }
+        //@ ensures only { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.EndsOnly roots.now self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures all { (w n at : ℕ) → n ≤ 64 → specs.IsUnder self.old.seats.old n w at → specs.Goes roots.now at → specs.life_of self.new.seats.old w ≡ None }
     {
         let gone = self.family_set(roots);
         let mut i = 0;
@@ -842,7 +1043,9 @@ impl Lines<'_> {
     /// unchanged or marked with its old number and scope by a departing copy.
     fn mark_departures(&mut self, gone: &[bool; PLACES])
         //@ ensures slots { specs.Departs gone.now self.old.slots.old self.new.slots.old }
-        //@ ensures waits { specs.Quiets gone.now self.old.seats.old self.new.seats.old }
+        //@ ensures rows { specs.Marks self.old.entries.old self.new.entries.old }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+        //@ ensures done { (w s : ℕ) → specs.Goes gone.now w → specs.holds self.new.slots.old w s ≡ types.Thing.Empty }
     {
         let mut who = 0;
         while who < PLACES {
@@ -866,9 +1069,14 @@ impl Lines<'_> {
     /// Only a surviving copy of a still-live scope can restore a mark.
     /// Revoked copies are Cut even when held by an unrelated container.
     fn restore_survivors(&mut self, gone: &[bool; PLACES])
+        //@ ensures slots { specs.CutsBad gone.now self.old.entries.old self.old.seats.old self.old.slots.old self.new.slots.old }
+        //@ ensures rows { specs.Revives self.old.entries.old self.new.entries.old }
         //@ ensures waits { specs.Closes gone.now self.old.seats.old self.new.seats.old }
-        //@ ensures live { (w s : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsLive gone.now self.new.entries.old (specs.holds self.new.slots.old w s) }
-        //@ ensures quiet { (w : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsQuiet gone.now (specs.wait_of self.new.seats.old w) }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures live { (w s : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsLive gone.now self.new.entries.old self.old.seats.old (specs.holds self.new.slots.old w s) }
+        //@ ensures quiet { (w : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsQuiet gone.now self.old.entries.old self.old.seats.old (specs.wait_of self.new.seats.old w) }
+        //@ ensures settled { (w : ℕ) → (specs.Goes gone.now w → ⊥) → specs.IsSettled self.new.slots.old self.new.seats.old w }
     {
         let mut who = 0;
         while who < PLACES {
@@ -901,7 +1109,15 @@ impl Lines<'_> {
         }
     }
 
-    fn expire_wait(&mut self, who: usize, gone: &[bool; PLACES]) {
+    fn expire_wait(&mut self, who: usize, gone: &[bool; PLACES])
+        //@ ensures waits { specs.SetsWait self.old.seats.old self.new.seats.old who types.Wait.Closed }
+        //@ ensures replies { specs.KeepsReplies self.old.seats.old self.new.seats.old }
+        //@ ensures lives { specs.SameLives self.old.seats.old self.new.seats.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures entries { self.new.entries.old ≡ self.old.entries.old }
+        //@ ensures quiet { specs.IsQuiet gone.now self.old.entries.old self.old.seats.old (specs.wait_of self.new.seats.old who) }
+        //@ ensures reply { (scope : types.Scope) → specs.reply_of self.new.seats.old who ≡ Some scope → specs.IsAlive self.new.seats.old scope }
+    {
         match self.wait(who) {
             Wait::Asking { to, .. } | Wait::Asked { by: to } if leaves(gone, to) => {
                 self.set_wait(who, Wait::Closed);
@@ -929,7 +1145,11 @@ impl Lines<'_> {
 
     /// Restore Sound. A line lost by all holders or expired by lifetime
     /// has exactly one notice, even if the maker's table has no free entry.
-    fn finish_entries(&mut self, gone: &[bool; PLACES]) {
+    fn finish_entries(&mut self, gone: &[bool; PLACES])
+        //@ ensures rows { specs.SettlesAll gone.now self.old.seats.old self.old.entries.old self.new.entries.old }
+        //@ ensures slots { self.new.slots.old ≡ self.old.slots.old }
+        //@ ensures seats { self.new.seats.old ≡ self.old.seats.old }
+    {
         let mut who = 0;
         while who < PLACES {
             let mut e = 0;
@@ -952,12 +1172,15 @@ impl Lines<'_> {
     }
 
     pub fn leave(&mut self, who: usize)
-        //@ ensures empty { (s : ℕ) → specs.holds self.new.slots.old who s ≡ types.Thing.Empty }
-        //@ ensures gone { specs.NobodyLeadsTo self.new.slots.old who }
-        //@ ensures nobody_waits { (w : ℕ) → specs.target (specs.wait_of self.new.seats.old w) ≢ Some who }
+        //@ ensures empty { (s : ℕ) → who < 64 → specs.holds self.new.slots.old who s ≡ types.Thing.Empty }
+        //@ ensures gone { who < 64 → specs.NobodyLeadsTo self.new.slots.old who }
+        //@ ensures nobody_waits { (w : ℕ) → who < 64 → specs.target (specs.wait_of self.new.seats.old w) ≢ Some who }
         //@ ensures gives { specs.GivesNothing self.old.slots.old self.new.slots.old }
         //@ ensures numbers { specs.KeepsNumbers self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old }
         //@ ensures sound { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.Sound self.new.slots.old self.new.entries.old self.new.seats.old }
+        //@ ensures queued { specs.Sound self.old.slots.old self.old.entries.old self.old.seats.old → specs.KeepsQuestions self.old.slots.old self.new.slots.old self.old.entries.old self.new.entries.old self.old.seats.old self.new.seats.old }
+        //@ ensures counts { specs.SameCounts self.old.seats.old self.new.seats.old }
+        //@ ensures ended { who < 64 → specs.life_of self.new.seats.old who ≡ None }
     {
         let mut gone = [false; PLACES];
         if let Some(bit) = gone.get_mut(who) {
@@ -967,7 +1190,9 @@ impl Lines<'_> {
     }
 }
 
-fn notice(number: u64, scope: Scope) -> Entry {
+fn notice(number: u64, scope: Scope) -> Entry
+    //@ ensures { specs.IsNotice result number }
+{
     let shared = match scope { Scope::Shared => true, _ => false };
     Entry::Dropped { number, shared }
 }

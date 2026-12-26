@@ -2,15 +2,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Small ⦃this_target : ThisTarget⦄ where
 use Rattle.lines.crate.needs as needs
+from native.Decide use dec_lt
 from Rattle.lines.crate.proofs.Lemmas use
+    id_same, reply_there, reply_beyond, life_is, sets_reply, same_life,
     cuts_at, cuts_nothing, holds_beyond, holds_is, holds_past, led_on, led_out, row_lacks, row_past, row_there, set_back, sets_row, sets_slot, sets_wait, slot_there, wait_beyond, wait_there
 from std.Logic use inl, inr
-from RattleGenerated.Prelude use Some, ◌≡◌
+from RattleGenerated.Prelude use None, Some, ◌≡◌
 from native.List use get_elem?, get_elem?-eq-none, set
 from std.Path use refl
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set, at_set_other, at_set_same
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set, at_set_other, at_set_same
 from Rattle.lines.types use Wait
-from Rattle.lines.specs use asked_of, holds, row_of, wait_of
+from Rattle.lines.specs use asked_of, holds, life_of, row_of, wait_of
 
 pub impl-Lines-thing-returns {𝓁} : needs.impl-Lines-thing-returns-goal {𝓁}
 unfolding holds
@@ -34,7 +36,7 @@ pub impl-Lines-set_wait-returns-clause-seats {𝓁} : needs.impl-Lines-set_wait-
 impl-Lines-set_wait-returns-clause-seats known = elim known.after-match-get_mut.branch [
   | inl way ↦
       let seats = known.args.self.old.seats.old in
-      let new = record way.in-Some.field-0.old { wait = known.args.wait } in
+      let new = record way.in-Some.field-0.old { wait = known.args.wait; reply = None } in
       let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
       let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
       rw is (sets_wait seats known.args.who new known.args.wait found refl refl)
@@ -46,18 +48,6 @@ impl-Lines-set_wait-returns-clause-there known = grind (wait_there)
 pub impl-Lines-free_slot-returns-in-Empty {𝓁} : needs.impl-Lines-free_slot-returns-in-Empty-goal {𝓁}
 impl-Lines-free_slot-returns-in-Empty known = grind (holds_is)
 
-pub impl-Lines-set_open-returns-clause-waits {𝓁} : needs.impl-Lines-set_open-returns-clause-waits-goal {𝓁}
-impl-Lines-set_open-returns-clause-waits known = elim known.after-match-get_mut.branch [
-  | inl way ↦
-      let seats = known.args.self.old.seats.old in
-      let new = record way.in-Some.field-0.old { «open» = known.args.«open»; wait = Wait.Nothing } in
-      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
-      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
-      rw is (sets_wait seats known.args.who new Wait.Nothing found refl refl)
-  | inr way ↦ grind
-]
-pub impl-Lines-set_open-returns-clause-there {𝓁} : needs.impl-Lines-set_open-returns-clause-there-goal {𝓁}
-impl-Lines-set_open-returns-clause-there known = grind (wait_there)
 pub impl-Lines-is_waiting-returns {𝓁} : needs.impl-Lines-is_waiting-returns-goal {𝓁}
 unfolding wait_of asked_of
 impl-Lines-is_waiting-returns known = grind (get_elem?-eq-none)
@@ -67,9 +57,10 @@ impl-Lines-is_held-loop-who-preserved known = grind (row_lacks, holds_beyond)
 pub impl-Lines-is_held-returns {𝓁} : needs.impl-Lines-is_held-returns-goal {𝓁}
 impl-Lines-is_held-returns known = grind (holds_beyond)
 pub impl-Lines-find-returns-2-clause-none {𝓁} : needs.impl-Lines-find-returns-2-clause-none-goal {𝓁}
-impl-Lines-find-returns-2-clause-none known = grind (row_past)
-pub impl-Lines-close-returns-clause-there {𝓁} : needs.impl-Lines-close-returns-clause-there-goal {𝓁}
-impl-Lines-close-returns-clause-there known = grind (holds_past, holds_beyond)
+impl-Lines-find-returns-2-clause-none known _ e names = elim (dec_lt e known.loop-entry.entry) [
+  | yes below ↦ known.loop-entry.invariant.1 e below names
+  | no beyond ↦ grind only (row_past known.args.self.now.entries.old known.args.who e (λ w row is. grind) (omega (known.loop-entry-test.is, beyond)), names)
+]
 pub impl-Lines-cut_at-returns-clause-slots {𝓁} : needs.impl-Lines-cut_at-returns-clause-slots-goal {𝓁}
 impl-Lines-cut_at-returns-clause-slots known = elim known.after-match-get_mut.branch [
   | inl way ↦
@@ -88,3 +79,64 @@ pub impl-Lines-makes_circle-loop-steps-preserved {𝓁} : needs.impl-Lines-makes
 impl-Lines-makes_circle-loop-steps-preserved known = grind (led_on)
 pub impl-Lines-makes_circle-returns {𝓁} : needs.impl-Lines-makes_circle-returns-goal {𝓁}
 impl-Lines-makes_circle-returns known = grind (led_out)
+-- Seats that are set, and what is read of them.
+pub impl-Lines-set_wait-returns-clause-replies {𝓁} : needs.impl-Lines-set_wait-returns-clause-replies-goal {𝓁}
+impl-Lines-set_wait-returns-clause-replies known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let seats = known.args.self.old.seats.old in
+      let new = way.in-Some.field-0.new in
+      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
+      rw is (sets_reply seats known.args.who new found (inr (grind)))
+  | inr way ↦
+      let is : known.args.self.new.seats.old ≡ known.args.self.old.seats.old = grind in
+      rw is (λ w. inl refl)
+]
+pub impl-Lines-set_wait-returns-clause-lives {𝓁} : needs.impl-Lines-set_wait-returns-clause-lives-goal {𝓁}
+impl-Lines-set_wait-returns-clause-lives known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let seats = known.args.self.old.seats.old in
+      let new = way.in-Some.field-0.new in
+      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
+      rw is (same_life seats known.args.who new found (grind))
+  | inr way ↦
+      let is : known.args.self.new.seats.old ≡ known.args.self.old.seats.old = grind in
+      rw is (λ w. refl)
+]
+pub impl-Lines-vacant-returns-clause-fresh {𝓁} : needs.impl-Lines-vacant-returns-clause-fresh-goal {𝓁}
+impl-Lines-vacant-returns-clause-fresh known id is =
+    let seat = known.in-Some.field-0.now in
+    let found : get_elem? known.args.self.now.seats.old known.args.who ≡ Some seat = grind in
+    (seat, found, grind (life_is known.args.self.now.seats.old known.args.who found), grind, grind)
+pub impl-Lines-identity-returns-in_err-seat {𝓁} : needs.impl-Lines-identity-returns-in_err-seat-goal {𝓁}
+unfolding life_of
+impl-Lines-identity-returns-in_err-seat known = grind (get_elem?-eq-none)
+pub impl-Lines-identity-returns {𝓁} : needs.impl-Lines-identity-returns-goal {𝓁}
+unfolding life_of
+impl-Lines-identity-returns known = grind (get_elem?-eq-none)
+pub impl-Lines-child-returns {𝓁} : needs.impl-Lines-child-returns-goal {𝓁}
+impl-Lines-child-returns known is = elim known.after-if-open.branch [
+  | inl way ↦
+      let seat = known.in-Some-get.field-0.now in
+      let found : get_elem? known.args.self.now.seats.old known.place.result ≡ Some seat = grind in
+      let same = id_same seat.id known.args.target way.if-id-target.is in
+      let life = life_is known.args.self.now.seats.old known.place.result found in
+      rw (← known.place.ensures.value) (elim way.after-if-open-then-open.branch [
+        | inl one ↦ grind only (life, one.if-open-then-open.is, same)
+        | inr two ↦ grind only (life, two.if-open-then-open.is, two.if-reserved.is, same)
+      ])
+  | inr way ↦ absurd (grind)
+]
+pub impl-Lines-child-returns-clause-owner {𝓁} : needs.impl-Lines-child-returns-clause-owner-goal {𝓁}
+impl-Lines-child-returns-clause-owner known is = (known.in-Some.field-0.now, grind, grind)
+pub impl-Lines-set_wait-returns-clause-forgotten {𝓁} : needs.impl-Lines-set_wait-returns-clause-forgotten-goal {𝓁}
+impl-Lines-set_wait-returns-clause-forgotten known = elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let seats = known.args.self.old.seats.old in
+      let new = way.in-Some.field-0.new in
+      let found : get_elem? seats known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set seats known.args.who new = grind in
+      rw (is, reply_there seats known.args.who new (at_bound seats known.args.who found)) (grind)
+  | inr way ↦ reply_beyond known.args.self.new.seats.old known.args.who (grind)
+]

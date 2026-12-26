@@ -33,6 +33,9 @@ built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. `rattle/READM
 memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
 Rust ones, without proofs.
 
+Lines that are made for one app only, and end with it, are in the crate `lines` with proof and
+tests. The kernel doesn't make any yet.
+
 ## Next
 
 1. Writing files: first `edit` over the sample files, then on a disk.

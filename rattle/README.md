@@ -10,20 +10,36 @@ too, and twins of Rust parts, which run on Linux.
 answer, and what happens when an app ends with all that it started. It is the very source that
 rustc compiles.
 
-    rattle/prove.sh lines       # 15 seconds and 2.5 GB, prints ALL PROVED or what is open
+    rattle/prove.sh lines       # up to a minute and 1.5 GB, prints ALL PROVED or what is open
 
 Proved, for every order of steps and with any numbers from any app:
 
 - No function can panic or run for ever.
-- An answer is only accepted from the one who took the question, for that question, once.
-- Nobody gets a line other than from its maker or from somebody who holds it.
-- Whoever cuts a line cuts it for all, and whoever waits for an answer through it is told.
-- When containers end, one (`leave`) or a whole set at once (`leave_set`), nothing leads to them any
-  more and nobody waits for them. Nobody else gains anything, and the lines of the others keep
-  their numbers. What holds always holds again after the set has gone, though not halfway through:
-  the kernel must not hand out anything in between, and doesn't.
+- An answer is only accepted from the one who took the question, for that question, once. No
+  number of a question ever comes again, also not for the next container in the same place.
+- A container asks, takes, answers and hands over only what it holds, and each step gives one thing to
+  one container at most.
+- Whoever cuts a line cuts it for all. A question that was waiting in it comes back closed. One that
+  was taken already can still be answered.
+- When containers end, everybody that they started ends with them, and nobody else. Nothing leads to
+  them any more, and nobody waits for them. The others lose only lines that led to one of these, or
+  were bound to one. Whoever waited for one of these is told, and the tables of makers who stay
+  keep each line, or a notice with its number. This holds after the whole set has gone, though not halfway through: the kernel
+  must not hand out anything in between, and doesn't.
 - No circle of questions can come about.
 - A line's number always stays the one that its maker chose.
+- A line that is made for one container is in one pair of hands at any time, until it is bound to a
+  container that is there. It moves and is never copied, and nobody can ask through
+  it before it was first given away.
+- What is bound to a container ends with that very container. Whoever gets its place later has none
+  of it, and nobody gets the place before its parent has collected it.
+- A line that comes with an answer is one that everybody may have, or one for the lifetime that was
+  noted with the question. If that lifetime is over, none comes.
+- A question that still waits has the line that it was asked through, and the line that it lends, just
+  as when it was asked. If its asker gives up either, the question is closed.
+
+These say what can't go wrong. They don't say that a request which should succeed does: refusing
+everything would meet most of them. The tests are there for that.
 
 `specs/` has the words that the claims are written in. Read those and the `//@` comments in
 `lines/src/lib.rs` to see what is claimed; `proofs/` doesn't have to be trusted.
@@ -45,8 +61,20 @@ what was opened in a folder is really in it: `desk` checks the name, and the rea
 
 Not proved for `lines`, and so still to be trusted or tested:
 
-- That the kernel uses `lines` rightly. One claim rests on it: a container that lets go of a
-  line isn't waiting for an answer at that moment.
+- That a family has at most 16 containers.
+- That everybody who ends with a container is found: only up to 64 steps from child to parent. There
+  are 64 places and nobody is their own ancestor, so that is enough, but this last part isn't proved.
+- What `start`, `start_with` and `cancel` give when they succeed. Proved is only that they keep
+  the rules, and that a refusal changes nothing. The kernel doesn't use them yet, nor `hand`,
+  `make`, `ask_for` and `leave`.
+- That each child has one parent with one handle to it, that only a parent can use `hand`,
+  `ask_for`, `start` and `cancel`, and which identity `reserve` gives.
+- That a maker is told when the last holder of a line closes it or ends, and that the lifetime noted with
+  a question to a child stays the same when it is taken.
+- That the kernel uses `lines` rightly. It has to start with empty tables (that the rules hold for
+  those is proved), change them only through these functions, give a new app only what its
+  starter holds, ask only for somebody who isn't waiting, and wake whoever has a closed
+  question after each cut and each end. It does all of this, by reading and by the tests.
 - Whose turn it is, copying the messages, time limits, and waiting for an app to end.
 - rustc, which makes the program that runs, and Rattle itself.
 

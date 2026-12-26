@@ -4,10 +4,9 @@ mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from RattleGenerated.Prelude use ⊤, ◌≤◌, ◌≡◌
 from Rattle.lines.crate.proofs.Progress use
-    Best, CameBack, EmptyBefore, FreeBefore, GoneBefore, LacksBefore, Leaving, LedTo, LiveBefore, LiveSlots, Marked, NobodyBefore, NoneBefore,
-    OverBefore, Restored, RidBefore
-from Rattle.lines.specs use CutsOnly, Goes, IsFree, IsQuiet, RowCuts, wait_of
-from Rattle.lines.types use Wait
+    AllBefore, Best, CameBack, EmptyBefore, Finished, KeepsMarks, LacksBefore, LedTo, LiveBefore, LiveSlots, Marked, NoRoot, NobodyBefore, NoneBefore, OffersBefore,
+    RepliesTo, Restored, RidBefore, ShutBefore
+from Rattle.lines.specs use CutsOnly, Goes, IsQuiet, IsUnder, OnlyUnder, RowCuts, Shuts, wait_of
 use Rattle.lines.crate.given {𝓁} as asked_for
 from Prim.Native.Nat use ◌-◌
 
@@ -51,6 +50,7 @@ abbrev pub impl-Lines-cut : asked_for.impl-Lines-cut-given
 impl-Lines-cut = record {
   loop-place = λ now. (now.place ≤ 64) × (now.self.old.entries.old ≡ now.args.self.old.entries.old)
       × CutsOnly now.args.self.old.slots.old now.self.old.slots.old now.who now.entry × NobodyBefore now.self.old.slots.old now.who now.entry now.place
+      × OffersBefore now.self.old.slots.old now.self.old.seats.old now.place
       × CameBack now.args.self.old.seats.old now.self.old.seats.old now.who now.entry now.place;
   loop-place-measure = λ now. 64 - now.place;
 }
@@ -73,50 +73,56 @@ cut_in_row = record {
   loop-slot-measure = λ now. 64 - now.slot;
 }
 
-abbrev pub impl-Lines-leave : asked_for.impl-Lines-leave-given
-impl-Lines-leave = record {
-  loop-slot = λ now. (now.slot ≤ 64) × IsFree now.self.old.seats.old now.who × EmptyBefore now.self.old.slots.old now.who now.slot
-      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
-  loop-slot-measure = λ now. 64 - now.slot;
-  loop-place = λ now. (now.place ≤ 64) × EmptyBefore now.self.old.slots.old now.who 64 × GoneBefore now.self.old.slots.old now.self.old.seats.old now.who now.place
-      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
-  loop-place-measure = λ now. 64 - now.place;
-  loop-entry = λ now. (now.entry ≤ 256) × EmptyBefore now.self.old.slots.old now.who 64 × GoneBefore now.self.old.slots.old now.self.old.seats.old now.who 64
-      × FreeBefore now.self.old.entries.old now.who now.entry
-      × Leaving now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
-  loop-entry-measure = λ now. 256 - now.entry;
+abbrev pub impl-Lines-reserve : asked_for.impl-Lines-reserve-given
+impl-Lines-reserve = record {
+  loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ 64);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub impl-Lines-put : asked_for.impl-Lines-put-given
+impl-Lines-put = record {
+  loop-i = λ now. (now.count ≤ now.i) × (now.i ≤ 64);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub impl-Lines-family_set : asked_for.impl-Lines-family_set-given
+impl-Lines-family_set = record {
+  loop-i = λ now. KeepsMarks now.roots.now now.gone × OnlyUnder now.roots.now now.self.now.seats.old now.gone × AllBefore now.roots.now now.self.now.seats.old now.gone now.i;
+  loop-i-measure = λ now. 64 - now.i;
+  loop-steps = λ now. KeepsMarks now.roots.now now.gone × OnlyUnder now.roots.now now.self.now.seats.old now.gone × AllBefore now.roots.now now.self.now.seats.old now.gone now.i
+      × IsUnder now.self.now.seats.old now.steps now.i now.at × NoRoot now.roots.now now.self.now.seats.old now.i now.steps;
+  loop-steps-measure = λ now. 64 - now.steps;
+}
+
+abbrev pub impl-Lines-leave_set : asked_for.impl-Lines-leave_set-given
+impl-Lines-leave_set = record {
+  loop-i = λ now. (now.i ≤ 64) × (now.self.old.slots.old ≡ now.args.self.old.slots.old) × (now.self.old.entries.old ≡ now.args.self.old.entries.old) × Shuts now.gone now.args.self.old.seats.old now.self.old.seats.old × ShutBefore now.gone now.args.self.old.seats.old now.self.old.seats.old now.i;
+  loop-i-measure = λ now. 64 - now.i;
 }
 
 abbrev pub impl-Lines-mark_departures : asked_for.impl-Lines-mark_departures-given
 impl-Lines-mark_departures = record {
-  loop-who = λ now. (now.who ≤ 64) × OverBefore now.gone.now now.self.old.slots.old now.self.old.entries.old now.self.old.seats.old now.who
-      × Marked now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old
-          now.args.self.old.seats.old now.self.old.seats.old;
+  loop-who = λ now. (now.who ≤ 64) × (now.self.old.seats.old ≡ now.args.self.old.seats.old) × Marked now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.who;
   loop-who-measure = λ now. 64 - now.who;
-  loop-slot = λ now. (now.slot ≤ 64) × Goes now.gone.now now.who × (wait_of now.self.old.seats.old now.who ≡ Wait.Nothing)
-      × EmptyBefore now.self.old.slots.old now.who now.slot
-      × OverBefore now.gone.now now.self.old.slots.old now.self.old.entries.old now.self.old.seats.old now.who
-      × Marked now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old
-          now.args.self.old.seats.old now.self.old.seats.old;
+  loop-slot = λ now. (now.slot ≤ 64) × Goes now.gone.now now.who × EmptyBefore now.self.old.slots.old now.who now.slot × (now.self.old.seats.old ≡ now.args.self.old.seats.old) × Marked now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.who;
   loop-slot-measure = λ now. 64 - now.slot;
-  loop-entry = λ now. (now.entry ≤ 256) × Goes now.gone.now now.who × (wait_of now.self.old.seats.old now.who ≡ Wait.Nothing)
-      × EmptyBefore now.self.old.slots.old now.who 64 × FreeBefore now.self.old.entries.old now.who now.entry
-      × OverBefore now.gone.now now.self.old.slots.old now.self.old.entries.old now.self.old.seats.old now.who
-      × Marked now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old
-          now.args.self.old.seats.old now.self.old.seats.old;
-  loop-entry-measure = λ now. 256 - now.entry;
 }
 
 abbrev pub impl-Lines-restore_survivors : asked_for.impl-Lines-restore_survivors-given
 impl-Lines-restore_survivors = record {
-  loop-place = λ now. (now.place ≤ 64) × LiveBefore now.gone.now now.self.old.slots.old now.self.old.entries.old now.self.old.seats.old now.place
-      × Restored now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old
-          now.args.self.old.seats.old now.self.old.seats.old;
-  loop-place-measure = λ now. 64 - now.place;
-  loop-slot = λ now. (now.slot ≤ 64) × (Goes now.gone.now now.place → ⊥) × IsQuiet now.gone.now (wait_of now.self.old.seats.old now.place)
-      × LiveSlots now.gone.now now.self.old.slots.old now.self.old.entries.old now.place now.slot
-      × LiveBefore now.gone.now now.self.old.slots.old now.self.old.entries.old now.self.old.seats.old now.place
-      × Restored now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old
-          now.args.self.old.seats.old now.self.old.seats.old;
+  loop-who = λ now. (now.who ≤ 64) × LiveBefore now.gone.now now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old now.who
+      × Restored now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
+  loop-who-measure = λ now. 64 - now.who;
+  loop-slot = λ now. (now.slot ≤ 64) × (Goes now.gone.now now.who → ⊥) × IsQuiet now.gone.now now.args.self.old.entries.old now.args.self.old.seats.old (wait_of now.self.old.seats.old now.who) × RepliesTo now.self.old.seats.old now.who
+      × LiveSlots now.gone.now now.self.old.slots.old now.self.old.entries.old now.args.self.old.seats.old now.who now.slot × LiveBefore now.gone.now now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old now.who
+      × Restored now.gone.now now.args.self.old.slots.old now.self.old.slots.old now.args.self.old.entries.old now.self.old.entries.old now.args.self.old.seats.old now.self.old.seats.old;
   loop-slot-measure = λ now. 64 - now.slot;
+}
+
+abbrev pub impl-Lines-finish_entries : asked_for.impl-Lines-finish_entries-given
+impl-Lines-finish_entries = record {
+  loop-who = λ now. (now.who ≤ 64) × (now.self.old.slots.old ≡ now.args.self.old.slots.old) × (now.self.old.seats.old ≡ now.args.self.old.seats.old) × Finished now.gone.now now.args.self.old.seats.old now.args.self.old.entries.old now.self.old.entries.old now.who 0;
+  loop-who-measure = λ now. 64 - now.who;
+  loop-e = λ now. (now.e ≤ 256) × (now.who ≤ 64) × (now.self.old.slots.old ≡ now.args.self.old.slots.old) × (now.self.old.seats.old ≡ now.args.self.old.seats.old) × Finished now.gone.now now.args.self.old.seats.old now.args.self.old.entries.old now.self.old.entries.old now.who now.e;
+  loop-e-measure = λ now. 256 - now.e;
 }

@@ -1,42 +1,732 @@
 -- What containers ask for, each by the rule for its kind of step.
 from RattleGenerated.Prelude use ThisTarget
 mod Steps ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 use Rattle.lines.crate.needs as needs
 from Rattle.lines.crate.proofs.Lemmas use
-    all_asks, everywhere, holds_beyond, holds_past, row_beyond, seat_there, the_best, wait_beyond
+    same_counts, all_asks, everywhere, holds_beyond, holds_past, id_same, life_is, replied, reply_is, reply_other, same_life, asked_is, row_beyond, row_past, seat_there, set_back, the_best,
+    wait_beyond, wait_is
 from Rattle.lines.crate.proofs.Rules use
-    leave_entry, leave_place, sound_ask, sound_cut, sound_free, sound_lent, sound_make, sound_put, sound_stops
-from Rattle.lines.specs use Names, NobodyHolds, NobodyLeadsTo, holds, leads, row_of, target, wait_of
-from Rattle.lines.types use Entry, Seat, Thing, Wait
-from RattleGenerated.Prelude use Some, ◌≡◌, ◌≢◌, ◌⊎◌
-from native.List use get_elem?, set
+    IsReal, Released, Reseats, Stops, alive_change, alive_on, bound_on, closes_stops, empties, free_alone, questions_calm, questions_fill,
+    questions_less, questions_on, questions_release, questions_reseats, questions_row, reseats_lives, reseats_replies, reseats_waits, same_keeps,
+    sound_ask, sound_calm, sound_calmer, sound_fill, sound_idle, sound_less, sound_moves, sound_named, sound_release, sound_reseats, sound_taken,
+    stops_still
+from Rattle.lines.specs use
+    Bound, Fits, GivesNothing, OffersALine, OthersWaitOn, IsAlive, IsLine, IsPrivate, KeepsLives, KeepsQuestions, LendsALine, Names, NobodyHolds, SameCounts, SameLives, Sound, holds, leads, or_else,
+    place_of, reply_of, row_of, target, wait_of
+from Rattle.lines.types use Entry, Scope, Seat, Thing, Wait
+from RattleGenerated.Prelude use None, Option, Some, true, false, ◌≡◌, ◌≢◌, ◌⊎◌
+from native.Decide use dec_lt
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, same_or_not
+from native.List use get_elem?, length, set
 from std.Logic use inl, inr
 from std.Path use refl
 
+-- ---- Seats
+
+pub impl-Lines-enter-returns-clause-waits {𝓁} : needs.impl-Lines-enter-returns-clause-waits-goal {𝓁}
+impl-Lines-enter-returns-clause-waits known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = elim known.after-match-vacant.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (known.args.who, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind,
+            inr (known.vacant.ensures.fresh way.in-Ok.field-0 way.in-Ok.is).2)
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (grind)
+    ] in
+    reseats_waits step
+pub impl-Lines-enter-returns-clause-replies {𝓁} : needs.impl-Lines-enter-returns-clause-replies-goal {𝓁}
+impl-Lines-enter-returns-clause-replies known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = elim known.after-match-vacant.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (known.args.who, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind,
+            inr (known.vacant.ensures.fresh way.in-Ok.field-0 way.in-Ok.is).2)
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (grind)
+    ] in
+    reseats_replies step
+pub impl-Lines-enter-returns-clause-lives {𝓁} : needs.impl-Lines-enter-returns-clause-lives-goal {𝓁}
+impl-Lines-enter-returns-clause-lives known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = elim known.after-match-vacant.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (known.args.who, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind,
+            inr (known.vacant.ensures.fresh way.in-Ok.field-0 way.in-Ok.is).2)
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (grind)
+    ] in
+    reseats_lives step
 pub impl-Lines-enter-returns-clause-sound {𝓁} : needs.impl-Lines-enter-returns-clause-sound-goal {𝓁}
-impl-Lines-enter-returns-clause-sound known = let done = known.set_open.ensures in
-    λ sound. rw (done.slots, done.entries) (sound_stops sound λ w. grind (done.waits w))
-pub impl-Lines-stop_waiting-returns-clause-sound {𝓁} : needs.impl-Lines-stop_waiting-returns-clause-sound-goal {𝓁}
-impl-Lines-stop_waiting-returns-clause-sound known = let done = known.set_wait.ensures in
-    λ sound. rw (done.slots, done.entries) (sound_stops sound λ w. grind (done.seats w))
+impl-Lines-enter-returns-clause-sound known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = elim known.after-match-vacant.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (known.args.who, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind,
+            inr (known.vacant.ensures.fresh way.in-Ok.field-0 way.in-Ok.is).2)
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (grind)
+    ] in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (sound_reseats sound step)
+pub impl-Lines-reserve-returns-clause-waits {𝓁} : needs.impl-Lines-reserve-returns-clause-waits-goal {𝓁}
+impl-Lines-reserve-returns-clause-waits known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = inr (known.args.place, known.in-Some-get_mut.field-0.old, known.in-Some-get_mut.field-0.new, grind, grind, grind, grind, grind,
+      inr (known.vacant-id.ensures.fresh known.in_ok-id.field-0 known.in_ok-id.is).2) in
+    reseats_waits step
+pub impl-Lines-reserve-returns-clause-replies {𝓁} : needs.impl-Lines-reserve-returns-clause-replies-goal {𝓁}
+impl-Lines-reserve-returns-clause-replies known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = inr (known.args.place, known.in-Some-get_mut.field-0.old, known.in-Some-get_mut.field-0.new, grind, grind, grind, grind, grind,
+      inr (known.vacant-id.ensures.fresh known.in_ok-id.field-0 known.in_ok-id.is).2) in
+    reseats_replies step
+pub impl-Lines-reserve-returns-clause-lives {𝓁} : needs.impl-Lines-reserve-returns-clause-lives-goal {𝓁}
+impl-Lines-reserve-returns-clause-lives known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = inr (known.args.place, known.in-Some-get_mut.field-0.old, known.in-Some-get_mut.field-0.new, grind, grind, grind, grind, grind,
+      inr (known.vacant-id.ensures.fresh known.in_ok-id.field-0 known.in_ok-id.is).2) in
+    reseats_lives step
+pub impl-Lines-reserve-returns-clause-sound {𝓁} : needs.impl-Lines-reserve-returns-clause-sound-goal {𝓁}
+impl-Lines-reserve-returns-clause-sound known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = inr (known.args.place, known.in-Some-get_mut.field-0.old, known.in-Some-get_mut.field-0.new, grind, grind, grind, grind, grind,
+      inr (known.vacant-id.ensures.fresh known.in_ok-id.field-0 known.in_ok-id.is).2) in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (sound_reseats sound step)
+pub impl-Lines-activate-returns-clause-sound {𝓁} : needs.impl-Lines-activate-returns-clause-sound-goal {𝓁}
+impl-Lines-activate-returns-clause-sound known sound =
+    let old = known.args.self.old in
+    let mid = known.match-gift.self in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    let free = known.free_slot-slot.ensures.value known.in-Some.field-0 known.in-Some.is in
+    let apart : known.args.parent ≢ place_of known.args.id = λ same. known.is_open.ensures.no known.if-is_open.is
+          (rw (known.place.ensures.value, ← same) (known.child.ensures.owner known.if-not-child.is)) in
+    let first : Sound mid.slots.old mid.entries.old mid.seats.old × KeepsQuestions old.slots.old mid.slots.old old.entries.old mid.entries.old old.seats.old mid.seats.old
+          × (holds mid.slots.old known.args.parent known.in-Some.field-0 ≡ Thing.Empty) = elim known.match-gift.branch [
+      | inl way ↦
+          let done = way.give_child-out.ensures in
+          let moved = done.moved way.in_ok-out.field-0 way.in_ok-out.is in
+          rw way.self-is (done.sound alive sound, done.queued alive sound, elim (moved.1.3 known.args.parent known.in-Some.field-0) [
+            | inl same ↦ rw same free.2
+            | inr new ↦ elim new [ inl there ↦ absurd (apart there.0) | inr gone ↦ gone.3 ]
+          ])
+      | inr way ↦ rw way.self-is (sound, questions_reseats (inl refl), free.2)
+    ] in
+    let step : Reseats mid.seats.old known.borrow-get_mut.new = elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let seat = way.in-Some-get_mut.field-0.old in
+          let found : get_elem? mid.seats.old known.place-2.result ≡ Some seat = grind in
+          inr (known.place-2.result, seat, way.in-Some-get_mut.field-0.new, found, grind, grind, grind, grind, inl (
+            let lives : SameLives old.seats.old mid.seats.old = elim known.match-gift.branch [
+              | inl it ↦ rw it.self-is it.give_child-out.ensures.lives
+              | inr it ↦ rw it.self-is (λ _. refl)
+            ] in
+            let here = life_is mid.seats.old known.place-2.result found in
+            let same : known.place-2.result ≡ place_of known.args.id = known.place-2.ensures.value in
+            grind (here, lives known.place-2.result, alive, same)))
+      | inr way ↦ inl (grind)
+    ] in
+    let set = known.set.ensures in
+    let two = sound_reseats first.0 step in
+    rw (set.entries, set.seats) (sound_fill known.args.parent known.in-Some.field-0 (Thing.Child known.place-3.result) two (λ to e is. absurd (grind only (is))) set.slots first.2)
+pub impl-Lines-activate-returns-clause-queued {𝓁} : needs.impl-Lines-activate-returns-clause-queued-goal {𝓁}
+impl-Lines-activate-returns-clause-queued known sound =
+    let old = known.args.self.old in
+    let mid = known.match-gift.self in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    let free = known.free_slot-slot.ensures.value known.in-Some.field-0 known.in-Some.is in
+    let apart : known.args.parent ≢ place_of known.args.id = λ same. known.is_open.ensures.no known.if-is_open.is
+          (rw (known.place.ensures.value, ← same) (known.child.ensures.owner known.if-not-child.is)) in
+    let first : Sound mid.slots.old mid.entries.old mid.seats.old × KeepsQuestions old.slots.old mid.slots.old old.entries.old mid.entries.old old.seats.old mid.seats.old
+          × (holds mid.slots.old known.args.parent known.in-Some.field-0 ≡ Thing.Empty) = elim known.match-gift.branch [
+      | inl way ↦
+          let done = way.give_child-out.ensures in
+          let moved = done.moved way.in_ok-out.field-0 way.in_ok-out.is in
+          rw way.self-is (done.sound alive sound, done.queued alive sound, elim (moved.1.3 known.args.parent known.in-Some.field-0) [
+            | inl same ↦ rw same free.2
+            | inr new ↦ elim new [ inl there ↦ absurd (apart there.0) | inr gone ↦ gone.3 ]
+          ])
+      | inr way ↦ rw way.self-is (sound, questions_reseats (inl refl), free.2)
+    ] in
+    let step : Reseats mid.seats.old known.borrow-get_mut.new = elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let seat = way.in-Some-get_mut.field-0.old in
+          let found : get_elem? mid.seats.old known.place-2.result ≡ Some seat = grind in
+          inr (known.place-2.result, seat, way.in-Some-get_mut.field-0.new, found, grind, grind, grind, grind, inl (
+            let lives : SameLives old.seats.old mid.seats.old = elim known.match-gift.branch [
+              | inl it ↦ rw it.self-is it.give_child-out.ensures.lives
+              | inr it ↦ rw it.self-is (λ _. refl)
+            ] in
+            let here = life_is mid.seats.old known.place-2.result found in
+            let same : known.place-2.result ≡ place_of known.args.id = known.place-2.ensures.value in
+            grind (here, lives known.place-2.result, alive, same)))
+      | inr way ↦ inl (grind)
+    ] in
+    let set = known.set.ensures in
+    let two = sound_reseats first.0 step in
+    rw (set.entries, set.seats) (questions_on {b = mid.slots.old} {e = mid.entries.old} {h = known.borrow-get_mut.new} (questions_on {b = mid.slots.old} {e = mid.entries.old} {h = mid.seats.old} first.1 (questions_reseats step)) (questions_fill known.args.parent known.in-Some.field-0 (Thing.Child known.place-3.result) two set.slots first.2))
+pub impl-Lines-put-returns-then-parent-ne0-clause-waits {𝓁} : needs.impl-Lines-put-returns-then-parent-ne0-clause-waits-goal {𝓁}
+impl-Lines-put-returns-then-parent-ne0-clause-waits known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in_ok-child.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in_ok-child.field-0.new ≡ seat = elim known.after-if-who-place-in-Child.branch [ inl way ↦ grind | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    reseats_waits step
+pub impl-Lines-put-returns-then-parent-ne0-clause-replies {𝓁} : needs.impl-Lines-put-returns-then-parent-ne0-clause-replies-goal {𝓁}
+impl-Lines-put-returns-then-parent-ne0-clause-replies known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in_ok-child.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in_ok-child.field-0.new ≡ seat = elim known.after-if-who-place-in-Child.branch [ inl way ↦ grind | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    reseats_replies step
+pub impl-Lines-put-returns-then-parent-ne0-clause-lives {𝓁} : needs.impl-Lines-put-returns-then-parent-ne0-clause-lives-goal {𝓁}
+impl-Lines-put-returns-then-parent-ne0-clause-lives known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in_ok-child.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in_ok-child.field-0.new ≡ seat = elim known.after-if-who-place-in-Child.branch [ inl way ↦ grind | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    reseats_lives step
+pub impl-Lines-put-returns-then-parent-ne0-clause-sound {𝓁} : needs.impl-Lines-put-returns-then-parent-ne0-clause-sound-goal {𝓁}
+impl-Lines-put-returns-then-parent-ne0-clause-sound known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in_ok-child.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in_ok-child.field-0.new ≡ seat = elim known.after-if-who-place-in-Child.branch [ inl way ↦ grind | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (sound_reseats sound step)
+pub impl-Lines-put-returns-then-parent-ne0-clause-queued {𝓁} : needs.impl-Lines-put-returns-then-parent-ne0-clause-queued-goal {𝓁}
+impl-Lines-put-returns-then-parent-ne0-clause-queued known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in_ok-child.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in_ok-child.field-0.new ≡ seat = elim known.after-if-who-place-in-Child.branch [ inl way ↦ grind | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (questions_reseats step)
+pub impl-Lines-put-returns-clause-waits {𝓁} : needs.impl-Lines-put-returns-clause-waits-goal {𝓁}
+impl-Lines-put-returns-clause-waits known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = rw known.set.ensures.seats (elim known.match-thing.branch [
+      | inl way ↦ inl (way.self-seats-is)
+      | inr (inl way) ↦ inr (way.in-Child.place, way.in_ok-child.field-0.old, way.in_ok-child.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+      | inr (inr way) ↦ inl (way.self-seats-is)
+    ]) in
+    reseats_waits step
+pub impl-Lines-put-returns-clause-replies {𝓁} : needs.impl-Lines-put-returns-clause-replies-goal {𝓁}
+impl-Lines-put-returns-clause-replies known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = rw known.set.ensures.seats (elim known.match-thing.branch [
+      | inl way ↦ inl (way.self-seats-is)
+      | inr (inl way) ↦ inr (way.in-Child.place, way.in_ok-child.field-0.old, way.in_ok-child.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+      | inr (inr way) ↦ inl (way.self-seats-is)
+    ]) in
+    reseats_replies step
+pub impl-Lines-put-returns-clause-lives {𝓁} : needs.impl-Lines-put-returns-clause-lives-goal {𝓁}
+impl-Lines-put-returns-clause-lives known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = rw known.set.ensures.seats (elim known.match-thing.branch [
+      | inl way ↦ inl (way.self-seats-is)
+      | inr (inl way) ↦ inr (way.in-Child.place, way.in_ok-child.field-0.old, way.in_ok-child.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+      | inr (inr way) ↦ inl (way.self-seats-is)
+    ]) in
+    reseats_lives step
+pub impl-Lines-put-returns-clause-sound {𝓁} : needs.impl-Lines-put-returns-clause-sound-goal {𝓁}
+impl-Lines-put-returns-clause-sound known sound =
+    let step : Reseats known.args.self.old.seats.old known.match-thing.self-seats = elim known.match-thing.branch [
+      | inl way ↦ inl (way.self-seats-is)
+      | inr (inl way) ↦ inr (way.in-Child.place, way.in_ok-child.field-0.old, way.in_ok-child.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+      | inr (inr way) ↦ inl (way.self-seats-is)
+    ] in
+    let two = sound_reseats sound step in
+    let set = known.set.ensures in
+    let empty = (known.free_slot-slot.ensures.value known.in_ok-slot.field-0 known.in_ok-slot.is).2 in
+    rw (set.entries, set.seats) (sound_fill known.args.who known.in_ok-slot.field-0 known.args.thing two (λ to e is. elim known.match-thing.branch [
+        | inl way ↦ (way.in-Held.number, Scope.Shared, grind, inl (λ it. it))
+        | inr (inl way) ↦ absurd (grind)
+        | inr (inr way) ↦ absurd (grind)
+      ]) set.slots empty)
+pub impl-Lines-put-returns-clause-queued {𝓁} : needs.impl-Lines-put-returns-clause-queued-goal {𝓁}
+impl-Lines-put-returns-clause-queued known sound =
+    let step : Reseats known.args.self.old.seats.old known.match-thing.self-seats = elim known.match-thing.branch [
+      | inl way ↦ inl (way.self-seats-is)
+      | inr (inl way) ↦ inr (way.in-Child.place, way.in_ok-child.field-0.old, way.in_ok-child.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+      | inr (inr way) ↦ inl (way.self-seats-is)
+    ] in
+    let two = sound_reseats sound step in
+    let set = known.set.ensures in
+    let empty = (known.free_slot-slot.ensures.value known.in_ok-slot.field-0 known.in_ok-slot.is).2 in
+    rw (set.entries, set.seats) (questions_on {b = known.args.self.old.slots.old} {e = known.args.self.old.entries.old} {h = known.match-thing.self-seats} (questions_reseats step) (questions_fill known.args.who known.in_ok-slot.field-0 known.args.thing two set.slots empty))
+
+-- ---- A slot is given up
+
+pub impl-Lines-close-returns-then-reserved-clause-waits {𝓁} : needs.impl-Lines-close-returns-then-reserved-clause-waits-goal {𝓁}
+impl-Lines-close-returns-then-reserved-clause-waits known w =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in-Some.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in-Some.field-0.new ≡ seat = elim known.after-if-open-in-Some.branch [ inl way ↦ way.end-child | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    let it = reseats_waits step w in (it.1, inl it.0)
+pub impl-Lines-close-returns-then-reserved-clause-replies {𝓁} : needs.impl-Lines-close-returns-then-reserved-clause-replies-goal {𝓁}
+impl-Lines-close-returns-then-reserved-clause-replies known w =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in-Some.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in-Some.field-0.new ≡ seat = elim known.after-if-open-in-Some.branch [ inl way ↦ way.end-child | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    inl (reseats_replies step w)
+pub impl-Lines-close-returns-then-reserved-clause-lives {𝓁} : needs.impl-Lines-close-returns-then-reserved-clause-lives-goal {𝓁}
+impl-Lines-close-returns-then-reserved-clause-lives known =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in-Some.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in-Some.field-0.new ≡ seat = elim known.after-if-open-in-Some.branch [ inl way ↦ way.end-child | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    reseats_lives step
+pub impl-Lines-close-returns-then-reserved-clause-sound {𝓁} : needs.impl-Lines-close-returns-then-reserved-clause-sound-goal {𝓁}
+impl-Lines-close-returns-then-reserved-clause-sound known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in-Some.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in-Some.field-0.new ≡ seat = elim known.after-if-open-in-Some.branch [ inl way ↦ way.end-child | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (sound_reseats sound step)
+pub impl-Lines-close-returns-then-reserved-clause-queued {𝓁} : needs.impl-Lines-close-returns-then-reserved-clause-queued-goal {𝓁}
+impl-Lines-close-returns-then-reserved-clause-queued known sound =
+    let step : Reseats known.args.self.old.seats.old known.args.self.new.seats.old = let seat = known.in-Some.field-0.old in
+      let found : get_elem? known.args.self.old.seats.old known.in-Child.place ≡ Some seat = grind in
+      let same : known.in-Some.field-0.new ≡ seat = elim known.after-if-open-in-Some.branch [ inl way ↦ way.end-child | inr way ↦ way.end-child ] in
+      let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.in-Child.place seat = grind in
+      inl (rw is (set_back known.args.self.old.seats.old known.in-Child.place found)) in
+    let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+    rw (slots, entries) (questions_reseats step)
+pub impl-Lines-close-returns-clause-waits {𝓁} : needs.impl-Lines-close-returns-clause-waits-goal {𝓁}
+impl-Lines-close-returns-clause-waits known w =
+    let first = known.after-match-thing.self-seats in
+    let mid = known.borrow-release.new in
+    let step : Reseats known.args.self.old.seats.old first = elim known.after-match-thing.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (way.in-Child.place, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (way.self-seats-is)
+    ] in
+    let done = known.release.ensures in
+    let seats : known.args.self.new.seats.old ≡ mid.seats.old = elim known.after-match-thing-2.branch [
+      | inl way ↦ elim way.after-match-entry.branch [
+        | inl it ↦ elim it.if-not-is_held.branch [ inl last ↦ last.set_entry.ensures.seats | inr still ↦ rw still.end-self refl ]
+        | inr it ↦ rw it.end-self refl
+      ]
+      | inr way ↦ rw way.end-self refl
+    ] in
+    let it = reseats_waits step w in
+    let now = done.waits w in
+    rw seats (rw now.0 it.1, elim now.1 [ inl same ↦ inl (rw same it.0) | inr shut ↦ inr shut ])
+pub impl-Lines-close-returns-clause-replies {𝓁} : needs.impl-Lines-close-returns-clause-replies-goal {𝓁}
+impl-Lines-close-returns-clause-replies known w =
+    let first = known.after-match-thing.self-seats in
+    let mid = known.borrow-release.new in
+    let step : Reseats known.args.self.old.seats.old first = elim known.after-match-thing.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (way.in-Child.place, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (way.self-seats-is)
+    ] in
+    let done = known.release.ensures in
+    let seats : known.args.self.new.seats.old ≡ mid.seats.old = elim known.after-match-thing-2.branch [
+      | inl way ↦ elim way.after-match-entry.branch [
+        | inl it ↦ elim it.if-not-is_held.branch [ inl last ↦ last.set_entry.ensures.seats | inr still ↦ rw still.end-self refl ]
+        | inr it ↦ rw it.end-self refl
+      ]
+      | inr way ↦ rw way.end-self refl
+    ] in
+    rw seats (elim (done.replies w) [ inl same ↦ inl (rw same (reseats_replies step w)) | inr none ↦ inr none ])
+pub impl-Lines-close-returns-clause-lives {𝓁} : needs.impl-Lines-close-returns-clause-lives-goal {𝓁}
+impl-Lines-close-returns-clause-lives known =
+    let first = known.after-match-thing.self-seats in
+    let mid = known.borrow-release.new in
+    let step : Reseats known.args.self.old.seats.old first = elim known.after-match-thing.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (way.in-Child.place, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (way.self-seats-is)
+    ] in
+    let done = known.release.ensures in
+    let seats : known.args.self.new.seats.old ≡ mid.seats.old = elim known.after-match-thing-2.branch [
+      | inl way ↦ elim way.after-match-entry.branch [
+        | inl it ↦ elim it.if-not-is_held.branch [ inl last ↦ last.set_entry.ensures.seats | inr still ↦ rw still.end-self refl ]
+        | inr it ↦ rw it.end-self refl
+      ]
+      | inr way ↦ rw way.end-self refl
+    ] in
+    rw seats (λ id alive. same_keeps done.lives id (reseats_lives step id alive))
+pub impl-Lines-close-returns-clause-sound {𝓁} : needs.impl-Lines-close-returns-clause-sound-goal {𝓁}
+impl-Lines-close-returns-clause-sound known sound =
+    let first = known.after-match-thing.self-seats in
+    let mid = known.borrow-release.new in
+    let step : Reseats known.args.self.old.seats.old first = elim known.after-match-thing.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (way.in-Child.place, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (way.self-seats-is)
+    ] in
+    let done = known.release.ensures in
+    let gone : Released known.args.self.old.slots.old mid.slots.old first mid.seats.old known.args.who known.args.slot
+          = (done.slots, done.there, done.waits, done.through, done.loan, done.replies, done.lives) in
+    let two = sound_reseats sound step in
+    let three : Sound mid.slots.old known.args.self.old.entries.old mid.seats.old = sound_release known.args.who known.args.slot two gone in
+    let asked : KeepsQuestions known.args.self.old.slots.old mid.slots.old known.args.self.old.entries.old known.args.self.old.entries.old known.args.self.old.seats.old mid.seats.old
+          = questions_on {b = known.args.self.old.slots.old} {e = known.args.self.old.entries.old} {h = first} (questions_reseats step) (questions_release known.args.who known.args.slot two gone) in
+    elim known.after-match-thing-2.branch [
+      | inl way ↦ elim way.after-match-entry.branch [
+        | inl it ↦ elim it.if-not-is_held.branch [
+          | inl last ↦
+              let set = last.set_entry.ensures in
+              let nobody = it.is_held.ensures.value last.if-not-is_held.is in
+              let notice = last.notice.ensures.value in
+              let row : row_of known.args.self.old.entries.old way.in-Line.to way.in-Line.entry ≡ Entry.Held it.in-Held.number it.in-Held.scope = grind (done.entries) in
+              rw (set.slots, set.seats) (sound_idle way.in-Line.to way.in-Line.entry last.notice.result three nobody (rw done.entries at set.entries)
+                (λ n scope. (λ is. grind only (is, notice.1), λ is. grind only (is, notice.1)))
+                (λ n names. inl (it.in-Held.scope, grind only (names, notice.1, row))))
+          | inr still ↦ rw (still.end-self, done.entries) three
+        ]
+        | inr it ↦ rw (it.end-self, done.entries) three
+      ]
+      | inr way ↦ rw (way.end-self, done.entries) three
+    ]
+pub impl-Lines-close-returns-clause-queued {𝓁} : needs.impl-Lines-close-returns-clause-queued-goal {𝓁}
+impl-Lines-close-returns-clause-queued known sound =
+    let first = known.after-match-thing.self-seats in
+    let mid = known.borrow-release.new in
+    let step : Reseats known.args.self.old.seats.old first = elim known.after-match-thing.branch [
+      | inl way ↦ elim way.after-match-get_mut.branch [
+        | inl it ↦ inr (way.in-Child.place, it.in-Some.field-0.old, it.in-Some.field-0.new, grind, grind, grind, grind, grind, inl (grind))
+        | inr it ↦ inl (grind)
+      ]
+      | inr way ↦ inl (way.self-seats-is)
+    ] in
+    let done = known.release.ensures in
+    let gone : Released known.args.self.old.slots.old mid.slots.old first mid.seats.old known.args.who known.args.slot
+          = (done.slots, done.there, done.waits, done.through, done.loan, done.replies, done.lives) in
+    let two = sound_reseats sound step in
+    let three : Sound mid.slots.old known.args.self.old.entries.old mid.seats.old = sound_release known.args.who known.args.slot two gone in
+    let asked : KeepsQuestions known.args.self.old.slots.old mid.slots.old known.args.self.old.entries.old known.args.self.old.entries.old known.args.self.old.seats.old mid.seats.old
+          = questions_on {b = known.args.self.old.slots.old} {e = known.args.self.old.entries.old} {h = first} (questions_reseats step) (questions_release known.args.who known.args.slot two gone) in
+    elim known.after-match-thing-2.branch [
+      | inl way ↦ elim way.after-match-entry.branch [
+        | inl it ↦ elim it.if-not-is_held.branch [
+          | inl last ↦
+              let set = last.set_entry.ensures in
+              let nobody = it.is_held.ensures.value last.if-not-is_held.is in
+              let notice = last.notice.ensures.value in
+              let row : row_of known.args.self.old.entries.old way.in-Line.to way.in-Line.entry ≡ Entry.Held it.in-Held.number it.in-Held.scope = grind (done.entries) in
+              rw (set.slots, set.seats) (questions_on {b = mid.slots.old} {e = known.args.self.old.entries.old} {h = mid.seats.old} asked
+                (questions_row way.in-Line.to way.in-Line.entry last.notice.result three nobody (rw done.entries at set.entries)))
+          | inr still ↦ rw (still.end-self, done.entries) asked
+        ]
+        | inr it ↦ rw (it.end-self, done.entries) asked
+      ]
+      | inr way ↦ rw (way.end-self, done.entries) asked
+    ]
+pub impl-Lines-release-returns-clause-there {𝓁} : needs.impl-Lines-release-returns-clause-there-goal {𝓁}
+impl-Lines-release-returns-clause-there known = rw known.check_loan.ensures.slots (grind (holds_beyond, holds_past))
+pub impl-Lines-release-returns-clause-through {𝓁} : needs.impl-Lines-release-returns-clause-through-goal {𝓁}
+impl-Lines-release-returns-clause-through known to e order lend thing is =
+    let mid = known.after-match-wait.self in
+    let below : known.args.who < 64 = grind (holds_beyond) in
+    let kept : wait_of mid.seats.old known.args.who ≡ Wait.Asking to (Some e) lend order = grind (known.check_loan.ensures.waits known.args.who, known.set.ensures.seats) in
+    elim known.after-match-wait.branch [
+      | inl way ↦ elim way.after-match-thing.branch [
+        | inl it ↦ elim it.after-if-maker-to.branch [
+          | inl shut ↦ grind (shut.set_wait.ensures.there below)
+          | inr other ↦ grind
+        ]
+        | inr it ↦ grind
+      ]
+      | inr way ↦ grind
+    ]
+pub impl-Lines-check_loan-returns-clause-loan {𝓁} : needs.impl-Lines-check_loan-returns-clause-loan-goal {𝓁}
+impl-Lines-check_loan-returns-clause-loan known to entry s order is = elim known.after-match-wait.branch [
+      | inl way ↦ elim way.match-thing.branch [
+        | inl it ↦ (it.in-Line.to, it.in-Line.entry, grind)
+        | inr it ↦ absurd (grind (it.set_wait.ensures.there, wait_beyond))
+      ]
+      | inr way ↦ absurd (grind)
+    ]
+
+-- ---- Lines are made and change hands
+
+pub impl-Lines-create-returns-clause-sound {𝓁} : needs.impl-Lines-create-returns-clause-sound-goal {𝓁}
+impl-Lines-create-returns-clause-sound known alive sound =
+    let e = known.match-find.entry in
+    let who = known.args.who in
+    let free = known.free_slot-slot.ensures.value known.in-Some-free_slot.field-0 known.in-Some-free_slot.is in
+    let make = known.set_entry.ensures in
+    let set = known.set.ensures in
+    let there : row_of known.borrow-set_entry.new.entries.old who e ≡ Entry.Held known.args.number known.args.scope = make.there free.0 (elim known.match-find.branch [
+      | inl way ↦ rw way.entry-is (known.find.ensures.value way.in-Some.field-0 way.in-Some.is).0
+      | inr way ↦ rw way.entry-is (way.free_entry.ensures.value way.in-Some-free_entry.field-0 way.in-Some-free_entry.is).0
+    ]) in
+    let alone : (IsPrivate known.args.scope → ⊥) ⊎ NobodyHolds known.args.self.old.slots.old who e = elim known.match-find.branch [
+      | inl way ↦ inl (elim way.after-match-in-Some.branch [ inl it ↦ rw it.in-Shared.is (λ it. it) | inr it ↦ rw it.in-Shared-2.is (λ it. it) ])
+      | inr way ↦ inr (free_alone who e sound (rw way.entry-is (way.free_entry.ensures.value way.in-Some-free_entry.field-0 way.in-Some-free_entry.is).1))
+    ] in
+    let one : Sound known.args.self.old.slots.old known.borrow-set_entry.new.entries.old known.args.self.old.seats.old = sound_named who e known.args.number known.args.scope sound known.if-number-eq0.is
+      (elim known.match-find.branch [
+        | inl way ↦ inl (rw way.entry-is (known.find.ensures.value way.in-Some.field-0 way.in-Some.is).1)
+        | inr way ↦ inr (known.find.ensures.none way.in-None.is)
+      ])
+      (λ private. elim alone [ inl common ↦ absurd (common private) | inr nobody ↦ nobody ]) alive make.entries in
+    rw (set.entries, set.seats, make.seats) (sound_fill who known.in-Some-free_slot.field-0 (Thing.Line who e) one
+      (λ to f is. (known.args.number, known.args.scope, grind only (is, there), elim alone [
+        | inl common ↦ inl common
+        | inr nobody ↦ inr (rw (let a : to ≡ who = grind only (is) in a, let b : f ≡ e = grind only (is) in b) nobody)
+      ])) (rw make.slots at set.slots) free.2)
+pub impl-Lines-transfer-returns-clause-sound {𝓁} : needs.impl-Lines-transfer-returns-clause-sound-goal {𝓁}
+impl-Lines-transfer-returns-clause-sound known was bound fits sound =
+    let old = known.args.self.old in
+    let line = known.in_ok-to.field-0 in
+    let had = known.line-to.ensures.value line known.in_ok-to.is in
+    let same : was ≡ line.3 = grind only (bound.3, bound.4, had.0, had.1) in
+    let free = (known.free_slot-out.ensures.value known.in-Some.field-0 known.in-Some.is).2 in
+    let set = known.set.ensures in
+    elim known.after-match-change.branch [
+      | inl way ↦
+          let scope = way.in-Some-change.field-0 in
+          let private : IsPrivate was × IsAlive old.seats.old scope = rw way.in-Some-change.is at fits in
+          let make = way.set_entry.ensures in
+          let gone = way.release.ensures in
+          let there : row_of way.borrow-set_entry.new.entries.old line.0 line.1 ≡ Entry.Held line.2 scope
+                = make.there (grind (row_beyond, had.1)) (grind (row_past, had.1)) in
+          let all : Released way.borrow-set_entry.new.slots.old way.borrow-release.new.slots.old way.borrow-set_entry.new.seats.old way.borrow-release.new.seats.old known.args.«from» known.args.slot
+                = (gone.slots, gone.there, gone.waits, gone.through, gone.loan, gone.replies, gone.lives) in
+          let moved = sound_moves known.args.«from» known.args.slot known.args.dest known.in-Some.field-0 line.0 line.1 line.2 was scope sound
+                (had.0, rw same had.1, private.0, private.1, make.entries, there, rw (make.slots, make.seats) at all, free, rw way.self-is at set.slots) in
+          rw (set.entries, set.seats, way.self-is, gone.entries) moved.0
+      | inr way ↦
+          let common : IsPrivate was → ⊥ = rw way.in-None-change.is at fits in
+          let sets = rw way.self-is at set.slots in
+          rw (set.entries, set.seats, way.self-is) (sound_fill known.args.dest known.in-Some.field-0 (Thing.Line line.0 line.1) sound (λ to e is. (line.2, was, rw same (grind only (is, had.1)), inl common)) sets free)
+    ]
+pub impl-Lines-transfer-returns-clause-queued {𝓁} : needs.impl-Lines-transfer-returns-clause-queued-goal {𝓁}
+impl-Lines-transfer-returns-clause-queued known was bound fits sound =
+    let old = known.args.self.old in
+    let line = known.in_ok-to.field-0 in
+    let had = known.line-to.ensures.value line known.in_ok-to.is in
+    let same : was ≡ line.3 = grind only (bound.3, bound.4, had.0, had.1) in
+    let free = (known.free_slot-out.ensures.value known.in-Some.field-0 known.in-Some.is).2 in
+    let set = known.set.ensures in
+    elim known.after-match-change.branch [
+      | inl way ↦
+          let scope = way.in-Some-change.field-0 in
+          let private : IsPrivate was × IsAlive old.seats.old scope = rw way.in-Some-change.is at fits in
+          let make = way.set_entry.ensures in
+          let gone = way.release.ensures in
+          let there : row_of way.borrow-set_entry.new.entries.old line.0 line.1 ≡ Entry.Held line.2 scope
+                = make.there (grind (row_beyond, had.1)) (grind (row_past, had.1)) in
+          let all : Released way.borrow-set_entry.new.slots.old way.borrow-release.new.slots.old way.borrow-set_entry.new.seats.old way.borrow-release.new.seats.old known.args.«from» known.args.slot
+                = (gone.slots, gone.there, gone.waits, gone.through, gone.loan, gone.replies, gone.lives) in
+          let moved = sound_moves known.args.«from» known.args.slot known.args.dest known.in-Some.field-0 line.0 line.1 line.2 was scope sound
+                (had.0, rw same had.1, private.0, private.1, make.entries, there, rw (make.slots, make.seats) at all, free, rw way.self-is at set.slots) in
+          rw (set.entries, set.seats, way.self-is, gone.entries) moved.1
+      | inr way ↦
+          let common : IsPrivate was → ⊥ = rw way.in-None-change.is at fits in
+          let sets = rw way.self-is at set.slots in
+          rw (set.entries, set.seats, way.self-is) (questions_fill known.args.dest known.in-Some.field-0 (Thing.Line line.0 line.1) sound sets free)
+    ]
+pub impl-Lines-transfer-returns-clause-numbers {𝓁} : needs.impl-Lines-transfer-returns-clause-numbers-goal {𝓁}
+impl-Lines-transfer-returns-clause-numbers known was bound fits sound =
+    let old = known.args.self.old in
+    let line = known.in_ok-to.field-0 in
+    let had = known.line-to.ensures.value line known.in_ok-to.is in
+    let same : was ≡ line.3 = grind only (bound.3, bound.4, had.0, had.1) in
+    let free = (known.free_slot-out.ensures.value known.in-Some.field-0 known.in-Some.is).2 in
+    let set = known.set.ensures in
+    elim known.after-match-change.branch [
+      | inl way ↦
+          let scope = way.in-Some-change.field-0 in
+          let private : IsPrivate was × IsAlive old.seats.old scope = rw way.in-Some-change.is at fits in
+          let make = way.set_entry.ensures in
+          let gone = way.release.ensures in
+          let there : row_of way.borrow-set_entry.new.entries.old line.0 line.1 ≡ Entry.Held line.2 scope
+                = make.there (grind (row_beyond, had.1)) (grind (row_past, had.1)) in
+          let all : Released way.borrow-set_entry.new.slots.old way.borrow-release.new.slots.old way.borrow-set_entry.new.seats.old way.borrow-release.new.seats.old known.args.«from» known.args.slot
+                = (gone.slots, gone.there, gone.waits, gone.through, gone.loan, gone.replies, gone.lives) in
+          let moved = sound_moves known.args.«from» known.args.slot known.args.dest known.in-Some.field-0 line.0 line.1 line.2 was scope sound
+                (had.0, rw same had.1, private.0, private.1, make.entries, there, rw (make.slots, make.seats) at all, free, rw way.self-is at set.slots) in
+          rw (set.entries, way.self-is, gone.entries) moved.2
+      | inr way ↦
+          let common : IsPrivate was → ⊥ = rw way.in-None-change.is at fits in
+          let sets = rw way.self-is at set.slots in
+          rw (set.entries, way.self-is) (λ _ _ _ _ _ _ _ _ row. row)
+    ]
+pub impl-Lines-transfer-returns-clause-has {𝓁} : needs.impl-Lines-transfer-returns-clause-has-goal {𝓁}
+impl-Lines-transfer-returns-clause-has known out is was bound alive =
+    let line = known.in_ok-to.field-0 in
+    let had = known.line-to.ensures.value line known.in_ok-to.is in
+    let same : was ≡ line.3 = grind only (bound.3, bound.4, had.0, had.1) in
+    let free = known.free_slot-out.ensures.value known.in-Some.field-0 known.in-Some.is in
+    let set = known.set.ensures in
+    let here : out ≡ known.in-Some.field-0 = grind only (is) in
+    let lives : KeepsLives known.args.self.old.seats.old known.args.self.new.seats.old = same_keeps (grind) in
+    rw here (line.0, line.1, line.2, set.there free.0 free.1, elim known.after-match-change.branch [
+      | inl way ↦ rw (set.entries, way.self-is, way.release.ensures.entries, way.in-Some-change.is)
+          (way.set_entry.ensures.there (grind (row_beyond, had.1)) (grind (row_past, had.1)))
+      | inr way ↦ rw (set.entries, way.self-is, way.in-None-change.is) (rw same had.1)
+    ], alive_on lives (or_else known.args.change was) alive)
+pub impl-Lines-give_child-returns-clause-sound {𝓁} : needs.impl-Lines-give_child-returns-clause-sound-goal {𝓁}
+impl-Lines-give_child-returns-clause-sound known alive sound =
+    let line = known.in_ok-scope.field-0 in
+    let had = known.line-scope.ensures.value line known.in_ok-scope.is in
+    let bound : Bound known.args.self.old.slots.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.parent known.args.slot line.3 = (line.0, line.1, line.2, had.0, had.1, had.2) in
+    let fits : Fits known.args.self.old.seats.old line.3 known.after-match-scope.change = elim known.after-match-scope.branch [
+      | inl way ↦ elim way.in-Fresh.is [ inl it ↦ rw (way.change-is, it.is) (tt, alive) | inr it ↦ rw (way.change-is, it.is) (tt, alive) ]
+      | inr way ↦ elim way.in_default-scope.is [ inl it ↦ rw (way.change-is, it.is) (λ it. it) | inr it ↦ rw (way.change-is, it.is) (λ it. it) ]
+    ] in
+    known.transfer.ensures.sound line.3 bound fits sound
+pub impl-Lines-give_child-returns-clause-queued {𝓁} : needs.impl-Lines-give_child-returns-clause-queued-goal {𝓁}
+impl-Lines-give_child-returns-clause-queued known alive sound =
+    let line = known.in_ok-scope.field-0 in
+    let had = known.line-scope.ensures.value line known.in_ok-scope.is in
+    let bound : Bound known.args.self.old.slots.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.parent known.args.slot line.3 = (line.0, line.1, line.2, had.0, had.1, had.2) in
+    let fits : Fits known.args.self.old.seats.old line.3 known.after-match-scope.change = elim known.after-match-scope.branch [
+      | inl way ↦ elim way.in-Fresh.is [ inl it ↦ rw (way.change-is, it.is) (tt, alive) | inr it ↦ rw (way.change-is, it.is) (tt, alive) ]
+      | inr way ↦ elim way.in_default-scope.is [ inl it ↦ rw (way.change-is, it.is) (λ it. it) | inr it ↦ rw (way.change-is, it.is) (λ it. it) ]
+    ] in
+    known.transfer.ensures.queued line.3 bound fits sound
+pub impl-Lines-give_child-returns-clause-numbers {𝓁} : needs.impl-Lines-give_child-returns-clause-numbers-goal {𝓁}
+impl-Lines-give_child-returns-clause-numbers known alive sound =
+    let line = known.in_ok-scope.field-0 in
+    let had = known.line-scope.ensures.value line known.in_ok-scope.is in
+    let bound : Bound known.args.self.old.slots.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.parent known.args.slot line.3 = (line.0, line.1, line.2, had.0, had.1, had.2) in
+    let fits : Fits known.args.self.old.seats.old line.3 known.after-match-scope.change = elim known.after-match-scope.branch [
+      | inl way ↦ elim way.in-Fresh.is [ inl it ↦ rw (way.change-is, it.is) (tt, alive) | inr it ↦ rw (way.change-is, it.is) (tt, alive) ]
+      | inr way ↦ elim way.in_default-scope.is [ inl it ↦ rw (way.change-is, it.is) (λ it. it) | inr it ↦ rw (way.change-is, it.is) (λ it. it) ]
+    ] in
+    known.transfer.ensures.numbers line.3 bound fits sound
+pub impl-Lines-give_child-returns-clause-given {𝓁} : needs.impl-Lines-give_child-returns-clause-given-goal {𝓁}
+impl-Lines-give_child-returns-clause-given known alive out is =
+    let line = known.in_ok-scope.field-0 in
+    let had = known.line-scope.ensures.value line known.in_ok-scope.is in
+    let bound : Bound known.args.self.old.slots.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.parent known.args.slot line.3 = (line.0, line.1, line.2, had.0, had.1, had.2) in
+    let fits : Fits known.args.self.old.seats.old line.3 known.after-match-scope.change = elim known.after-match-scope.branch [
+      | inl way ↦ elim way.in-Fresh.is [ inl it ↦ rw (way.change-is, it.is) (tt, alive) | inr it ↦ rw (way.change-is, it.is) (tt, alive) ]
+      | inr way ↦ elim way.in_default-scope.is [ inl it ↦ rw (way.change-is, it.is) (λ it. it) | inr it ↦ rw (way.change-is, it.is) (λ it. it) ]
+    ] in
+    let has = rw known.place.ensures.value at (known.transfer.ensures.has out is line.3 bound (alive_change known.after-match-scope.change line.3 fits had.2)) in
+    elim known.after-match-scope.branch [
+      | inl way ↦ (Scope.For known.args.target, rw way.change-is at has, λ it. it, inl refl)
+      | inr way ↦ (line.3, rw way.change-is at has, rw way.change-is at fits, inr bound)
+    ]
+
+-- ---- A line is cut for everyone
+
+pub impl-Lines-cut-returns-clause-only {𝓁} : needs.impl-Lines-cut-returns-clause-only-goal {𝓁}
+impl-Lines-cut-returns-clause-only known _ _ =
+    rw known.set_entry.ensures.slots (known.in-Some.field-0, (known.find-entry.ensures.value known.in-Some.field-0 known.in-Some.is).1, known.loop-place.invariant.2, everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place (grind) known.loop-place-test.is known.loop-place.invariant.3)
+pub impl-Lines-cut-returns-clause-gone {𝓁} : needs.impl-Lines-cut-returns-clause-gone-goal {𝓁}
+impl-Lines-cut-returns-clause-gone known _ _ sound f names =
+    let who = known.args.who in
+    let e = known.in-Some.field-0 in
+    let was = known.find-entry.ensures.value e known.in-Some.is in
+    let done = known.set_entry.ensures in
+    let below : who < 64 = grind (row_beyond) in
+    let free = done.there below was.0 in
+    elim (done.entries who f) [
+      | inl same ↦
+          let old : Names (row_of known.args.self.old.entries.old who f) known.args.number = rw known.loop-place.invariant.1 at (rw same at names) in
+          let it = sound.unique who f e known.args.number old was.1 in
+          absurd (grind (it, free, names))
+      | inr new ↦ absurd (grind (new.2, names))
+    ]
+pub impl-Lines-cut-returns-clause-numbers {𝓁} : needs.impl-Lines-cut-returns-clause-numbers-goal {𝓁}
+impl-Lines-cut-returns-clause-numbers known w s to f n scope _ has was =
+    let done = known.set_entry.ensures in
+    let nobody = everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place (grind) known.loop-place-test.is known.loop-place.invariant.3 in
+    elim (done.entries to f) [
+      | inl same ↦ rw (same, known.loop-place.invariant.1) was
+      | inr new ↦ absurd (nobody w s (rw (done.slots, new.0, new.1) at has))
+    ]
+pub impl-Lines-cut-returns-clause-sound {𝓁} : needs.impl-Lines-cut-returns-clause-sound-goal {𝓁}
+impl-Lines-cut-returns-clause-sound known sound =
+    let so_far = known.loop-place.invariant in
+    let old = known.args.self.old in
+    let mid = known.loop-place.self in
+    let who = known.args.who in
+    let e = known.in-Some.field-0 in
+    let done = known.set_entry.ensures in
+    let nobody = everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place (grind) known.loop-place-test.is known.loop-place.invariant.3 in
+    let stops : Stops old.seats.old mid.seats.old = λ w. elim (so_far.5.3 w) [ inl same ↦ inl same | inr shut ↦ inr (inr shut.0) ] in
+    let calm : Sound old.slots.old old.entries.old mid.seats.old = sound_calm sound stops (same_keeps so_far.5.1) so_far.5.0 in
+    let below : (w to : ℕ) (entry lend : Option ℕ) (order : ℕ) → wait_of mid.seats.old w ≡ Wait.Asking to entry lend order → w < known.loop-place.place
+          = λ w to entry lend order is. elim (dec_lt w known.loop-place.place) [
+            | yes it ↦ it
+            | no beyond ↦ absurd (grind only (wait_beyond mid.seats.old w (grind), is))
+          ] in
+    let offers : (w : ℕ) → OffersALine mid.slots.old mid.seats.old w = λ w to entry s order is. so_far.4 w (below w to entry (Some s) order is) to entry s order is in
+    let less : GivesNothing old.slots.old mid.slots.old = λ w s. elim (so_far.2 w s) [ inl same ↦ inl same | inr cut ↦ inr (inr cut.1) ] in
+    let two : Sound mid.slots.old old.entries.old mid.seats.old = sound_less calm less
+      (λ w to f lend order is.
+        let it = calm.asks w to f lend order is in
+        (it.0, elim (so_far.2 w it.0) [
+          | inl same ↦ grind only (same, it.1)
+          | inr cut ↦
+              let a : to ≡ who = grind only (cut.0, it.1) in
+              let b : f ≡ e = grind only (cut.0, it.1) in
+              absurd (so_far.5.4 w lend order (below w to (Some f) lend order is) (rw (a, b) at is))
+        ])) offers in
+    let sets = rw so_far.1 at done.entries in
+    rw (done.slots, done.seats) (sound_idle who e Entry.Free two nobody sets (λ n scope. (λ is. grind only (is), λ is. grind only (is)))
+      (λ n names. absurd (grind only (names))))
+pub impl-Lines-cut-returns-clause-queued {𝓁} : needs.impl-Lines-cut-returns-clause-queued-goal {𝓁}
+impl-Lines-cut-returns-clause-queued known sound =
+    let so_far = known.loop-place.invariant in
+    let old = known.args.self.old in
+    let mid = known.loop-place.self in
+    let who = known.args.who in
+    let e = known.in-Some.field-0 in
+    let done = known.set_entry.ensures in
+    let nobody = everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place (grind) known.loop-place-test.is known.loop-place.invariant.3 in
+    let stops : Stops old.seats.old mid.seats.old = λ w. elim (so_far.5.3 w) [ inl same ↦ inl same | inr shut ↦ inr (inr shut.0) ] in
+    let calm : Sound old.slots.old old.entries.old mid.seats.old = sound_calm sound stops (same_keeps so_far.5.1) so_far.5.0 in
+    let below : (w to : ℕ) (entry lend : Option ℕ) (order : ℕ) → wait_of mid.seats.old w ≡ Wait.Asking to entry lend order → w < known.loop-place.place
+          = λ w to entry lend order is. elim (dec_lt w known.loop-place.place) [
+            | yes it ↦ it
+            | no beyond ↦ absurd (grind only (wait_beyond mid.seats.old w (grind), is))
+          ] in
+    let offers : (w : ℕ) → OffersALine mid.slots.old mid.seats.old w = λ w to entry s order is. so_far.4 w (below w to entry (Some s) order is) to entry s order is in
+    let less : GivesNothing old.slots.old mid.slots.old = λ w s. elim (so_far.2 w s) [ inl same ↦ inl same | inr cut ↦ inr (inr cut.1) ] in
+    let two : Sound mid.slots.old old.entries.old mid.seats.old = sound_less calm less
+      (λ w to f lend order is.
+        let it = calm.asks w to f lend order is in
+        (it.0, elim (so_far.2 w it.0) [
+          | inl same ↦ grind only (same, it.1)
+          | inr cut ↦
+              let a : to ≡ who = grind only (cut.0, it.1) in
+              let b : f ≡ e = grind only (cut.0, it.1) in
+              absurd (so_far.5.4 w lend order (below w to (Some f) lend order is) (rw (a, b) at is))
+        ])) offers in
+    let sets = rw so_far.1 at done.entries in
+    rw (done.slots, done.seats) (questions_on {b = old.slots.old} {e = old.entries.old} {h = mid.seats.old} (questions_calm (stops_still stops))
+      (questions_on {b = mid.slots.old} {e = old.entries.old} {h = mid.seats.old} (questions_less less offers) (questions_row who e Entry.Free two nobody sets)))
+
+-- ---- Questions and answers
+
 pub impl-Lines-stop_waiting-returns-clause-free {𝓁} : needs.impl-Lines-stop_waiting-returns-clause-free-goal {𝓁}
 impl-Lines-stop_waiting-returns-clause-free known = grind (wait_beyond)
-
-pub impl-Lines-ask-returns-clause-asks {𝓁} : needs.impl-Lines-ask-returns-clause-asks-goal {𝓁}
-impl-Lines-ask-returns-clause-asks known = grind (holds_beyond)
-pub impl-Lines-ask-returns-clause-sound {𝓁} : needs.impl-Lines-ask-returns-clause-sound-goal {𝓁}
-impl-Lines-ask-returns-clause-sound known = λ sound.
-    let args = known.args in
+pub impl-Lines-stop_waiting-returns-clause-sound {𝓁} : needs.impl-Lines-stop_waiting-returns-clause-sound-goal {𝓁}
+impl-Lines-stop_waiting-returns-clause-sound known sound =
     let done = known.set_wait.ensures in
-    let to = known.match-thing.value-field-0 in
-    let entry = known.match-thing.value-field-1 in
-    let below : args.who < 64 = grind (holds_beyond) in
-    let through : holds args.self.old.slots.old args.who args.slot ≡ leads entry to = grind in
-    let way = known.makes_circle.ensures.value known.if-makes_circle.is in
-    rw (done.slots, done.entries) (sound_ask args.who args.slot to entry args.lend args.order way.0 sound
-      (λ w differs. grind (done.seats w)) (done.there below) through way.1)
-
+    rw (done.slots, done.entries) (sound_calm sound (λ w. elim ((done.seats w).1) [ inl same ↦ inl same | inr new ↦ inr (inl new.1) ])
+      (same_keeps done.lives) done.replies)
 pub impl-Lines-next-returns-clause-oldest {𝓁} : needs.impl-Lines-next-returns-clause-oldest-goal {𝓁}
 impl-Lines-next-returns-clause-oldest known asker is = elim known.match-best-2.branch [
   | inl way ↦
@@ -53,140 +743,456 @@ impl-Lines-next-returns-clause-none known is w order asks =
       | inl way ↦ absurd (grind)
       | inr way ↦ (rw way.in-None-best.is at known.loop-place.invariant.1) w order below asks
     ]
-
-pub impl-Lines-make-returns-clause-made {𝓁} : needs.impl-Lines-make-returns-clause-made-goal {𝓁}
-impl-Lines-make-returns-clause-made known slot is = (known.in-Some-found.field-0, grind, grind (holds_beyond), grind)
-pub impl-Lines-make-returns-clause-sound {𝓁} : needs.impl-Lines-make-returns-clause-sound-goal {𝓁}
-impl-Lines-make-returns-clause-sound known = λ sound.
-    let args = known.args in
-    let e = known.in-Some-found.field-0 in
-    let put = known.put-slot.ensures in
-    let one = put.one known.in-Some-put.field-0 known.in-Some-put.is in
-    let done = known.set_entry.ensures in
-    let below : args.who < 64 = grind (holds_beyond) in
-    rw (done.slots, done.seats, put.seats) (sound_make args.who e args.number sound known.if-number-eq0.is
-      (elim known.match-find.branch [ inl way ↦ inl (grind) | inr way ↦ inr (known.find.ensures.none way.in-None.is) ])
-      (elim known.match-find.branch [ inl way ↦ inl (grind) | inr way ↦ inr (grind) ])
-      one.0 (rw put.entries at done.entries) (done.there below (grind)))
-
-pub impl-Lines-take-returns-else-get_mut-clause-refused {𝓁} : needs.impl-Lines-take-returns-else-get_mut-clause-refused-goal {𝓁}
-impl-Lines-take-returns-else-get_mut-clause-refused known = absurd (grind (wait_beyond))
-pub impl-Lines-take-returns-clause-serial {𝓁} : needs.impl-Lines-take-returns-clause-serial-goal {𝓁}
-impl-Lines-take-returns-clause-serial known it is =
-    let seats = known.args.self.old.seats.old in
-    let new = known.in-Some-get_mut.field-0.new in
-    let found : get_elem? seats known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
-    let now : known.args.self.new.seats.old ≡ set seats known.args.asker new = grind in
-    let there = seat_there seats known.args.asker new found in
-    rw now ((grind (there.0), grind (there.1)), there.2)
-pub impl-Lines-take-returns-clause-sound {𝓁} : needs.impl-Lines-take-returns-clause-sound-goal {𝓁}
-impl-Lines-take-returns-clause-sound known = λ sound.
-    let args = known.args in
-    let seats = args.self.old.seats.old in
-    let new = known.in-Some-get_mut.field-0.new in
-    let found : get_elem? seats args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
-    let now : args.self.new.seats.old ≡ set seats args.asker new = grind in
-    let there = seat_there seats args.asker new found in
-    let asked : wait_of (set seats args.asker new) args.asker ≡ Wait.Asked args.who = grind (there.0) in
-    let slots : args.self.new.slots.old ≡ known.borrow-pass.new.slots.old = grind in
-    let entries : args.self.new.entries.old ≡ args.self.old.entries.old = grind in
-    rw (now, slots, entries) (sound_lent args.asker args.who args.asker known.in-Asking.lend known.in_ok-lent.field-0 sound
-      (known.pass-lent.ensures.lent known.in_ok-lent.field-0 known.in_ok-lent.is) (λ w differs. (there.2 w differs).0)
-      (λ to e asking. grind (asked, asking.2)) (inl (grind (asked))))
-
-pub impl-Lines-answer-returns-clause-sound {𝓁} : needs.impl-Lines-answer-returns-clause-sound-goal {𝓁}
-impl-Lines-answer-returns-clause-sound known = λ sound.
-    let args = known.args in
+pub impl-Lines-ask-returns-clause-asks {𝓁} : needs.impl-Lines-ask-returns-clause-asks-goal {𝓁}
+impl-Lines-ask-returns-clause-asks known to ok =
+    let same : to ≡ known.match-thing.value-field-0 = grind only (ok) in
     let done = known.set_wait.ensures in
-    let pass = known.pass-lent.ensures in
-    let below : args.asker < 64 = grind (wait_beyond) in
-    let quiet = done.there below in
-    rw (done.slots, done.entries, pass.entries) (sound_lent args.who args.asker args.asker args.lend known.in_ok-lent.field-0 sound
-      (pass.lent known.in_ok-lent.field-0 known.in_ok-lent.is) (λ w differs. grind (done.seats w, pass.seats))
-      (λ to e asking. grind (quiet, asking.2)) (inr (rw quiet refl)))
-
-pub impl-Lines-cut-returns-clause-only {𝓁} : needs.impl-Lines-cut-returns-clause-only-goal {𝓁}
-impl-Lines-cut-returns-clause-only known _ _ =
-    let so_far = known.loop-place.invariant in
-    let e = known.in-Some.field-0 in
-    rw known.set_entry.ensures.slots (e, (known.find-entry.ensures.value e known.in-Some.is).1, so_far.2,
-      everywhere known.loop-place.self.slots.old known.args.who e known.loop-place.place (grind) known.loop-place-test.is so_far.3)
-pub impl-Lines-cut-returns-clause-gone {𝓁} : needs.impl-Lines-cut-returns-clause-gone-goal {𝓁}
-impl-Lines-cut-returns-clause-gone known _ _ sound f names =
-    let who = known.args.who in
-    let e = known.in-Some.field-0 in
-    let was = known.find-entry.ensures.value e known.in-Some.is in
-    let done = known.set_entry.ensures in
-    let below : who < 64 = grind (row_beyond) in
-    let free = done.there below was.0 in
-    elim (done.entries who f) [
-      | inl same ↦
-          let old : Names (row_of known.args.self.old.entries.old who f) known.args.number
-                = rw known.loop-place.invariant.1 at (rw same at names) in
-          let it = sound.unique who f e known.args.number old was.1 in
-          absurd (grind (it, free, names))
-      | inr new ↦ absurd (grind (new.2, names))
+    let below : known.args.who < 64 = grind (holds_beyond) in
+    let now = done.there below in
+    let through : holds known.args.self.old.slots.old known.args.who known.args.slot ≡ leads known.match-thing.value-field-1 known.match-thing.value-field-0 = grind in
+    let loan : LendsALine known.args.self.old.slots.old known.args.who known.args.lend = elim known.after-match-lend.branch [
+      | inl way ↦ let it = (way.loan.ensures.value way.in_ok-loan.field-0 way.in_ok-loan.is).1 in rw way.in-Some.is (it.0, it.1, it.3)
+      | inr way ↦ rw way.in-None.is tt
+    ] in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some-get_mut.field-0.new in
+          let found : get_elem? known.borrow-set_wait.new.seats.old known.args.who ≡ Some way.in-Some-get_mut.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-set_wait.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-set_wait.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          rw (is, same) ((known.match-thing.value-field-1, rw (it.0 known.args.who).0 now, through, loan), λ w differs. elim ((done.seats w).1) [
+            | inl kept ↦ (rw (it.0 w).0 kept, rw (it.0 w).1 (done.seats w).0)
+            | inr who ↦ absurd (differs who.0)
+          ])
+      | inr way ↦ absurd (grind)
     ]
-pub impl-Lines-cut-returns-clause-numbers {𝓁} : needs.impl-Lines-cut-returns-clause-numbers-goal {𝓁}
-impl-Lines-cut-returns-clause-numbers known w s to f n _ has was =
-    let so_far = known.loop-place.invariant in
-    let done = known.set_entry.ensures in
-    let nobody = everywhere known.loop-place.self.slots.old known.args.who known.in-Some.field-0 known.loop-place.place
-          (grind) known.loop-place-test.is so_far.3 in
-    elim (done.entries to f) [
-      | inl same ↦ rw (same, so_far.1) was
-      | inr new ↦ absurd (nobody w s (rw (done.slots, new.0, new.1) at has))
+pub impl-Lines-ask-returns-clause-lives {𝓁} : needs.impl-Lines-ask-returns-clause-lives-goal {𝓁}
+impl-Lines-ask-returns-clause-lives known =
+    let done = known.set_wait.ensures in
+    let below : known.args.who < 64 = grind (holds_beyond) in
+    let now = done.there below in
+    let through : holds known.args.self.old.slots.old known.args.who known.args.slot ≡ leads known.match-thing.value-field-1 known.match-thing.value-field-0 = grind in
+    let loan : LendsALine known.args.self.old.slots.old known.args.who known.args.lend = elim known.after-match-lend.branch [
+      | inl way ↦ let it = (way.loan.ensures.value way.in_ok-loan.field-0 way.in_ok-loan.is).1 in rw way.in-Some.is (it.0, it.1, it.3)
+      | inr way ↦ rw way.in-None.is tt
+    ] in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some-get_mut.field-0.new in
+          let found : get_elem? known.borrow-set_wait.new.seats.old known.args.who ≡ Some way.in-Some-get_mut.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-set_wait.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-set_wait.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          rw is (λ w. rw (it.1 w) (done.lives w))
+      | inr way ↦ absurd (grind)
     ]
-pub impl-Lines-cut-returns-clause-sound {𝓁} : needs.impl-Lines-cut-returns-clause-sound-goal {𝓁}
-impl-Lines-cut-returns-clause-sound known = λ sound.
-    let so_far = known.loop-place.invariant in
-    let who = known.args.who in
-    let e = known.in-Some.field-0 in
-    let done = known.set_entry.ensures in
-    let nobody = everywhere known.loop-place.self.slots.old who e known.loop-place.place (grind) known.loop-place-test.is so_far.3 in
-    rw (done.slots, done.seats) (sound_free who e
-      (sound_cut sound (λ w s. grind (so_far.2 w s)) (λ w. grind (so_far.4.0 w))
-        (λ w s to f asks had. elim (so_far.2 w s) [
-          | inl same ↦ same
-          | inr cut ↦ absurd (grind (so_far.4.1 w asks.0 asks.1, asks.2, had, cut.0, wait_beyond known.loop-place.self.seats.old w))
-        ]))
-      nobody (rw so_far.1 at done.entries))
+pub impl-Lines-ask-returns-clause-sound {𝓁} : needs.impl-Lines-ask-returns-clause-sound-goal {𝓁}
+impl-Lines-ask-returns-clause-sound known sound =
+    let done = known.set_wait.ensures in
+    let below : known.args.who < 64 = grind (holds_beyond) in
+    let now = done.there below in
+    let through : holds known.args.self.old.slots.old known.args.who known.args.slot ≡ leads known.match-thing.value-field-1 known.match-thing.value-field-0 = grind in
+    let loan : LendsALine known.args.self.old.slots.old known.args.who known.args.lend = elim known.after-match-lend.branch [
+      | inl way ↦ let it = (way.loan.ensures.value way.in_ok-loan.field-0 way.in_ok-loan.is).1 in rw way.in-Some.is (it.0, it.1, it.3)
+      | inr way ↦ rw way.in-None.is tt
+    ] in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some-get_mut.field-0.new in
+          let found : get_elem? known.borrow-set_wait.new.seats.old known.args.who ≡ Some way.in-Some-get_mut.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-set_wait.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-set_wait.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          let away = known.makes_circle.ensures.value known.if-makes_circle.is in
+          let slots : known.args.self.new.slots.old ≡ known.args.self.old.slots.old = grind in
+          let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind in
+          let lives : KeepsLives known.args.self.old.seats.old (set known.borrow-set_wait.new.seats.old known.args.who new) = λ id alive. same_keeps it.1 id (same_keeps done.lives id alive) in
+          rw (is, slots, entries) (sound_ask known.args.who known.args.slot known.match-thing.value-field-0 known.match-thing.value-field-1 known.args.lend known.args.order away.0 sound
+            (λ w differs. elim ((done.seats w).1) [ inl kept ↦ rw (it.0 w).0 kept | inr who ↦ absurd (differs who.0) ])
+            (rw (it.0 known.args.who).0 now) through loan away.1 lives
+            (λ w scope said. elim (same_or_not w known.args.who) [
+              | inl same ↦
+                  let common : scope ≡ Scope.Shared = grind (it.2, rw same at said) in
+                  rw common tt
+              | inr differs ↦ elim (done.replies w) [
+                | inl kept ↦ alive_on lives scope (sound.replies w scope (grind only (kept, it.3 w differs, said)))
+                | inr none ↦ absurd (grind only (none, it.3 w differs, said))
+              ]
+            ]))
+      | inr way ↦ absurd (grind)
+    ]
+pub impl-Lines-ask_for-returns-clause-asks {𝓁} : needs.impl-Lines-ask_for-returns-clause-asks-goal {𝓁}
+impl-Lines-ask_for-returns-clause-asks known to ok =
+    let same : to ≡ known.in_ok-to.field-0 = grind only (ok) in
+    let asked = known.ask-to.ensures in
+    let first = asked.asks known.in_ok-to.field-0 known.in_ok-to.is in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some.field-0.new in
+          let found : get_elem? known.borrow-ask.new.seats.old known.args.who ≡ Some way.in-Some.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-ask.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-ask.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          let now : IsAlive (set known.borrow-ask.new.seats.old known.args.who new) (Scope.Pending known.args.target)
+                = rw (it.1 (place_of known.args.target), asked.lives (place_of known.args.target)) alive in
+          let f = first.0 in
+          rw (is, same) ((f.0, rw (it.0 known.args.who).0 f.1, f.2, f.3), λ w differs. (rw (it.0 w).0 (first.1 w differs).0, rw (it.0 w).1 (first.1 w differs).1))
+      | inr way ↦ absurd (grind (wait_beyond known.borrow-ask.new.seats.old known.args.who, first.0.1))
+    ]
+pub impl-Lines-ask_for-returns-clause-reply {𝓁} : needs.impl-Lines-ask_for-returns-clause-reply-goal {𝓁}
+impl-Lines-ask_for-returns-clause-reply known to ok =
+    let asked = known.ask-to.ensures in
+    let first = asked.asks known.in_ok-to.field-0 known.in_ok-to.is in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some.field-0.new in
+          let found : get_elem? known.borrow-ask.new.seats.old known.args.who ≡ Some way.in-Some.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-ask.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-ask.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          let now : IsAlive (set known.borrow-ask.new.seats.old known.args.who new) (Scope.Pending known.args.target)
+                = rw (it.1 (place_of known.args.target), asked.lives (place_of known.args.target)) alive in
+          rw is (grind (it.2), now)
+      | inr way ↦ absurd (grind (wait_beyond known.borrow-ask.new.seats.old known.args.who, first.0.1))
+    ]
+pub impl-Lines-ask_for-returns-clause-lives {𝓁} : needs.impl-Lines-ask_for-returns-clause-lives-goal {𝓁}
+impl-Lines-ask_for-returns-clause-lives known =
+    let asked = known.ask-to.ensures in
+    let first = asked.asks known.in_ok-to.field-0 known.in_ok-to.is in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some.field-0.new in
+          let found : get_elem? known.borrow-ask.new.seats.old known.args.who ≡ Some way.in-Some.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-ask.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-ask.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          let now : IsAlive (set known.borrow-ask.new.seats.old known.args.who new) (Scope.Pending known.args.target)
+                = rw (it.1 (place_of known.args.target), asked.lives (place_of known.args.target)) alive in
+          rw is (λ w. rw (it.1 w) (asked.lives w))
+      | inr way ↦ absurd (grind (wait_beyond known.borrow-ask.new.seats.old known.args.who, first.0.1))
+    ]
+pub impl-Lines-ask_for-returns-clause-sound {𝓁} : needs.impl-Lines-ask_for-returns-clause-sound-goal {𝓁}
+impl-Lines-ask_for-returns-clause-sound known sound =
+    let asked = known.ask-to.ensures in
+    let first = asked.asks known.in_ok-to.field-0 known.in_ok-to.is in
+    let alive = known.child.ensures.value known.if-not-child.is in
+    elim known.after-match-get_mut.branch [
+      | inl way ↦
+          let new = way.in-Some.field-0.new in
+          let found : get_elem? known.borrow-ask.new.seats.old known.args.who ≡ Some way.in-Some.field-0.old = grind in
+          let is : known.args.self.new.seats.old ≡ set known.borrow-ask.new.seats.old known.args.who new = grind in
+          let it = replied known.borrow-ask.new.seats.old known.args.who new found (grind) (grind) (grind) in
+          let now : IsAlive (set known.borrow-ask.new.seats.old known.args.who new) (Scope.Pending known.args.target)
+                = rw (it.1 (place_of known.args.target), asked.lives (place_of known.args.target)) alive in
+          let slots : known.args.self.new.slots.old ≡ known.borrow-ask.new.slots.old = grind in
+          let entries : known.args.self.new.entries.old ≡ known.borrow-ask.new.entries.old = grind in
+          let two = asked.sound sound in
+          rw (is, slots, entries) (sound_calmer two (λ w. inl (it.0 w).0) (same_keeps it.1)
+            (λ w scope said. elim (same_or_not w known.args.who) [
+              | inl same ↦
+                  let bound : scope ≡ Scope.Pending known.args.target = grind (it.2, rw same at said) in
+                  rw bound now
+              | inr differs ↦ alive_on (same_keeps it.1) scope (two.replies w scope (grind only (it.3 w differs, said)))
+            ]))
+      | inr way ↦ absurd (grind (wait_beyond known.borrow-ask.new.seats.old known.args.who, first.0.1))
+    ]
+pub impl-Lines-take-returns-clause-serial {𝓁} : needs.impl-Lines-take-returns-clause-serial-goal {𝓁}
+impl-Lines-take-returns-clause-serial known it ok =
+    let new = known.in-Some-get_mut.field-0.new in
+    let mid = known.match-lend.self in
+    let first : (mid.seats.old ≡ known.args.self.old.seats.old) × (mid.entries.old ≡ known.args.self.old.entries.old) = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (refl, refl)
+      | inr way ↦ rw way.self-is (way.transfer.ensures.stays refl, way.transfer.ensures.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ] in
+    let found : get_elem? known.args.self.old.seats.old known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.args.asker new = grind in
+    let there = seat_there known.args.self.old.seats.old known.args.asker new found in
+    let other : OthersWaitOn known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) known.args.asker = there.2 in
+    let lives : SameLives known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) = same_life known.args.self.old.seats.old known.args.asker new found (grind) in
+    let said : reply_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ known.match-entry.value-field-1 = grind (reply_is, at_set_same known.args.self.old.seats.old known.args.asker new (at_bound known.args.self.old.seats.old known.args.asker found)) in
+    rw is ((grind (there.0), grind (there.1)), grind (asked_is), other)
+pub impl-Lines-take-returns-clause-lives {𝓁} : needs.impl-Lines-take-returns-clause-lives-goal {𝓁}
+impl-Lines-take-returns-clause-lives known =
+    let new = known.in-Some-get_mut.field-0.new in
+    let mid = known.match-lend.self in
+    let first : (mid.seats.old ≡ known.args.self.old.seats.old) × (mid.entries.old ≡ known.args.self.old.entries.old) = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (refl, refl)
+      | inr way ↦ rw way.self-is (way.transfer.ensures.stays refl, way.transfer.ensures.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ] in
+    let found : get_elem? known.args.self.old.seats.old known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.args.asker new = grind in
+    let there = seat_there known.args.self.old.seats.old known.args.asker new found in
+    let other : OthersWaitOn known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) known.args.asker = there.2 in
+    let lives : SameLives known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) = same_life known.args.self.old.seats.old known.args.asker new found (grind) in
+    let said : reply_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ known.match-entry.value-field-1 = grind (reply_is, at_set_same known.args.self.old.seats.old known.args.asker new (at_bound known.args.self.old.seats.old known.args.asker found)) in
+    rw is lives
+pub impl-Lines-take-returns-clause-scope {𝓁} : needs.impl-Lines-take-returns-clause-scope-goal {𝓁}
+impl-Lines-take-returns-clause-scope known it ok e order n lend scope asking row =
+    let new = known.in-Some-get_mut.field-0.new in
+    let mid = known.match-lend.self in
+    let first : (mid.seats.old ≡ known.args.self.old.seats.old) × (mid.entries.old ≡ known.args.self.old.entries.old) = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (refl, refl)
+      | inr way ↦ rw way.self-is (way.transfer.ensures.stays refl, way.transfer.ensures.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ] in
+    let found : get_elem? known.args.self.old.seats.old known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.args.asker new = grind in
+    let there = seat_there known.args.self.old.seats.old known.args.asker new found in
+    let other : OthersWaitOn known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) known.args.asker = there.2 in
+    let lives : SameLives known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) = same_life known.args.self.old.seats.old known.args.asker new found (grind) in
+    let said : reply_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ known.match-entry.value-field-1 = grind (reply_is, at_set_same known.args.self.old.seats.old known.args.asker new (at_bound known.args.self.old.seats.old known.args.asker found)) in
+    rw (is, said) (elim known.match-entry.branch [
+      | inl way ↦ absurd (grind)
+      | inr way ↦ grind
+    ])
+pub impl-Lines-take-returns-clause-sound {𝓁} : needs.impl-Lines-take-returns-clause-sound-goal {𝓁}
+impl-Lines-take-returns-clause-sound known sound =
+    let new = known.in-Some-get_mut.field-0.new in
+    let mid = known.match-lend.self in
+    let first : (mid.seats.old ≡ known.args.self.old.seats.old) × (mid.entries.old ≡ known.args.self.old.entries.old) = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (refl, refl)
+      | inr way ↦ rw way.self-is (way.transfer.ensures.stays refl, way.transfer.ensures.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ] in
+    let found : get_elem? known.args.self.old.seats.old known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.args.asker new = grind in
+    let there = seat_there known.args.self.old.seats.old known.args.asker new found in
+    let other : OthersWaitOn known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) known.args.asker = there.2 in
+    let lives : SameLives known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) = same_life known.args.self.old.seats.old known.args.asker new found (grind) in
+    let said : reply_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ known.match-entry.value-field-1 = grind (reply_is, at_set_same known.args.self.old.seats.old known.args.asker new (at_bound known.args.self.old.seats.old known.args.asker found)) in
+    let slots : known.args.self.new.slots.old ≡ mid.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind (first.1) in
+    let one : Sound mid.slots.old known.args.self.old.entries.old known.args.self.old.seats.old × KeepsQuestions known.args.self.old.slots.old mid.slots.old known.args.self.old.entries.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.self.old.seats.old
+          = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (sound, questions_calm (λ _. inl refl))
+      | inr way ↦
+          let it = way.loan.ensures.value way.in_ok-loan.field-0 way.in_ok-loan.is in
+          let done = way.transfer.ensures in
+          let rows = done.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is in
+          rw way.self-is (rw (rows, done.stays refl) at (done.sound it.0 it.1 it.2 sound), rw (rows, done.stays refl) at (done.queued it.0 it.1 it.2 sound))
+    ] in
+    let now : wait_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ Wait.Asked known.args.who = grind (there.0) in
+    rw (is, slots, entries) (sound_taken known.args.who known.args.asker one.0 (λ w differs. (other w differs).0) now (grind) (same_keeps lives)
+      (λ w scope has. elim (same_or_not w known.args.asker) [
+        | inl same ↦ alive_on (same_keeps lives) scope (elim known.match-entry.branch [
+          | inl way ↦ sound.replies known.args.asker scope (grind (reply_is known.args.self.old.seats.old known.args.asker found, said, rw same at has))
+          | inr way ↦ sound.bound known.args.who way.in-Some-entry.field-0 way.in-Held.number scope (grind (said, rw same at has))
+        ])
+        | inr differs ↦
+            let kept : reply_of (set known.args.self.old.seats.old known.args.asker new) w ≡ reply_of known.args.self.old.seats.old w = grind (reply_other) in
+            alive_on (same_keeps lives) scope (sound.replies w scope (grind only (kept, has)))
+      ]))
+pub impl-Lines-take-returns-clause-queued {𝓁} : needs.impl-Lines-take-returns-clause-queued-goal {𝓁}
+impl-Lines-take-returns-clause-queued known sound =
+    let new = known.in-Some-get_mut.field-0.new in
+    let mid = known.match-lend.self in
+    let first : (mid.seats.old ≡ known.args.self.old.seats.old) × (mid.entries.old ≡ known.args.self.old.entries.old) = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (refl, refl)
+      | inr way ↦ rw way.self-is (way.transfer.ensures.stays refl, way.transfer.ensures.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ] in
+    let found : get_elem? known.args.self.old.seats.old known.args.asker ≡ Some known.in-Some-get_mut.field-0.old = grind in
+    let is : known.args.self.new.seats.old ≡ set known.args.self.old.seats.old known.args.asker new = grind in
+    let there = seat_there known.args.self.old.seats.old known.args.asker new found in
+    let other : OthersWaitOn known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) known.args.asker = there.2 in
+    let lives : SameLives known.args.self.old.seats.old (set known.args.self.old.seats.old known.args.asker new) = same_life known.args.self.old.seats.old known.args.asker new found (grind) in
+    let said : reply_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ known.match-entry.value-field-1 = grind (reply_is, at_set_same known.args.self.old.seats.old known.args.asker new (at_bound known.args.self.old.seats.old known.args.asker found)) in
+    let slots : known.args.self.new.slots.old ≡ mid.slots.old = grind in
+    let entries : known.args.self.new.entries.old ≡ known.args.self.old.entries.old = grind (first.1) in
+    let one : Sound mid.slots.old known.args.self.old.entries.old known.args.self.old.seats.old × KeepsQuestions known.args.self.old.slots.old mid.slots.old known.args.self.old.entries.old known.args.self.old.entries.old known.args.self.old.seats.old known.args.self.old.seats.old
+          = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (sound, questions_calm (λ _. inl refl))
+      | inr way ↦
+          let it = way.loan.ensures.value way.in_ok-loan.field-0 way.in_ok-loan.is in
+          let done = way.transfer.ensures in
+          let rows = done.rows way.in_ok-transfer.field-0 way.in_ok-transfer.is in
+          rw way.self-is (rw (rows, done.stays refl) at (done.sound it.0 it.1 it.2 sound), rw (rows, done.stays refl) at (done.queued it.0 it.1 it.2 sound))
+    ] in
+    let now : wait_of (set known.args.self.old.seats.old known.args.asker new) known.args.asker ≡ Wait.Asked known.args.who = grind (there.0) in
+    rw (is, slots, entries) (questions_on {b = mid.slots.old} {e = known.args.self.old.entries.old} {h = known.args.self.old.seats.old} one.1
+      (questions_calm (λ w. elim (same_or_not w known.args.asker) [
+        | inl same ↦ inr (λ to entry lend order asks. grind only (same, now, asks))
+        | inr differs ↦ inl (other w differs).0
+      ])))
+pub impl-Lines-answer-returns-clause-answers {𝓁} : needs.impl-Lines-answer-returns-clause-answers-goal {𝓁}
+impl-Lines-answer-returns-clause-answers known lent ok =
+    let old = known.args.self.old in
+    let mid = known.match-lend.self in
+    let done = known.set_wait.ensures in
+    let same : lent ≡ known.match-lend.lent = grind only (ok) in
+    let waits = known.is_waiting.ensures.value known.if-not-is_waiting.is in
+    let below : known.args.asker < 64 = grind (wait_beyond) in
+    rw (same, done.slots) (waits, done.there below, elim known.match-lend.branch [
+      | inl way ↦ rw (way.in-None.is, way.self-is) refl
+      | inr way ↦ rw (way.in-Some.is, way.self-is, way.lent-is) (way.in_ok-transfer.field-0, way.after-match.change, refl,
+          way.transfer.ensures.moved way.in_ok-transfer.field-0 way.in_ok-transfer.is)
+    ])
+pub impl-Lines-answer-returns-clause-carries {𝓁} : needs.impl-Lines-answer-returns-clause-carries-goal {𝓁}
+impl-Lines-answer-returns-clause-carries known lent ok =
+    let old = known.args.self.old in
+    let mid = known.match-lend.self in
+    let done = known.set_wait.ensures in
+    let same : lent ≡ known.match-lend.lent = grind only (ok) in
+    rw (same, done.slots, done.entries) (elim known.match-lend.branch [
+      | inl way ↦ rw (way.in-None.is, way.lent-is) refl
+      | inr way ↦
+          let reply = way.in-Some-reply.field-0 in
+          let sc = way.in_ok-scope.field-0 in
+          let bound = way.scope.ensures.value sc way.in_ok-scope.is in
+          let alive = way.live.ensures.yes way.if-not-live.is in
+          let fits : Fits old.seats.old sc way.after-match.change = elim way.after-match.branch [
+            | inl it ↦ rw (it.change-is, it.in-Shared.is) (λ x. x)
+            | inr (inl it) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inl it)) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inr (inl it))) ↦ rw (it.change-is, it.in-For-2.is) (λ x. x)
+            | inr (inr (inr (inr it))) ↦ rw (it.change-is, it.in-Pending-2.is) (tt, alive)
+          ] in
+          let t = way.transfer.ensures in
+          let out = way.in_ok-transfer.field-0 in
+          let went = way.in_ok-transfer.is in
+          let has = bound_on known.args.asker out (or_else way.after-match.change sc) (same_keeps done.lives)
+                (rw (← way.self-is) at (t.has out went sc bound (alive_change way.after-match.change sc fits bound.5))) in
+          let seat : reply_of old.seats.old known.args.asker ≡ Some reply = grind (reply_is) in
+          rw (way.in-Some.is, way.lent-is) (out, or_else way.after-match.change sc, refl, has, elim way.after-match.branch [
+            | inl it ↦ rw (it.change-is, it.in-Shared.is) (inl refl)
+            | inr (inl it) ↦ rw it.change-is (inr seat)
+            | inr (inr (inl it)) ↦ rw it.change-is (inr seat)
+            | inr (inr (inr (inl it))) ↦ rw it.change-is (inr (grind only (seat, it.in-For-2.is, it.in-For-3.is, id_same it.in-For-2.field-0 it.in-For-3.field-0 it.«if».is)))
+            | inr (inr (inr (inr it))) ↦ rw it.change-is (inr seat)
+          ])
+    ])
+pub impl-Lines-answer-returns-clause-numbers {𝓁} : needs.impl-Lines-answer-returns-clause-numbers-goal {𝓁}
+impl-Lines-answer-returns-clause-numbers known sound =
+    let old = known.args.self.old in
+    let mid = known.match-lend.self in
+    let done = known.set_wait.ensures in
+    rw (done.slots, done.entries) (elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (λ _ _ _ _ _ _ _ _ row. row)
+      | inr way ↦
+          let reply = way.in-Some-reply.field-0 in
+          let sc = way.in_ok-scope.field-0 in
+          let bound = way.scope.ensures.value sc way.in_ok-scope.is in
+          let alive = way.live.ensures.yes way.if-not-live.is in
+          let fits : Fits old.seats.old sc way.after-match.change = elim way.after-match.branch [
+            | inl it ↦ rw (it.change-is, it.in-Shared.is) (λ x. x)
+            | inr (inl it) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inl it)) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inr (inl it))) ↦ rw (it.change-is, it.in-For-2.is) (λ x. x)
+            | inr (inr (inr (inr it))) ↦ rw (it.change-is, it.in-Pending-2.is) (tt, alive)
+          ] in
+          let t = way.transfer.ensures in
+          let out = way.in_ok-transfer.field-0 in
+          let went = way.in_ok-transfer.is in
+          rw way.self-is (t.numbers sc bound fits sound)
+    ])
+pub impl-Lines-answer-returns-clause-sound {𝓁} : needs.impl-Lines-answer-returns-clause-sound-goal {𝓁}
+impl-Lines-answer-returns-clause-sound known sound =
+    let old = known.args.self.old in
+    let mid = known.match-lend.self in
+    let done = known.set_wait.ensures in
+    let one : Sound mid.slots.old mid.entries.old mid.seats.old × KeepsQuestions old.slots.old mid.slots.old old.entries.old mid.entries.old old.seats.old mid.seats.old
+          = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (sound, questions_calm (λ _. inl refl))
+      | inr way ↦
+          let reply = way.in-Some-reply.field-0 in
+          let sc = way.in_ok-scope.field-0 in
+          let bound = way.scope.ensures.value sc way.in_ok-scope.is in
+          let alive = way.live.ensures.yes way.if-not-live.is in
+          let fits : Fits old.seats.old sc way.after-match.change = elim way.after-match.branch [
+            | inl it ↦ rw (it.change-is, it.in-Shared.is) (λ x. x)
+            | inr (inl it) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inl it)) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inr (inl it))) ↦ rw (it.change-is, it.in-For-2.is) (λ x. x)
+            | inr (inr (inr (inr it))) ↦ rw (it.change-is, it.in-Pending-2.is) (tt, alive)
+          ] in
+          let t = way.transfer.ensures in
+          let out = way.in_ok-transfer.field-0 in
+          let went = way.in_ok-transfer.is in
+          rw way.self-is (t.sound sc bound fits sound, t.queued sc bound fits sound)
+    ] in
+    let stops : Stops mid.seats.old known.args.self.new.seats.old = λ w. elim ((done.seats w).1) [ inl same ↦ inl same | inr new ↦ inr (inl new.1) ] in
+    rw (done.slots, done.entries) (sound_calm one.0 stops (same_keeps done.lives) done.replies)
+pub impl-Lines-answer-returns-clause-queued {𝓁} : needs.impl-Lines-answer-returns-clause-queued-goal {𝓁}
+impl-Lines-answer-returns-clause-queued known sound =
+    let old = known.args.self.old in
+    let mid = known.match-lend.self in
+    let done = known.set_wait.ensures in
+    let one : Sound mid.slots.old mid.entries.old mid.seats.old × KeepsQuestions old.slots.old mid.slots.old old.entries.old mid.entries.old old.seats.old mid.seats.old
+          = elim known.match-lend.branch [
+      | inl way ↦ rw way.self-is (sound, questions_calm (λ _. inl refl))
+      | inr way ↦
+          let reply = way.in-Some-reply.field-0 in
+          let sc = way.in_ok-scope.field-0 in
+          let bound = way.scope.ensures.value sc way.in_ok-scope.is in
+          let alive = way.live.ensures.yes way.if-not-live.is in
+          let fits : Fits old.seats.old sc way.after-match.change = elim way.after-match.branch [
+            | inl it ↦ rw (it.change-is, it.in-Shared.is) (λ x. x)
+            | inr (inl it) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inl it)) ↦ rw (it.change-is, it.in-Fresh.is) (tt, alive)
+            | inr (inr (inr (inl it))) ↦ rw (it.change-is, it.in-For-2.is) (λ x. x)
+            | inr (inr (inr (inr it))) ↦ rw (it.change-is, it.in-Pending-2.is) (tt, alive)
+          ] in
+          let t = way.transfer.ensures in
+          let out = way.in_ok-transfer.field-0 in
+          let went = way.in_ok-transfer.is in
+          rw way.self-is (t.sound sc bound fits sound, t.queued sc bound fits sound)
+    ] in
+    let stops : Stops mid.seats.old known.args.self.new.seats.old = λ w. elim ((done.seats w).1) [ inl same ↦ inl same | inr new ↦ inr (inl new.1) ] in
+    rw (done.slots, done.entries) (questions_on {b = mid.slots.old} {e = mid.entries.old} {h = mid.seats.old} one.1 (questions_calm (stops_still stops)))
 
-pub impl-Lines-leave-loop-place-preserved {𝓁} : needs.impl-Lines-leave-loop-place-preserved-goal {𝓁}
-impl-Lines-leave-loop-place-preserved known =
-    let so_far = known.loop-place.invariant in
-    let who = known.args.who in
-    let place = known.loop-place.place in
-    let cut = known.cut_at.ensures in
-    let next = known.after-match-wait.self in
-    let slots : next.slots.old ≡ known.borrow-cut_at.new.slots.old = grind in
-    let entries : next.entries.old ≡ known.loop-place.self.entries.old = grind in
-    let closes : (w : ℕ) → (wait_of next.seats.old w ≡ wait_of known.loop-place.self.seats.old w)
-          ⊎ ((w ≡ place) × (wait_of next.seats.old w ≡ Wait.Closed)) = grind in
-    let quiet : target (wait_of next.seats.old place) ≢ Some who = grind in
-    let it = leave_place who place known.place.result so_far.1 so_far.2 so_far.3 (rw (← slots) at cut.slots) closes quiet known.place.is in
-    (grind, it.0, it.1, rw entries it.2)
-pub impl-Lines-leave-loop-entry-preserved {𝓁} : needs.impl-Lines-leave-loop-entry-preserved-goal {𝓁}
-impl-Lines-leave-loop-entry-preserved known =
-    let so_far = known.loop-entry.invariant in
-    let who = known.args.who in
-    let done = known.set_entry.ensures in
-    let nobody : NobodyLeadsTo known.loop-entry.self.slots.old who = λ e w s held. grind (so_far.2.0 w s e, held, holds_beyond known.loop-entry.self.slots.old w s) in
-    let there : row_of known.borrow-set_entry.new.entries.old who known.loop-entry.entry ≡ Entry.Free
-          = grind (done.there, done.entries who known.loop-entry.entry, row_beyond known.loop-entry.self.entries.old who known.loop-entry.entry) in
-    let it = leave_entry who known.loop-entry.entry known.entry.result nobody so_far.3 so_far.4 done.entries there known.entry.is in
-    rw (done.slots, done.seats) (grind, so_far.1, so_far.2, it.0, it.1)
+-- ---- Nobody's count goes back
 
-pub impl-Lines-leave-returns-clause-empty {𝓁} : needs.impl-Lines-leave-returns-clause-empty-goal {𝓁}
-impl-Lines-leave-returns-clause-empty known s = grind (holds_past, known.loop-entry.invariant.1 s)
-pub impl-Lines-leave-returns-clause-gone {𝓁} : needs.impl-Lines-leave-returns-clause-gone-goal {𝓁}
-impl-Lines-leave-returns-clause-gone known e w s held = grind (known.loop-entry.invariant.2.0 w s e, held, holds_beyond)
-pub impl-Lines-leave-returns-clause-nobody_waits {𝓁} : needs.impl-Lines-leave-returns-clause-nobody_waits-goal {𝓁}
-impl-Lines-leave-returns-clause-nobody_waits known w
-    = grind (known.loop-entry.invariant.2.1 w, known.set_open.ensures.waits w, wait_beyond known.loop-entry.self.seats.old w)
-pub impl-Lines-leave-returns-clause-sound {𝓁} : needs.impl-Lines-leave-returns-clause-sound-goal {𝓁}
-impl-Lines-leave-returns-clause-sound known = λ sound. let done = known.set_open.ensures in
-    rw (done.slots, done.entries) (sound_stops (known.loop-entry.invariant.4.2 sound) λ w. grind (done.waits w))
+pub impl-Lines-ask-returns-clause-counts {𝓁} : needs.impl-Lines-ask-returns-clause-counts-goal {𝓁}
+impl-Lines-ask-returns-clause-counts known = 
+  let below : known.args.who < 64 = grind (holds_beyond) in
+  elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let new = way.in-Some-get_mut.field-0.new in
+      let found : get_elem? known.borrow-set_wait.new.seats.old known.args.who ≡ Some way.in-Some-get_mut.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set known.borrow-set_wait.new.seats.old known.args.who new = grind in
+      let counts = same_counts known.borrow-set_wait.new.seats.old known.args.who new found (rw way.end-seat refl) in
+      let first : SameCounts known.args.self.old.seats.old known.borrow-set_wait.new.seats.old = λ w. (known.set_wait.ensures.seats w).0 in
+      λ w. rw (is, counts w) (first w)
+  | inr way ↦ absurd (grind)
+]
+pub impl-Lines-ask_for-returns-clause-counts {𝓁} : needs.impl-Lines-ask_for-returns-clause-counts-goal {𝓁}
+impl-Lines-ask_for-returns-clause-counts known = 
+  let below : known.args.who < 64 = grind (holds_beyond) in
+  elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let new = way.in-Some.field-0.new in
+      let found : get_elem? known.borrow-ask.new.seats.old known.args.who ≡ Some way.in-Some.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set known.borrow-ask.new.seats.old known.args.who new = grind in
+      let counts = same_counts known.borrow-ask.new.seats.old known.args.who new found (rw way.end-seat refl) in
+      let first : SameCounts known.args.self.old.seats.old known.borrow-ask.new.seats.old = known.ask-to.ensures.counts in
+      λ w. rw (is, counts w) (first w)
+  | inr way ↦ absurd (grind)
+]
+pub impl-Lines-activate-returns-clause-counts {𝓁} : needs.impl-Lines-activate-returns-clause-counts-goal {𝓁}
+impl-Lines-activate-returns-clause-counts known = 
+  elim known.after-match-get_mut.branch [
+  | inl way ↦
+      let new = way.in-Some-get_mut.field-0.new in
+      let found : get_elem? known.match-gift.self.seats.old (place_of known.args.id) ≡ Some way.in-Some-get_mut.field-0.old = grind in
+      let is : known.args.self.new.seats.old ≡ set known.match-gift.self.seats.old (place_of known.args.id) new = grind in
+      let counts = same_counts known.match-gift.self.seats.old (place_of known.args.id) new found (rw way.end-seat refl) in
+      let first : SameCounts known.args.self.old.seats.old known.match-gift.self.seats.old = elim known.match-gift.branch [
+        | inl it ↦ rw it.self-is (λ w. (it.give_child-out.ensures.waits w).0)
+        | inr it ↦ rw it.self-is (λ w. refl)
+      ] in
+      λ w. rw (is, counts w) (first w)
+  | inr way ↦ absurd (grind (known.place-2.ensures.value))
+]
 
-pub impl-Lines-put-returns-clause-sound {𝓁} : needs.impl-Lines-put-returns-clause-sound-goal {𝓁}
-impl-Lines-put-returns-clause-sound known = grind (sound_put)
+-- ---- Who may get in, and be given something
+
+pub impl-Lines-enter-returns-clause-collected {𝓁} : needs.impl-Lines-enter-returns-clause-collected-goal {𝓁}
+impl-Lines-enter-returns-clause-collected known to it = elim known.after-match-vacant.branch [
+  | inl way ↦
+      let new = known.vacant.ensures.fresh way.in-Ok.field-0 way.in-Ok.is in
+      absurd (grind only (new.1, new.4, it.1, it.2))
+  | inr way ↦ grind
+]
+pub impl-Lines-reserve-returns-clause-vacant {𝓁} : needs.impl-Lines-reserve-returns-clause-vacant-goal {𝓁}
+impl-Lines-reserve-returns-clause-vacant known id is to it =
+    let new = known.vacant-id.ensures.fresh known.in_ok-id.field-0 known.in_ok-id.is in
+    grind only (new.1, new.4, it.1, it.2)
+pub impl-Lines-hand-returns-clause-ready {𝓁} : needs.impl-Lines-hand-returns-clause-ready-goal {𝓁}
+impl-Lines-hand-returns-clause-ready known out is = grind
+pub impl-Lines-ask-returns-clause-given {𝓁} : needs.impl-Lines-ask-returns-clause-given-goal {𝓁}
+impl-Lines-ask-returns-clause-given known to is maker e n holds row = grind
