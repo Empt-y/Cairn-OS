@@ -109,7 +109,7 @@ tests. The kernel doesn't make any yet.
 - The rules for turns are tested, not proved.
 - No test has a device that changes its answer while it is being read, since QEMU's doesn't. What
   is tested is that a driver which looks twice, or without copying, doesn't compile.
-- A service's restart after a crash was tested by hand, not in `tests/run.py`.
+- A service's restart after a crash is tested with `notebook` only (`tests/run.py crashes`).
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.
 - A serious bug in the kernel could switch off memory protection. The guard

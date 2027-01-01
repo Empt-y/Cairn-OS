@@ -131,6 +131,19 @@ def services():
     check("and starts again, empty", "You have no notes" in vm.run("note")); vm.close()
 
 @part
+def crashes():
+    "A service that crashes is started again the next time that it's needed."
+    vm = VM(); vm.run("note Buy milk", "y"); out = vm.run("note"); check("a service works before it crashes", "Buy milk" in out, out)
+    for again in ("", " again"):
+        vm.crash("notebook"); out = vm.run("note")
+        check(f"a service that crashed is started{again}, and the shell says so", "notebook had stopped, so I'm starting it again" in out and "What it held in memory is gone" in out, out)
+        check("it starts empty", "You have no notes" in out and "Buy milk" not in out, out)
+        out = vm.run("note Call Mum"); check("it works as before, and nothing more is said", out == "Noted.", out)
+        out = vm.run("note"); check("and remembers between runs", re.search(r"1 +Call Mum$", out) and "had stopped" not in out, out)
+        out = vm.run("status"); check("there is one of it", len(re.findall(r"notebook +waiting for work", out)) == 1 and out.count("notebook") == 1, out)
+    check("nothing else was affected", "Hello!" in vm.run("hello")); vm.close()
+
+@part
 def attacks():
     vm = VM(); vm.run("breakout read", "y")
     ends = {"read": "isn't its own", "write": "may not change", "code": "may not change", "data": "isn't a program",
