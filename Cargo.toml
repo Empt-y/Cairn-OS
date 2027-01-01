@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "editor", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "virtio", "zstd", "apps/*"]
+members = ["abi", "disks", "editor", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,7 @@ edition = "2021"
 
 [workspace.dependencies]
 abi = { path = "abi" }
+disks = { path = "disks" }
 editor = { path = "editor" }
 filing = { path = "filing" }
 finish = { path = "finish" }
@@ -19,7 +20,6 @@ permits = { path = "permits" }
 rt = { path = "rt" }
 terminal = { path = "terminal" }
 text = { path = "text" }
-virtio = { path = "virtio" }
 
 # The memory-safety rule. Only `hal`, `heap`, `rt` and the `breakout` test app
 # opt out, and tests/run.py fails if anything else does.

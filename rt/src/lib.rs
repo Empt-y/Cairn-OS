@@ -188,6 +188,10 @@ macro_rules! registers {
     )* };
 }
 impl Registers {
+    /// How many bytes there are.
+    pub fn length(&self) -> usize {
+        self.length
+    }
     fn at(&self, offset: usize, size: usize) -> u64 {
         assert!(offset % size == 0 && offset.checked_add(size).is_some_and(|end| end <= self.length), "no such register");
         self.base + offset as u64

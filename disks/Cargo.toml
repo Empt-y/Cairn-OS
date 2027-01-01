@@ -1,5 +1,5 @@
 [package]
-name = "virtio"
+name = "disks"
 version.workspace = true
 edition.workspace = true
 
