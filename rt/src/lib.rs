@@ -194,15 +194,39 @@ impl Registers {
     }
     registers!(read8 write8 u8 read16 write16 u16 read32 write32 u32);
 }
-/// Memory that a device may change at any moment, so it is only ever copied.
+/// Memory that a device can use too, while it is our turn with it: we can write, and not read.
+///
+/// The device may change it at any moment, whatever it was told. So what it put there can't be
+/// used in place, or looked at twice. It takes three steps, and each uses up the one before:
+/// `hand_over` gives the device its turn, `Waiting` can only tell whether it has answered, and
+/// `Answered` gives copies, once. `tests/run.py shared` checks that nothing else compiles.
 pub struct Shared { base: u64, length: usize, device: u64 }
+/// Shared memory while it is the device's turn. If no answer comes, it stays like this for good,
+/// so nothing new is written where the device may still be at work.
+pub struct Waiting(Shared);
+/// Shared memory with an answer in it that nobody has looked at.
+#[must_use]
+pub struct Answered(Shared);
 impl Shared {
     /// The device's address for a place in it.
     pub fn address(&self, offset: usize) -> u64 {
         assert!(offset < self.length);
         self.device + offset as u64
     }
-    pub fn read(&self, offset: usize, out: &mut [u8]) {
+    pub fn write(&mut self, offset: usize, data: &[u8]) {
+        assert!(offset.checked_add(data.len()).is_some_and(|end| end <= self.length));
+        fence(SeqCst);
+        for (i, b) in data.iter().enumerate() {
+            // SAFETY: inside our own pages, checked above.
+            unsafe { ((self.base + (offset + i) as u64) as *mut u8).write_volatile(*b) };
+        }
+        fence(SeqCst);
+    }
+    /// All is written, and the device is about to be told, or can see it already.
+    pub fn hand_over(self) -> Waiting {
+        Waiting(self)
+    }
+    fn copy(&self, offset: usize, out: &mut [u8]) {
         assert!(offset.checked_add(out.len()).is_some_and(|end| end <= self.length));
         for (i, b) in out.iter_mut().enumerate() {
             // SAFETY: inside our own pages, checked above.
@@ -210,14 +234,27 @@ impl Shared {
         }
         fence(SeqCst);
     }
-    pub fn write(&self, offset: usize, data: &[u8]) {
-        assert!(offset.checked_add(data.len()).is_some_and(|end| end <= self.length));
-        fence(SeqCst);
-        for (i, b) in data.iter().enumerate() {
-            // SAFETY: as above.
-            unsafe { ((self.base + (offset + i) as u64) as *mut u8).write_volatile(*b) };
+}
+impl Waiting {
+    /// The device has answered once these bytes are at this place.
+    pub fn check<const N: usize>(self, offset: usize, expected: [u8; N]) -> Result<Answered, Waiting> {
+        const { assert!(N > 0, "nothing would be checked") };
+        let mut now = [0; N];
+        self.0.copy(offset, &mut now);
+        if now == expected { Ok(Answered(self.0)) } else { Err(self) }
+    }
+}
+impl Answered {
+    /// Copy all that is needed of the answer, and have the memory back. The places must be in
+    /// order and apart, so that no byte is read twice.
+    pub fn take<const N: usize>(self, places: [(usize, &mut [u8]); N]) -> Shared {
+        let mut free = 0;
+        for (offset, out) in places {
+            assert!(offset >= free, "a place is read twice, or out of order");
+            self.0.copy(offset, out);
+            free = offset + out.len();
         }
-        fence(SeqCst);
+        self.0
     }
 }
 
