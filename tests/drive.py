@@ -1,6 +1,6 @@
 """Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere, and
 ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
-import atexit, os, queue, re, shutil, socket, subprocess, tempfile, threading, time
+import atexit, contextlib, os, queue, re, shutil, socket, struct, subprocess, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
@@ -13,7 +13,7 @@ class VM:
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
-        self.dir = tempfile.mkdtemp()
+        self.dir, self.memory = tempfile.mkdtemp(), memory
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
         start = f"format=raw,file=fat:rw:{self.dir}/esp"
@@ -41,15 +41,45 @@ class VM:
             except OSError: data = b""
             self.arrived.put(data)
             if not data: return
-    def _switch_on_syscall(self):
-        "Set the lowest bit of EFER, which is register 32 (hex 20) to QEMU's debugger, and let the computer start."
+    @contextlib.contextmanager
+    def _debugger(self):
+        "QEMU's debugger, as a function that asks it something. The computer stands still meanwhile."
         debug = self._connect("debug"); debug.settimeout(5)
         def ask(text):
             debug.sendall(f"${text}#{sum(text.encode()) % 256:02x}".encode()); answer = b""
             while not re.search(rb"\$[^#]*#..", answer): answer += debug.recv(4096)
             debug.sendall(b"+"); return re.search(rb"\$([^#]*)#", answer)[1].decode()
-        assert ask("P20=0100000000000000") == "OK" and ask("p20").startswith("01"), "QEMU's debugger refused"
-        ask("D"); debug.close()
+        try: yield ask; ask("D")
+        finally: debug.close()
+    def _switch_on_syscall(self):
+        "Set the lowest bit of EFER, which is register 32 (hex 20) to QEMU's debugger, and let the computer start."
+        with self._debugger() as ask:
+            assert ask("P20=0100000000000000") == "OK" and ask("p20").startswith("01"), "QEMU's debugger refused"
+    def crash(self, name):
+        """Make a running app crash, whatever it is, at the next thing it does: its code in memory becomes
+        instructions that the processor refuses. The kernel's own copy of the app, from which it is
+        started again, stays whole. For a computer with at most 2 GB."""
+        app = open(f"{HERE}/../target/x86_64-unknown-none/release/{name}", "rb").read()
+        self.ask(f'pmemsave 0 {self.memory << 20} "{self.dir}/memory"') # without quotes, it would divide
+        memory = open(f"{self.dir}/memory", "rb").read(); os.remove(f"{self.dir}/memory"); places = []
+        table, count = struct.unpack_from("<Q", app, 32)[0], struct.unpack_from("<H", app, 56)[0]
+        for kind, flags, offset, at, _, size, _, _ in struct.iter_unpack("<IIQQQQQQ", app[table:table + count * 56]):
+            if kind != 1 or not flags & 1: continue
+            # Its pages can be anywhere. In a copy of the whole file, the file's start comes before them.
+            while size:
+                part = app[offset:offset + min(size, 4096 - at % 4096)]
+                found = [m.start() for m in re.finditer(re.escape(part), memory) if m.start() % 4096 == at % 4096
+                         and memory[max(0, m.start() - offset):][:64] != app[:64]]
+                assert len(found) == 1, f"{name} should be in memory once, not at {found}"
+                places.append((found[0], len(part))); offset, at, size = offset + len(part), at + len(part), size - len(part)
+        assert places, f"{name} has no code"
+        self.ask(f"gdbserver unix:{self.dir}/debug,server,nowait")
+        with self._debugger() as ask:
+            assert ask("Qqemu.PhyMemMode:1") == "OK", "QEMU's debugger can't reach all memory"
+            for start, size in places:
+                bad = (b"\x0f\x0b" * 2048)[:size] # ud2
+                for i in range(0, size, 1024): assert ask(f"M{start + i:x},{len(bad[i:i + 1024]):x}:{bad[i:i + 1024].hex()}") == "OK", "QEMU's debugger refused"
+        self.ask("gdbserver none")
     def until(self, pattern=r"\r\n> $", limit=15):
         "Everything printed until `pattern` appears at the end."
         out, end = "", time.time() + limit
