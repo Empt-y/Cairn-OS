@@ -116,6 +116,12 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | `library` gets the clock | A file that was saved has to have the date of that. It is taken as Greenwich time |
 | 2027-01-01 | Owner: LCHFS is under the AGPL 3.0, and not Apache 2.0 as decided on 2026-12-25. Cairn stays under Apache 2.0 | Whoever changes LCHFS and passes it on, or offers it over a network, has to share the source. The owner asked about a ban on commercial use, but then it wouldn't be open source |
 | 2027-01-01 | A build that includes LCHFS is passed on under the AGPL as a whole. Nothing of LCHFS goes into this repository | Apache 2.0 code may go into an AGPL work, but not the other way round. So Cairn by itself stays free of the AGPL's terms |
+| 2027-01-01 | A new file is a save over the version `NOTHING`, and a line to one name in one folder | `finish` and `permits` stay as they are, with their proofs. For `permits` such a line is one to the folder without any rights, and `desk` keeps the rest |
+| 2027-01-01 | A new file comes with all of its contents in one step | After a power cut it is there whole, or not at all. An empty file with the right name would look like lost work |
+| 2027-01-01 | The right to make files is one of its own, for one folder. `edit` gets it for the folder of the file that you name, since its listing has `beside` | It has to save under a name that you type in it, and no app can prove who typed something. This right can do little harm: nothing is seen, changed or replaced. It can fill the disk, and try out which names are taken |
+| 2027-01-01 | A name that nothing has opens a new file without a question, unless there is one that is nearly the same | Nothing is made before Ctrl+S, and `edit` says that the file is new. With a similar name it is often a typing mistake |
+| 2027-01-01 | `edit` saves under another name only in the same folder | It has no right to any other. To get a file into another folder, name it there when you start `edit` |
+| 2027-01-01 | New names have only ASCII, and none of `? / \ "` | Others are shown with a `?` or can't be typed, so you couldn't be sure which file it is |
 
 ## Third-party crates
 

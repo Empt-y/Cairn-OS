@@ -6,7 +6,7 @@ use filing::*;
 /// What goes wrong, and when.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Fails { Never, Recover(Problem), Room(Problem), Prepare(Problem), Publish }
-struct Files { files: Vec<(Vec<u8>, u64)>, fails: Fails, lasts: Result<bool, Problem>, next: Vec<u8>, room: bool, did: Vec<&'static str> }
+struct Files { files: Vec<(Vec<u8>, u64)>, names: Vec<String>, new: Option<String>, fails: Fails, lasts: Result<bool, Problem>, next: Vec<u8>, room: bool, did: Vec<&'static str> }
 impl Tree for Files {
     fn top(&self) -> u64 { 0 }
     fn about(&mut self, id: u64) -> Result<About, Problem> {
@@ -14,7 +14,21 @@ impl Tree for Files {
     }
     fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
     fn list(&mut self, _: u64, _: u64, _: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> { Ok(()) }
-    fn find(&mut self, _: u64, name: &str) -> Result<u64, Problem> { name.parse().map_err(|_| Problem::NotFound) }
+    fn find(&mut self, _: u64, name: &str) -> Result<u64, Problem> {
+        self.names.iter().position(|n| n == name).map(|i| i as u64).ok_or(Problem::NotFound)
+    }
+    fn vacant(&mut self, folder: u64, name: &str) -> Result<bool, Problem> {
+        assert_eq!(folder, 0);
+        self.lasts?;
+        Ok(self.find(0, name).is_err())
+    }
+    fn room_for_new(&mut self, folder: u64, length: usize) -> Result<bool, Problem> { self.room(folder, length) }
+    fn prepare_new(&mut self, folder: u64, name: &str, bytes: Vec<u8>) -> Result<u64, Problem> {
+        assert!(folder == 0 && self.find(0, name).is_err(), "{name} would be replaced");
+        self.prepare(0, bytes)?;
+        self.new = Some(name.into());
+        Ok(self.files.len() as u64)
+    }
     fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> {
         let all = &self.files[id as usize].0;
         let rest = &all[all.len().min(offset as usize)..];
@@ -41,6 +55,11 @@ impl Tree for Files {
     fn publish(&mut self, id: u64) -> Result<u64, Problem> {
         self.did.push("publish");
         if self.fails == Fails::Publish { return Err(Problem::Drive) }
+        if let Some(name) = self.new.take() {
+            assert_eq!(id, self.files.len() as u64);
+            self.names.push(name);
+            self.files.push((vec![], 99));
+        }
         let file = &mut self.files[id as usize];
         *file = (std::mem::take(&mut self.next), file.1 + 1);
         Ok(file.1)
@@ -57,7 +76,7 @@ impl Service {
         let mut desk = Desk::with_saving(2, Mark::Clean);
         let top = desk.top(0).unwrap();
         let files = vec![(vec![], 9), (b"one".to_vec(), 9), (b"two".to_vec(), 9)];
-        Service { desk, storing: Storing::default(), tree: Files { files, fails: Fails::Never, lasts: Ok(false), next: vec![], room: true, did: vec![] }, lost: vec![], top }
+        Service { desk, storing: Storing::default(), tree: Files { files, names: ["top", "1", "2"].map(String::from).into(), new: None, fails: Fails::Never, lasts: Ok(false), next: vec![], room: true, did: vec![] }, lost: vec![], top }
     }
     fn say(&mut self, line: u64, q: &[u8]) -> Reply {
         let Service { desk, storing, tree, lost, .. } = self;
@@ -67,7 +86,7 @@ impl Service {
                 Lost::Nothing => storing.answer(tree, q),
                 Lost::Question(_) => Answer::problem(Problem::Damaged),
                 Lost::Answer(_) => { storing.answer(tree, q); Answer::problem(Problem::Damaged) }
-                Lost::Garbage(_) => { storing.answer(tree, q); vec![0; 27] }
+                Lost::Garbage(_) => { storing.answer(tree, q); vec![0; 35] }
             }
         }, line, q)
     }
@@ -81,6 +100,12 @@ impl Service {
     }
     fn hand(&mut self, line: u64, rights: u8) -> Result<(u64, u64), Problem> {
         match self.say(line, &Question::Hand { rights }.write()) {
+            Reply::Line(a, line) => Ok((line, u64::from_le_bytes(a[1..].try_into().unwrap()))),
+            Reply::Say(a) => Err(Answer::split(&a).unwrap_err()),
+        }
+    }
+    fn new_file(&mut self, line: u64, name: &str) -> Result<(u64, u64), Problem> {
+        match self.say(line, &Question::New(name).write()) {
             Reply::Line(a, line) => Ok((line, u64::from_le_bytes(a[1..].try_into().unwrap()))),
             Reply::Say(a) => Err(Answer::split(&a).unwrap_err()),
         }
@@ -338,7 +363,7 @@ fn what_goes_wrong_is_said_as_it_is() {
 fn the_questions_of_the_desk_are_of_no_use_to_apps() {
     let mut s = Service::new();
     let (a, _) = s.app("1");
-    for code in 0x0A..=0xFF {
+    for code in 0x0B..=0xFF {
         for length in [0, 8, 17, 73] {
             assert_eq!(s.say(a, &[vec![code], vec![1; length]].concat()), Reply::Say(vec![Problem::BadQuestion as u8]), "{code:x}");
         }
@@ -374,4 +399,149 @@ fn a_tree_that_can_not_be_changed_says_so() {
         assert_eq!(ask(line, q), Reply::Say(vec![Problem::CantChange as u8]));
     }
     assert!(matches!(ask(line, Question::Read { offset: 0, length: 9 }), Reply::Say(a) if a[0] == 0));
+}
+
+#[test]
+fn a_new_file_is_there_once_it_is_saved() {
+    let mut s = Service::new();
+    // The shell names it, or an app that may make files there.
+    let (maker, account) = s.hand(s.top, MAKE).unwrap();
+    for (from, name) in [(s.top, "a"), (maker, "b")] {
+        let (new, whose) = s.new_file(from, name).unwrap();
+        assert_eq!(whose == account, from == maker);
+        assert_eq!(s.load(new), Ok((NOTHING, vec![])));
+        assert_eq!(s.tree.find(0, name), Err(Problem::NotFound));
+        // It goes on with the same line.
+        assert_eq!(s.save(new, NOTHING, b"first"), Outcome::Told(Row::Saved(100)));
+        assert_eq!(s.save(new, 100, b"second"), Outcome::Told(Row::Saved(101)));
+        assert_eq!(s.save(new, NOTHING, b"again"), refused(Problem::Changed));
+        let (reader, _) = s.app(name);
+        assert_eq!(s.load(reader), Ok((101, b"second".to_vec())));
+        assert_eq!(s.save(reader, 101, b"third"), Outcome::Told(Row::Saved(102)));
+        assert_eq!(s.save(new, 101, b"fourth"), refused(Problem::Changed));
+    }
+    // One without anything in it, and a long one.
+    for (name, length) in [("empty", 0), ("long", MAX_BYTES)] {
+        let (new, _) = s.new_file(maker, name).unwrap();
+        assert_eq!(s.save(new, NOTHING, &vec![7; length]), Outcome::Told(Row::Saved(100)));
+        assert_eq!(s.tree.files.last().unwrap().0, vec![7; length]);
+    }
+    assert_eq!(s.storing.held(), 0);
+}
+
+#[test]
+fn a_new_file_never_takes_the_place_of_another() {
+    let mut s = Service::new();
+    let (maker, _) = s.hand(s.top, MAKE).unwrap();
+    assert_eq!(s.new_file(maker, "1"), Err(Problem::Exists));
+    let lines: Vec<u64> = (0..3).map(|_| s.new_file(maker, "new").unwrap().0).collect();
+    // One is saved while another is under way.
+    let draft = s.ask(lines[0], Question::Begin { base: NOTHING, edits: 1, length: 0 }).unwrap();
+    assert_eq!(s.save(s.top, NOTHING, b"x"), refused(Problem::NotAllowed));
+    let (other, _) = s.new_file(s.top, "new").unwrap();
+    assert_eq!(s.save(other, NOTHING, b"theirs"), Outcome::Told(Row::Saved(100)));
+    let report = s.ask(lines[0], Question::Finish { draft: Draft::decode(&draft).unwrap(), edits: 1 }).unwrap();
+    assert_eq!(report[65..], [&[3][..], &[0; 8]].concat()); // refused, since it was changed
+    for line in lines {
+        // Not even for whoever knows the version that is there now.
+        for base in [NOTHING, 1, 99, 100] { assert!(matches!(s.save(line, base, b"mine"), Outcome::NotSaved(_))) }
+    }
+    assert_eq!((s.tree.files.len(), s.tree.files[3].clone()), (4, (b"theirs".to_vec(), 100)));
+}
+
+#[test]
+fn who_makes_files_can_do_nothing_else() {
+    let mut s = Service::new();
+    let ((maker, account), (file, _)) = (s.hand(s.top, MAKE).unwrap(), s.app("1"));
+    let (new, _) = s.new_file(maker, "new").unwrap();
+    for made in [false, true] {
+        for line in [maker, new] {
+            assert_eq!(s.ask(line, Question::List { after: 0, sizes: false }), Err(Problem::NotAllowed));
+            assert_eq!(s.ask(line, Question::Open("1")), Err(Problem::NotAllowed));
+            assert_eq!(s.ask(line, Question::Read { offset: 0, length: 9 }), Err(Problem::NotAllowed));
+            for rights in [READ, LIST, OPEN, ALL, READ | CHANGE, READ | MAKE, MAKE | CHANGE] { assert_eq!(s.hand(line, rights), Err(Problem::NotAllowed)) }
+        }
+        assert_eq!(s.load(maker), Err(Problem::NotAllowed));
+        assert_eq!(s.load(new).is_ok(), !made);
+        assert_eq!(s.save(maker, NOTHING, b"x"), refused(Problem::NotAllowed));
+        assert_eq!((s.hand(new, MAKE), s.new_file(new, "more")), (Err(Problem::NotAllowed), Err(Problem::NotAllowed)));
+        if !made { assert_eq!(s.save(new, NOTHING, b"x"), Outcome::Told(Row::Saved(100))) }
+    }
+    // Nothing else gives the right to, not even all there is to read.
+    let (all, _) = s.hand(s.top, ALL).unwrap();
+    for line in [file, all] { assert_eq!((s.hand(line, MAKE), s.new_file(line, "more")), (Err(Problem::NotAllowed), Err(Problem::NotAllowed))) }
+    let plain = s.file("1");
+    assert_eq!((s.hand(plain, MAKE), s.new_file(plain, "more")), (Err(Problem::NotAFolder), Err(Problem::NotAFolder)));
+    // Names that lead elsewhere, or that people would take for another.
+    let long = "x".repeat(61);
+    for name in ["", ".", "..", "a/b", "/", "a\0", "caf\u{e9}", "what?", " a", "a ", "a  #1", "a\\b", "\"a\"", "a\nb", &long] {
+        assert_eq!(s.new_file(maker, name), Err(Problem::BadName), "{name:?}");
+    }
+    // It can be passed on, and ends with the account.
+    let (copy, same) = s.hand(maker, MAKE).unwrap();
+    assert_eq!(same, account);
+    let (last, _) = s.new_file(copy, "last").unwrap();
+    let lines = s.desk.end(account);
+    assert_eq!(lines.len(), 4);
+    for line in [maker, copy] { assert_eq!(s.new_file(line, "more"), Err(Problem::NotAllowed)) }
+    for line in [new, last] { assert_eq!(s.save(line, NOTHING, b"x"), refused(Problem::NotAllowed)) }
+    // What is refused leaves no line behind.
+    let (maker, _) = s.hand(s.top, MAKE).unwrap();
+    let open = s.desk.open();
+    for _ in 0..300 { assert!(s.new_file(maker, "1").is_err() && s.new_file(s.top, "?").is_err()) }
+    assert_eq!(s.desk.open(), open);
+}
+
+/// Whatever gets lost, "saved" is only said of a file that is there, and the line then leads to it.
+#[test]
+fn lost_messages_about_a_new_file() {
+    use Lost::*;
+    for (lost, told) in [
+        (vec![Question(FINISH)], Row::NotSaved(Reason::NeverBegan)),
+        (vec![Answer(FINISH)], Row::Saved(100)),
+        (vec![Garbage(FINISH)], Row::Saved(100)),
+        (vec![Question(FINISH), Question(PROBE)], Row::Pending),
+        (vec![Answer(FINISH), Answer(PROBE)], Row::Pending),
+    ] {
+        let mut s = Service::new();
+        let (new, _) = s.new_file(s.top, "new").unwrap();
+        s.lost = lost;
+        assert_eq!(s.save(new, NOTHING, b"text"), Outcome::Told(told));
+        s.lost.clear();
+        let is_there = s.tree.files.get(3) == Some(&(b"text".to_vec(), 100));
+        match told { Row::Saved(_) => assert!(is_there), Row::NotSaved(_) => assert!(!is_there), _ => {} }
+        let again = s.save(new, if is_there { 100 } else { NOTHING }, b"more");
+        assert_eq!(again, Outcome::Told(Row::Saved(if is_there { 101 } else { 100 })));
+        assert_eq!((s.tree.files.len(), s.storing.held()), (4, 0));
+    }
+}
+
+#[test]
+fn a_new_file_that_fails_is_not_there() {
+    use Fails::*;
+    for (fails, told) in [
+        (Recover(Problem::Doubt), refused(Problem::Doubt)),
+        (Room(Problem::Doubt), refused(Problem::Doubt)),
+        (Publish, Outcome::Told(Row::Doubt)),
+        (Prepare(Problem::NoRoom), Outcome::Told(Row::NotSaved(Reason::NoSpace))),
+    ] {
+        let mut s = Service::new();
+        s.tree.lasts = Ok(true);
+        s.again(2, Mark::Clean);
+        let (new, _) = s.new_file(s.top, "new").unwrap();
+        assert!(s.tree.did.is_empty(), "nothing is written before it is saved");
+        s.tree.fails = fails;
+        assert_eq!(s.save(new, NOTHING, b"x"), told, "{fails:?}");
+        assert_eq!((s.tree.files.len(), s.storing.held()), (3, 0));
+        s.tree.fails = Never;
+        if s.mark() == Some(Mark::Doubt) {
+            assert_eq!((s.load(new), s.new_file(s.top, "more")), (Err(Problem::Doubt), Err(Problem::Doubt)));
+        } else {
+            assert_eq!(s.save(new, NOTHING, b"x"), Outcome::Told(Row::Saved(100)));
+        }
+    }
+    let mut s = Service::new();
+    s.tree.lasts = Err(Problem::Unsound);
+    s.again(3, Mark::Clean);
+    assert_eq!(s.new_file(s.top, "new"), Err(Problem::Unsound));
 }

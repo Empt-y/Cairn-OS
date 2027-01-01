@@ -39,6 +39,10 @@ pub enum Question<'a> {
     Piece { draft: Draft, offset: usize, bytes: &'a [u8] },
     /// All of it is there. The answer is a `finish::Report`.
     Finish { draft: Draft, edits: u64 },
+    /// A line to a file of this name that isn't there yet, in this folder. It is made by the first
+    /// save over the version `NOTHING`, and only if nothing has the name by then. The answer is
+    /// like that to `Hand`.
+    New(&'a str),
 }
 /// The longest piece. The desk's room for a question is made for names.
 pub const PIECE: usize = 4096;
@@ -81,6 +85,10 @@ impl<'a> Question<'a> {
                 out.extend(draft_bytes(draft));
                 out.extend(edits.to_le_bytes());
             }
+            Question::New(name) => {
+                out.push(10);
+                out.extend(name.as_bytes());
+            }
         }
         out
     }
@@ -91,6 +99,7 @@ impl<'a> Question<'a> {
             (1, []) => Question::About,
             (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: u64::from_le_bytes(after.try_into().ok()?), sizes: *sizes == 1 },
             (3, name) => Question::Open(text(name)?),
+            (10, name) => Question::New(text(name)?),
             (4 | 6, _) => {
                 let (offset, length) = (number(rest, 0)?, size(rest, 8)?);
                 if rest.len() != 16 {

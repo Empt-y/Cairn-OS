@@ -130,8 +130,22 @@ def saving():
     out = vm.run("show Letters/hello.txt"); check("and only that", "xHi! Dear" in out and "xyHi" not in out, out)
     vm.send("edit Letters/long.txt\r"); vm.shows(r"\A00001 is"); vm.send("# \x13"); vm.shows("^Saved"); leave(); out = vm.run("about Letters/long.txt")
     check("a long file is saved whole", "(12002 bytes)" in out, out)
-    for command, text in {"edit Photos": "is a folder", "edit Letters/helo.txt": "Did you mean .*Letters/hello.txt", "edit Odd/broken.txt": "damaged", "edit Photos/my dog.jpg": "larger than this version", "start edit Welcome.txt": "needs the keyboard"}.items():
+    for command, text in {"edit Photos": "is a folder", "edit Odd/broken.txt": "damaged", "edit Photos/my dog.jpg": "larger than this version", "start edit Welcome.txt": "needs the keyboard"}.items():
         out = vm.run(command); check(f"'{command}' is explained", re.search(text, out), out)
+    # New files, and other names.
+    vm.send("edit Letters/new.txt\r"); shows("a name that nothing has opens a new file", r"^This file is new\. Ctrl\+S makes it\.$[\s\S]*^Line 1 Col 1  new file")
+    out = leave(); check("which isn't there before it is saved", "there is no new file" in out and "There is no new.txt" in vm.run("show Letters/new.txt"), out)
+    vm.send("edit Letters/new.txt\r"); vm.shows("^This file is new"); vm.send("Fresh\x13"); shows("Ctrl+S makes it", r"\AFresh$[\s\S]*^Saved\.$"); vm.send("!\x13"); vm.shows(r"\AFresh!$[\s\S]*^Saved\.$"); leave()
+    out = vm.run("files Letters"); check("then it is in its folder", "new.txt" in out, out)
+    out = vm.run("show Letters/new.txt"); check("with what was saved", "Fresh!" in out, out)
+    vm.send("edit Letters/new.txt\r"); vm.shows(r"\AFresh!"); vm.send("More \x0e"); shows("Ctrl+N asks for another name", r"^New name: *$[\s\S]*^Same folder\. Enter saves\.")
+    vm.send("hello.txt\r"); shows("a name that is taken is refused", r"\AMore Fresh!$[\s\S]*^Not saved\. That name is taken\.$")
+    vm.send("\x0e\x7f\x7f\x7f\x7f2.txt\r"); shows("and can be changed", r"^Saved under the new name\.$"); vm.send("x\x13"); vm.shows(r"\AMore xFresh![\s\S]*^Saved\.$"); leave()
+    out = vm.run("show Letters/new.txt") + vm.run("show Letters/hello2.txt") + vm.run("show Letters/hello.txt")
+    check("then each file has its own text", re.match(r"Fresh!\s*More xFresh!\s*xHi! Dear reader", out), out)
+    out = vm.run("edit Letters/helo.txt", "n"); check("a name that is nearly another gets a question", re.search("but there is .*Letters/hello.txt.*Make a new file called .*helo.txt", out) and "no" in out, out)
+    for command, text in {"edit Letters/what?.txt": "a new file can't have that name", "edit Leters/x.txt": "Did you mean .*Letters", "edit Odd/torn/x.txt": "part of that folder can't be read", "edit Letters\\x.txt": "Did you mean .*Letters/x.txt", "show Letters/helo.txt": "Did you mean .*Letters/hello.txt"}.items():
+        out = vm.run(command); check(f"'{command}' makes nothing", re.search(text, out), out)
     out = vm.run("stop desk", "n"); check("nobody loses it without being told", "saved in the examples is gone" in out and "was stopped" not in out, out)
     vm.run("stop desk", "y"); out = vm.run("show Letters/hello.txt"); check("then the first text is back", "Dear reader," in out and "Hi!" not in out, out)
     vm.send("edit Letters/hello.txt\r"); vm.shows(r"\ADear"); vm.send("A\x13"); shows("and saving works again", r"\AADear[\s\S]*^Saved\.$"); leave()
@@ -146,7 +160,7 @@ def saving():
         for _ in range(8): vm.run("snoop-change Welcome.txt")
         rounds.append(numbers(vm))
     check("and leaves nothing behind", rounds[1] and rounds[1] == rounds[2], rounds)
-    check("the file is as it was", "Welcome to Cairn!" in vm.run("show Welcome.txt")); vm.close()
+    check("the file is as it was, and there is no new one", "Welcome to Cairn!" in vm.run("show Welcome.txt") and "snoop" not in vm.run("files")); vm.close()
 
 @part
 def services():

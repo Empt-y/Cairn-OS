@@ -16,8 +16,8 @@ enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u6
     /// It is found only after so many questions, like something behind damage on a disk.
     Hidden(&'static str, u32) }
 /// The files, and for each that was saved, its version. All others have the first.
-/// The last is the text that is to be saved next.
-struct Samples(Vec<Node>, BTreeMap<u64, u64>, Vec<u8>);
+/// Then the text that is to be saved next, and if that makes a new file, its folder and name.
+struct Samples(Vec<Node>, BTreeMap<u64, u64>, Vec<u8>, Option<(u64, String)>);
 
 const WELCOME: &str = "Welcome to Cairn!
 
@@ -31,7 +31,8 @@ the app read that one file, and nothing else.
     files Photos     what is in the folder Photos
     show NAME        shows a text
     about NAME       says how large and how old something is
-    edit NAME        changes a text. Ctrl+S saves, until Cairn restarts
+    edit NAME        changes a text, or makes a new one. Ctrl+S saves, until
+                     Cairn restarts
 ";
 const LETTER: &str = "Dear reader,
 
@@ -84,7 +85,7 @@ const LANGUAGES: [(&str, &str); 33] = [
 ];
 
 fn main(_: App) {
-    let mut s = Samples(vec![Node::Folder(Vec::new())], BTreeMap::new(), Vec::new());
+    let mut s = Samples(vec![Node::Folder(Vec::new())], BTreeMap::new(), Vec::new(), None);
     s.add(0, "Welcome.txt", Node::Text(WELCOME));
     let letters = s.add(0, "Letters", Node::Folder(Vec::new()));
     s.add(letters, "hello.txt", Node::Text(LETTER));
@@ -223,10 +224,29 @@ impl Tree for Samples {
     }
     fn prepare(&mut self, id: u64, bytes: Vec<u8>) -> Result<(), Problem> {
         self.revision(id)?;
-        self.2 = bytes;
+        (self.2, self.3) = (bytes, None);
         Ok(())
     }
+    /// As on a disk, nobody can be sure of a name if part of the folder can't be read.
+    fn vacant(&mut self, folder: u64, name: &str) -> Result<bool, Problem> {
+        match self.find(folder, name) {
+            Ok(_) => Ok(false),
+            Err(Problem::NotFound) if matches!(self.node(folder)?, Node::Folder(all) if all.iter().any(|(_, id)| *id == LOST)) => Err(Problem::Damaged),
+            Err(Problem::NotFound) => Ok(true),
+            Err(problem) => Err(problem),
+        }
+    }
+    fn prepare_new(&mut self, folder: u64, name: &str, bytes: Vec<u8>) -> Result<u64, Problem> {
+        if !self.vacant(folder, name)? {
+            return Err(Problem::Exists);
+        }
+        (self.2, self.3) = (bytes, Some((folder, name.into())));
+        Ok(self.0.len() as u64)
+    }
     fn publish(&mut self, id: u64) -> Result<u64, Problem> {
+        if let Some((folder, name)) = self.3.take() {
+            self.add(folder, &name, Node::Saved(Vec::new()));
+        }
         let revision = self.revision(id)? + 1;
         self.0[id as usize] = Node::Saved(core::mem::take(&mut self.2));
         self.1.insert(id, revision);

@@ -30,6 +30,11 @@ and picture (`editor/`) and the screen's rows (`terminal/`) are crates of their 
 any computer. An app draws whole rows with the request ROW, and what it drew last goes when
 somebody writes in the ordinary way.
 
+**`edit` makes new files too**, if you name one that isn't there, and with Ctrl+N it saves the text under a new
+name in the same folder. It never replaces what has the name already. Tried in the same way on LCHFS disks:
+after 136 power cuts while files were made, each was there whole or not at all, and was there once that had been
+confirmed. Also on a full disk, a damaged one, and with a drive that failed. `finish` and `permits` didn't change for this.
+
 **507 letters**, in the crate `font/`: Latin for most of Europe, Greek and Cyrillic. The screen, `show`
 and `edit` have them, and `edit` treats them like any other letter. What the font lacks is a `?`, or
 an empty box if an app draws it, and stays protected in `edit`. `samples` has a short letter in 33
@@ -60,8 +65,8 @@ tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. The right to change a file should move from `desk` into `permits`, with proof. After that, making,
-   renaming and deleting files.
+1. The right to change a file should move from `desk` into `permits`, with proof. So should the right to make
+   files. After that, renaming and deleting files, and making folders.
 2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
    real PCs, with the memory that the firmware says its devices still need.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
@@ -80,8 +85,12 @@ tests. The kernel doesn't make any yet.
 - The date of a saved file comes from the PC's clock, taken as Greenwich time.
 - GitHub's checks don't try any of this, since they don't have LCHFS.
 - Who may change a file is checked by `desk` and tested, and isn't among the proved rules of `permits`.
-- `edit` can only save over the file that it opened. There is no way to save under another name, or to
-  make a new file. So if somebody else has changed it meanwhile, what you typed can't be saved.
+- Who may make a file is checked by `desk` in the same way, and that nothing is replaced is up to `desk` and
+  whoever has the files. Both are tested and not proved.
+- An app that may make files beside the one you named can find out which names are taken there, and fill the
+  disk. Only `edit` and the test app `snoop-change` may.
+- `edit` can't save into another folder than that of the file that you named, and there is no way to make a folder,
+  or to rename or delete anything. New names can only have plain letters.
 - A sample that was saved keeps its old date, since `samples` has no clock.
 - If `desk` crashes, the shell ends the reader too, and what was saved in the samples is gone.
 - The rule that a drive has to confirm its reset is untested: QEMU's always does.

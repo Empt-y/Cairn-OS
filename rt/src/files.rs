@@ -123,9 +123,17 @@ impl Place {
     pub fn save<'a>(&self, base: u64, edits: u64, length: usize, pieces: impl Iterator<Item = &'a [u8]>) -> client::Outcome<Trouble> {
         client::save(|question| self.ask(question, 256).map(|a| a.0), base, edits, length, pieces)
     }
+    /// A new file of this name in this folder, and the account of the line. It is empty, and isn't
+    /// there before something is saved over its version, which is `NOTHING`.
+    pub fn new_file(&self, name: &str) -> Result<(Place, u64), Trouble> {
+        self.handed(Question::New(name))
+    }
     /// Another line to the same, with these rights, and its account.
     pub fn hand(&self, rights: u8) -> Result<(Place, u64), Trouble> {
-        let (answer, line) = self.ask(Question::Hand { rights }, 256)?;
+        self.handed(Question::Hand { rights })
+    }
+    fn handed(&self, question: Question) -> Result<(Place, u64), Trouble> {
+        let (answer, line) = self.ask(question, 256)?;
         Ok((Place(line.ok_or(NONSENSE)?), u64::from_le_bytes(answer.try_into().map_err(|_| NONSENSE)?)))
     }
 }

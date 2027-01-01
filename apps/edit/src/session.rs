@@ -1,6 +1,6 @@
-use editor::{reason, Editor, Failure};
+use editor::{reason, Editor, Failure, LONGEST_NAME};
 use rt::{
-    files::{client::Outcome, Place, Problem, Reason, Row, Trouble},
+    files::{client::Outcome, may_make, Place, Problem, Reason, Row, Trouble, BESIDE, LONGEST_SHOWN, NOTHING},
     App, Keyboard, Screen,
 };
 use text::{Error, Loader};
@@ -26,14 +26,18 @@ fn practice() -> Result<Editor, Error> {
     Editor::new(loader)
 }
 
-/// The file that is open, and the version that the text is based on.
+/// The file that is open, and the version that the text is based on. That is `NOTHING` for one that
+/// isn't there yet.
 struct File {
     place: Place,
     version: u64,
     saved: bool,
+    /// For new files in the same folder.
+    beside: Option<Place>,
 }
+const _: () = assert!(LONGEST_NAME == LONGEST_SHOWN);
 
-fn open(place: Place) -> Result<(Editor, File), &'static str> {
+fn open(place: Place, beside: Option<Place>) -> Result<(Editor, File), &'static str> {
     let mut loader = Loader::new().map_err(reason)?;
     let mut result = Ok(());
     let version = place
@@ -44,20 +48,56 @@ fn open(place: Place) -> Result<(Editor, File), &'static str> {
         })
         .map_err(Trouble::meaning)?;
     result.map_err(reason)?;
-    Ok((Editor::for_file(loader).map_err(reason)?, File { place, version, saved: false }))
+    let editor = if version == NOTHING { Editor::for_new_file(loader) } else { Editor::for_file(loader) };
+    Ok((editor.map_err(reason)?, File { place, version, saved: false, beside }))
 }
 
-/// Save the text, and say what came of it. Only an answer that it is saved counts as that.
+/// Save the text over the file that it came from.
 fn save(current: &mut Editor, file: &mut File) {
+    match send(current, &file.place, file.version) {
+        Ok(version) => {
+            (file.version, file.saved) = (version, true);
+            current.saved();
+        }
+        Err(notice) => current.tell(notice),
+    }
+}
+
+/// Save the text under another name, which nothing may have yet, and go on with that file. If it
+/// fails, all is as it was.
+fn save_as(current: &mut Editor, file: &mut File) {
+    let Some(name) = current.take_name() else { return };
+    let place = match &file.beside {
+        _ if !may_make(name) => Err("A new file can't have that name."),
+        None => Err("No new file can be made here now."),
+        Some(beside) => beside.new_file(name).map_err(|trouble| match trouble {
+            Trouble::Problem(Problem::Exists) => "Not saved. That name is taken.",
+            Trouble::Problem(Problem::Doubt) => "Not saved. An earlier save went wrong.",
+            Trouble::Problem(Problem::Unsound) => "Not saved. Part of the disk is damaged.",
+            Trouble::Gone => "Not saved. Your files have stopped.",
+            _ => "Not saved. Ctrl+N tries again.",
+        }),
+    };
+    match place.and_then(|(place, _)| Ok((send(current, &place, NOTHING)?, place))) {
+        Ok((version, place)) => {
+            (file.place, file.version, file.saved) = (place, version, true);
+            current.saved_as();
+        }
+        Err(notice) => current.tell(notice),
+    }
+}
+
+/// Save the text over this version, and say which one it is then, or what went wrong. Only an
+/// answer that it is saved counts as that.
+fn send(current: &Editor, place: &Place, version: u64) -> Result<u64, &'static str> {
     let doc = current.document();
-    let notice = match file.place.save(file.version, doc.edits(), doc.len(), doc.pieces()) {
-        Outcome::Told(Row::Saved(version)) => {
-            file.version = version;
-            file.saved = true;
-            return current.saved();
+    Err(match place.save(version, doc.edits(), doc.len(), doc.pieces()) {
+        Outcome::Told(Row::Saved(version)) => return Ok(version),
+        Outcome::Told(Row::NotSaved(Reason::Changed)) | Outcome::NotSaved(Trouble::Problem(Problem::Changed | Problem::Exists)) if version == NOTHING => {
+            "Not saved. That name is taken."
         }
         Outcome::Told(Row::NotSaved(Reason::Changed)) | Outcome::NotSaved(Trouble::Problem(Problem::Changed)) => {
-            "Not saved. The file was changed since."
+            "Not saved: it was changed. Try Ctrl+N."
         }
         Outcome::Told(Row::NotSaved(Reason::NoSpace)) | Outcome::NotSaved(Trouble::Problem(Problem::NoRoom)) => {
             "Not saved. There is not enough room."
@@ -67,21 +107,21 @@ fn save(current: &mut Editor, file: &mut File) {
         Outcome::Told(Row::NotSaved(_)) | Outcome::NotSaved(_) => "Not saved. Ctrl+S tries again.",
         Outcome::Unknown(Trouble::Gone) => "Your files stopped. It may not be saved.",
         Outcome::Told(_) | Outcome::Unknown(_) => "It is not certain that this was saved.",
-    };
-    current.tell(notice);
+    })
 }
 
 pub fn run(mut app: App) {
     let Some(screen) = app.screen.take() else { return };
     let Some(keyboard) = app.keyboard.take() else { return rt::show(&screen, "Edit needs a keyboard.\n") };
     let place = app.line("change").map(Place::from);
+    let beside = app.line(BESIDE).map(Place::from);
     let message = match place {
         None if app.argument.is_empty() => match practice() {
             Ok(text) => session(&screen, &keyboard, text, None),
             Err(error) => reason(error),
         },
         None => "Edit was not given a file.",
-        Some(place) => match open(place) {
+        Some(place) => match open(place, beside) {
             Ok((text, file)) => session(&screen, &keyboard, text, Some(file)),
             Err(why) => {
                 rt::show(&screen, "I can't open it: ");
@@ -164,6 +204,7 @@ fn session(screen: &Screen, keyboard: &Keyboard, mut current: Editor, mut file: 
         if current.key(key) {
             return match file {
                 None => "Practice ended. Nothing was kept.",
+                Some(file) if file.version == NOTHING => "Nothing was saved, so there is no new file.",
                 Some(_) if current.changed() => "Your last changes were not saved.",
                 Some(file) if file.saved => "Your changes are saved.",
                 Some(_) => "Nothing was changed.",
@@ -171,6 +212,9 @@ fn session(screen: &Screen, keyboard: &Keyboard, mut current: Editor, mut file: 
         }
         if let Some(file) = file.as_mut().filter(|_| current.take_save()) {
             save(&mut current, file);
+        }
+        if let Some(file) = file.as_mut() {
+            save_as(&mut current, file);
         }
     }
 }

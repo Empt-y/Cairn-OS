@@ -8,6 +8,7 @@ pub struct App { pub name: &'static str, pub about: &'static str, pub wants: &'s
                  pub offers: &'static str, pub uses: &'static [&'static str],
                  /// What it takes of your files, which you name when you start it. It is also the
                  /// name that it gets the line by. See `filing::Takes`.
+                 /// With "beside" among what it uses, it may also make new files in the same folder.
                  pub takes: &'static str,
                  /// The most memory it can have.
                  pub megabytes: usize, pub file: &'static [u8] }
@@ -41,7 +42,7 @@ pub const APPS: &[App] = &[
     app!("guess", "A number guessing game", [Screen, Keyboard]),
     App { takes: "names", ..app!("files", "Shows what is in a folder: files Photos", [Screen, Keyboard]) },
     App { takes: "file", ..app!("show", "Shows a text: show Letters/hello.txt", [Screen, Keyboard]) },
-    App { takes: "change", ..app!("edit", "Changes a text: edit Letters/hello.txt, or alone to practise", [Screen, Keyboard]) },
+    App { takes: "change", ..app!("edit", "Changes a text or makes a new one: edit Letters/hello.txt, or alone to practise", [Screen, Keyboard], "", ["beside"]) },
     App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
     App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
     FILES,
@@ -58,7 +59,7 @@ pub const APPS: &[App] = &[
     App { takes: "folder", ..SNOOP },
     App { name: "snoop-names", about: "The same with only the names in a folder", takes: "names", uses: &[], ..SNOOP },
     App { name: "snoop-file", about: "The same with only one file", takes: "file", uses: &[], ..SNOOP },
-    App { name: "snoop-change", about: "The same with one file that it may change", takes: "change", uses: &[], ..SNOOP },
+    App { name: "snoop-change", about: "The same with one file that it may change", takes: "change", uses: &["beside"], ..SNOOP },
     App { name: "snoop-about", about: "The same with only the size and date of something", takes: "about", uses: &[], ..SNOOP },
     app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", ["tree"]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),

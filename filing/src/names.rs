@@ -58,6 +58,12 @@ pub fn is_certain(name: &str, typed: &str) -> bool {
     name == typed && !name.contains(['?', '/']) && harmless(name) == name && !is_cut
 }
 
+/// Whether a new file may be called that. It has to be shown just as it is, and nothing else may
+/// look like it. Quotes and `\` mean something else where people type names.
+pub fn may_make(name: &str) -> bool {
+    crate::messages::is_name(name) && name.len() <= LONGEST_SHOWN && is_certain(name, name) && !name.contains(['"', '\\'])
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub enum Found {
     /// The name on the disk.

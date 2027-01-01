@@ -1,10 +1,10 @@
 //! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
 //! what is up to the crate `permits`.
-use crate::{messages::is_name, rights::{CHANGE, READ}, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, ROOM};
+use crate::{messages::is_name, names::may_make, rights::{CHANGE, MAKE, READ}, storing::Work, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, NOTHING, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
-use crate::saving::Saving;
+use crate::saving::{Saving, Target};
 use finish::Mark;
-use permits::{Act, Permit, Permits, Refusal, Row, FIRST, ROWS};
+use permits::{Act, Permits, Refusal, Rights, Row, FIRST, ROWS};
 
 /// What to do about a question.
 #[derive(PartialEq, Eq, Debug)]
@@ -69,13 +69,49 @@ impl Desk {
     pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, question: &[u8]) -> Reply {
         self.try_to(reader, number, question).unwrap_or_else(|problem| Reply::Say(Answer::problem(problem)))
     }
-    /// What this line is good for, if its holder may change that.
-    fn may_change(&mut self, number: u64) -> Result<Permit, Problem> {
+    /// What the holder of this line may save, and its account.
+    fn may_change(&mut self, number: u64) -> Result<(u64, Target), Problem> {
+        let permit = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
+        // For `permits`, a line to a new file is one to its folder that is good for nothing.
+        if let Some(target) = self.saving.new_file(number, permit.id) {
+            return Ok((permit.account, target));
+        }
         if !self.saving.allows(number) {
             return Err(Problem::NotAllowed);
         }
-        self.permits().may(number, Act::Read)?;
-        self.permits().permit(number).ok_or(Problem::NotAllowed)
+        Ok((permit.account, Target::File(self.permits().may(number, Act::Read)?)))
+    }
+    /// Another line to this folder that is good for nothing, as far as `permits` knows. Whoever
+    /// started us may have it, and whoever may make files there.
+    fn may_make(&mut self, number: u64) -> Result<permits::Handed, Problem> {
+        let from = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
+        if from.account != FIRST && !self.saving.makes(number) {
+            return Err(Problem::NotAllowed);
+        }
+        if from.kind != permits::Kind::Folder {
+            return Err(Problem::NotAFolder);
+        }
+        Ok(self.permits().hand(number, Rights { read: false, list: false, open: false })?)
+    }
+    /// A line to a new file. Nothing is made before it is saved.
+    fn new_file(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, name: &str) -> Result<permits::Handed, Problem> {
+        let new = self.may_make(number)?;
+        let result = match self.permits().permit(new.line) {
+            _ if self.saving.in_doubt() => Err(Problem::Doubt),
+            _ if !may_make(name) => Err(Problem::BadName),
+            Some(permit) => match Answer::split(&reader(&Work::Vacant { folder: permit.id, name }.write())) {
+                Ok([1]) => Ok(()),
+                Ok([0]) => Err(Problem::Exists),
+                Ok(_) => Err(Problem::Damaged),
+                Err(problem) => Err(problem),
+            },
+            None => Err(Problem::NotAllowed),
+        };
+        match result {
+            Ok(()) => self.saving.allow_new(new.line, name),
+            Err(_) => self.permits().close(new.line),
+        }
+        result.map(|()| new)
     }
     /// Saves that came to nothing may still have their text at the reader, which can forget it.
     /// To be called after each `dropped` and `end`.
@@ -90,16 +126,22 @@ impl Desk {
             Question::Open(_) => Act::Open,
             Question::Read { .. } | Question::ReadVersion { .. } => Act::Read,
             Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } => {
-                let permit = self.may_change(number)?;
-                return self.saving.ask(reader, permit, number, &what).map(Reply::Say);
+                let (owner, target) = self.may_change(number)?;
+                return self.saving.ask(reader, owner, &target, number, &what).map(Reply::Say);
+            }
+            Question::New(name) => return self.new_file(reader, number, name).map(handed),
+            Question::Hand { rights: MAKE } => {
+                let new = self.may_make(number)?;
+                self.saving.allow_making(new.line);
+                return Ok(handed(new));
             }
             Question::Hand { rights } => {
                 let change = rights & CHANGE != 0;
                 if change {
                     // Whoever started us has every right, and others only what they were given.
                     let from = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
-                    if from.account != FIRST {
-                        self.may_change(number)?;
+                    if from.account != FIRST && !self.saving.allows(number) {
+                        return Err(Problem::NotAllowed);
                     }
                     if rights & READ == 0 {
                         return Err(Problem::NotAllowed);
@@ -113,9 +155,13 @@ impl Desk {
                 if change {
                     self.saving.allow(new.line);
                 }
-                return Ok(Reply::Line([&[0], &new.account.to_le_bytes()[..]].concat(), new.line));
+                return Ok(handed(new));
             }
         };
+        // A file that isn't there yet is empty. Once it is, this line is for saving it only.
+        if matches!(what, Question::ReadVersion { .. }) && matches!(self.may_change(number), Ok((_, Target::New { .. }))) {
+            return if self.saving.in_doubt() { Err(Problem::Doubt) } else { Ok(Reply::Say([&[0][..], &NOTHING.to_le_bytes(), &[0; 8]].concat())) };
+        }
         let id = self.permits().may(number, act)?;
         // Only whoever wants to save asks for the version, and should know before typing.
         if matches!(what, Question::ReadVersion { .. }) && self.saving.in_doubt() {
@@ -153,6 +199,9 @@ impl Desk {
         about.write(&mut out);
         Ok(Reply::Line(out, new))
     }
+}
+fn handed(new: permits::Handed) -> Reply {
+    Reply::Line([&[0], &new.account.to_le_bytes()[..]].concat(), new.line)
 }
 /// Whether an app can do something with this part of a list. Each part gets further and has
 /// something in it, otherwise a list could go round, or go on without a word. And an app has to

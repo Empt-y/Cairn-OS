@@ -6,10 +6,26 @@
 //! asked and answers at once, so a save is normally over when `Finish` is answered.
 //!
 //! An answer always reaches the editor, unless that has ended. So no report is kept for later.
-use crate::{storing::Work, Answer, Problem, Question};
-use alloc::{vec, vec::Vec};
-use finish::{Draft, Error, Gate, Mark, Order, Recovery, Report, Save};
-use permits::Permit;
+use crate::{messages::number, storing::Work, Answer, Problem, Question};
+use alloc::{string::String, vec, vec::Vec};
+use finish::{Draft, Error, Gate, Mark, Order, Recovery, Report, Row, Save};
+
+/// What is to be saved.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Target {
+    File(u64),
+    /// A file of this name in this folder, which has to be made.
+    New { folder: u64, name: String },
+}
+/// A line to a file that wasn't there when the line was made.
+struct NewFile {
+    line: u64,
+    name: String,
+    /// It was made through this line, so this line goes on saving it.
+    made: Option<u64>,
+}
+/// What `finish` calls a file that has no number yet. None has this one.
+pub(crate) const NEW: u64 = u64::MAX;
 
 #[derive(Default)]
 pub(crate) struct Saving {
@@ -24,6 +40,9 @@ pub(crate) struct Saving {
     begun: bool,
     /// The lines whose holders may change what they lead to.
     lines: Vec<u64>,
+    /// The lines to folders whose holders may make files there, and do nothing else.
+    makers: Vec<u64>,
+    new: Vec<NewFile>,
     /// Each draft that the other side may have something of, and whose it is.
     drafts: Vec<(u64, Draft)>,
     /// It was sent, and no answer that makes sense has come.
@@ -46,36 +65,59 @@ impl Saving {
     pub fn allows(&self, line: u64) -> bool {
         self.lines.contains(&line)
     }
+    pub fn allow_making(&mut self, line: u64) {
+        self.makers.push(line);
+    }
+    pub fn makes(&self, line: u64) -> bool {
+        self.makers.contains(&line)
+    }
+    pub fn allow_new(&mut self, line: u64, name: &str) {
+        self.new.push(NewFile { line, name: name.into(), made: None });
+    }
+    /// What this line is for, if that is a new file in this folder.
+    pub fn new_file(&self, line: u64, folder: u64) -> Option<Target> {
+        let new = self.new.iter().find(|n| n.line == line)?;
+        Some(new.made.map_or_else(|| Target::New { folder, name: new.name.clone() }, Target::File))
+    }
+    fn forget(&mut self, lines: &[u64]) {
+        self.lines.retain(|l| !lines.contains(l));
+        self.makers.retain(|l| !lines.contains(l));
+        self.new.retain(|n| !lines.contains(&n.line));
+    }
     pub fn close(&mut self, account: u64, line: u64) {
-        self.lines.retain(|l| *l != line);
+        self.forget(&[line]);
         if let Some(desk) = &mut self.desk {
             desk.abandon(account, line);
         }
     }
     pub fn end(&mut self, account: u64, lines: &[u64]) {
-        self.lines.retain(|l| !lines.contains(l));
+        self.forget(lines);
         if let Some(desk) = self.desk.as_mut().filter(|_| account != permits::FIRST) {
             desk.exit(account);
         }
     }
 
-    /// The caller has made sure that the line may change the file.
-    pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permit: Permit, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
+    /// The caller has made sure that the line may save this, and knows its account.
+    pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, owner: u64, target: &Target, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
         self.start(reader)?;
         self.probe(reader);
-        let answer = self.try_to(reader, permit, line, what);
+        // It may just have turned out that the file was made.
+        let now = match target {
+            Target::New { folder, .. } => self.new_file(line, *folder),
+            Target::File(_) => None,
+        };
+        let answer = self.try_to(reader, owner, now.as_ref().unwrap_or(target), line, what);
         self.tidy(reader);
         answer
     }
-    fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permit: Permit, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
+    fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, owner: u64, target: &Target, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
         let desk = self.desk.as_mut().ok_or(Problem::CantChange)?;
-        let owner = permit.account;
         match *what {
             Question::Begin { base, edits, length } => {
                 if length > finish::MAX_BYTES {
                     return Err(Problem::TooLarge);
                 }
-                let answer = reader(&Work::Room { file: permit.id, length }.write());
+                let answer = reader(&Work::Room { target: target.clone(), length }.write());
                 let answer = Answer::split(&answer).inspect_err(|problem| {
                     if *problem == Problem::Doubt {
                         desk.doubt();
@@ -85,10 +127,14 @@ impl Saving {
                     [revision @ .., room @ 0..=1] => (u64::from_le_bytes(revision.try_into().map_err(|_| Problem::Damaged)?), *room == 1),
                     _ => return Err(Problem::Damaged),
                 };
-                let save = Save { owner, grant: line, file: permit.id, base, edits, bytes: length };
+                let (file, new) = match target {
+                    Target::File(file) => (*file, None),
+                    Target::New { folder, name } => (NEW, Some((*folder, name.as_str()))),
+                };
+                let save = Save { owner, grant: line, file, base, edits, bytes: length };
                 let draft = desk.begin(save, revision, room)?;
                 self.drafts.push((owner, draft));
-                if let Err(problem) = done(&reader(&Work::Hold { draft, length }.write())) {
+                if let Err(problem) = done(&reader(&Work::Hold { draft, length, new }.write())) {
                     let _ = desk.cancel(owner, draft);
                     return Err(problem);
                 }
@@ -159,7 +205,17 @@ impl Saving {
         let desk = self.desk.as_mut()?;
         let answer = reader(&work.write());
         let report = match Answer::split(&answer) {
-            Ok(answer) => desk.receive(finish::Answer::decode(answer).ok()?).ok()?,
+            Ok(answer) => {
+                // The number of a file that was made comes behind it, and is 0 for all others.
+                let (answer, made) = answer.split_at_checked(finish::Answer::SIZE)?;
+                let made = number(made, 0).filter(|_| made.len() == 8)?;
+                let report = desk.receive(finish::Answer::decode(answer).ok()?).ok()?;
+                let is_new = made != 0 && report.save().file == NEW && matches!(report.row(false, finish::Target::Unknown), Row::Saved(_));
+                if let Some(new) = self.new.iter_mut().find(|n| is_new && n.line == report.save().grant) {
+                    new.made = Some(made);
+                }
+                report
+            }
             Err(problem) => {
                 if problem == Problem::Doubt && desk.gate() != Gate::Doubt {
                     desk.doubt();
