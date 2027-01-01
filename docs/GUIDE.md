@@ -25,7 +25,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 
 ### About LCHFS
 
-Cairn's main file system will be **LCHFS**, a separate project that isn't in Cairn's repository. It is to be open source too, but its source isn't public yet. It is log-structured and finds data by content: files are split into chunks known by their BLAKE3 hash (proving chunks are undamaged and storing identical chunks once), nothing is overwritten in place so the last complete version survives a crash, snapshots copy nothing, chunks are compressed with Zstandard, and disks can be encrypted. When built with LCHFS, Cairn can read unencrypted disks of this kind, and `edit` can save over a file on them. Without it, Cairn gives you built-in sample files instead.
+Cairn's main file system will be **LCHFS**, a separate project that isn't in Cairn's repository. Its licence is the AGPL 3.0, and its source isn't public yet. If you pass on a Cairn that was built with it, you have to offer the source of all of it under that licence. It is log-structured and finds data by content: files are split into chunks known by their BLAKE3 hash (proving chunks are undamaged and storing identical chunks once), nothing is overwritten in place so the last complete version survives a crash, snapshots copy nothing, chunks are compressed with Zstandard, and disks can be encrypted. When built with LCHFS, Cairn can read unencrypted disks of this kind, and `edit` can save over a file on them. Without it, Cairn gives you built-in sample files instead.
 
 ---
 

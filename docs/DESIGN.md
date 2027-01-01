@@ -297,5 +297,6 @@ Each ends in something that boots.
 LCHFS is to be Cairn's main file system. It is log-structured, and finds data by its content:
 files are split into chunks, each known by its hash, so damage is noticed and nothing is stored
 twice. Nothing is overwritten in place, so a crash can't lose the last complete version. It is a
-separate project. The owner has decided that it becomes open source under Apache 2.0. Until its
-repository is public, its code, and notes on how it works inside, don't belong in this one.
+separate project. Its licence is the AGPL 3.0, so a build of Cairn that includes it can only be
+passed on under that, as a whole. Cairn's own code stays under Apache 2.0. Until its repository is
+public, its code, and notes on how it works inside, don't belong in this one.
