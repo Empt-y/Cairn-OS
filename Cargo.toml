@@ -10,6 +10,7 @@ edition = "2021"
 abi = { path = "abi" }
 editor = { path = "editor" }
 filing = { path = "filing" }
+finish = { path = "finish" }
 font = { path = "font" }
 heap = { path = "heap" }
 hal = { path = "hal" }

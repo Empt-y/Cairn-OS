@@ -93,6 +93,15 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-26 | The letters are a crate that the kernel and apps share | An app can tell whether a letter will be there, so `show` says when something is missing and `edit` protects it |
 | 2026-12-26 | File names keep a `?` for every letter beyond ASCII | Nobody can type those yet, and 51 groups of letters look exactly the same, such as the Latin and the Cyrillic a. A name must not pass for another |
 | 2026-12-26 | The rules for saving are a crate without devices, shared by the two services that need them | They can be tried in every order, and proved, before anything is written to a disk |
+| 2027-01-01 | Naming a file for an app whose listing says `change` lets it read and change that one file, without a question | It is the same rule as for reading. `apps` says it in words, and `edit` changes nothing before Ctrl+S |
+| 2027-01-01 | The right to change a file is kept by `desk`, beside `permits` and not in it | `permits` is proved, and the proof couldn't be run again where this was written. It should move there before files on a disk are changed |
+| 2027-01-01 | That right is for one file, goes with the right to read it, and never comes from a folder | Saving compares with the version that was read, and nothing needs more so far |
+| 2027-01-01 | For `finish`, the owner of a save is the account of whoever saves, and the grant is the number of the line | The kernel says through which line a question came, and neither number comes twice |
+| 2027-01-01 | The new text waits at whoever has the files, not in `desk` | `desk` stays small, and storage has to hold all of it before it accepts |
+| 2027-01-01 | When `desk` ends, the shell ends the reader too. It numbers the services that it starts, and `desk` takes its birth from that | `finish` asks for both: a new desk must not go on with an old storage, and births have to rise |
+| 2027-01-01 | `desk` keeps no reports for later | An answer reaches the editor unless that has ended, and then nobody is left to ask |
+| 2027-01-01 | `samples` may have 16 MB, instead of 4 | It keeps what was saved, and a new text beside the old one |
+| 2027-01-01 | `edit` without a name still opens the practice text | You can try the keys without touching a file |
 | 2027-01-01 | GitHub runs the build, `tests/run.py` and `tests/no_c.py` on every push, on Ubuntu 26.04 with KVM | A mistake shows before it is merged. The QEMU 8.2 of Ubuntu 24.04 can't imitate x2APIC, and two checks failed with it |
 | 2027-01-01 | The tests crash a service from outside, by spoiling its code through QEMU's debugger | No app can crash `notebook`, and a way to do so shouldn't be built into Cairn only for a test |
 | 2027-01-01 | A driver gets memory that it shares with a device back only with the answer, and what is in it only as one copy | The old interface copied too, but a driver could read before the answer, or check one copy and use another. Types cost nothing while it runs, and need no new unsafe code |

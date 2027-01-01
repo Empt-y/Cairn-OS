@@ -1,8 +1,9 @@
 //! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
 //! what is up to the crate `permits`.
-use crate::{messages::is_name, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, ROOM};
+use crate::{messages::is_name, rights::{CHANGE, READ}, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
-use permits::{Act, Permits, Refusal, Row, ROWS};
+use crate::saving::Saving;
+use permits::{Act, Permit, Permits, Refusal, Row, FIRST, ROWS};
 
 /// What to do about a question.
 #[derive(PartialEq, Eq, Debug)]
@@ -19,6 +20,7 @@ pub struct Desk {
     rows: Box<[Row; ROWS]>,
     next_account: u64,
     last: u64,
+    pub(crate) saving: Saving,
 }
 
 impl Default for Desk {
@@ -28,7 +30,11 @@ impl Default for Desk {
 }
 impl Desk {
     pub fn new() -> Desk {
-        Desk { rows: Box::new([Row::Free; ROWS]), next_account: permits::FIRST + 1, last: 0 }
+        Desk { rows: Box::new([Row::Free; ROWS]), next_account: FIRST + 1, last: 0, saving: Saving::default() }
+    }
+    /// One that also lets files be changed. `birth` is above that of every desk before it.
+    pub fn with_saving(birth: u64) -> Desk {
+        Desk { saving: Saving::new(birth), ..Desk::new() }
     }
     fn permits(&mut self) -> Permits<'_> {
         Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last }
@@ -39,6 +45,9 @@ impl Desk {
     }
     /// Nobody holds this line any more.
     pub fn dropped(&mut self, number: u64) {
+        if let Some(permit) = self.permits().permit(number) {
+            self.saving.close(permit.account, number);
+        }
         self.permits().close(number);
     }
     /// How many lines there are.
@@ -48,7 +57,9 @@ impl Desk {
     /// Take back everything in an account: whoever started the service says that an app has
     /// ended. These are the lines to cut, which the desk has forgotten.
     pub fn end(&mut self, account: u64) -> Vec<u64> {
-        core::iter::from_fn(|| self.permits().end(account)).collect()
+        let lines: Vec<u64> = core::iter::from_fn(|| self.permits().end(account)).collect();
+        self.saving.end(account, &lines);
+        lines
     }
 
     /// What to do about a question that came through the line with this number. `reader` is
@@ -56,16 +67,50 @@ impl Desk {
     pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, question: &[u8]) -> Reply {
         self.try_to(reader, number, question).unwrap_or_else(|problem| Reply::Say(Answer::problem(problem)))
     }
+    /// What this line is good for, if its holder may change that.
+    fn may_change(&mut self, number: u64) -> Result<Permit, Problem> {
+        if !self.saving.allows(number) {
+            return Err(Problem::NotAllowed);
+        }
+        self.permits().may(number, Act::Read)?;
+        self.permits().permit(number).ok_or(Problem::NotAllowed)
+    }
+    /// Saves that came to nothing may still have their text at the reader, which can forget it.
+    /// To be called after each `dropped` and `end`.
+    pub fn tidy(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>) {
+        self.saving.tidy(reader);
+    }
     fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, question: &[u8]) -> Result<Reply, Problem> {
         let what = Question::parse(question).ok_or(Problem::BadQuestion)?;
         let act = match what {
             Question::About => Act::About,
             Question::List { .. } => Act::List,
             Question::Open(_) => Act::Open,
-            Question::Read { .. } => Act::Read,
+            Question::Read { .. } | Question::ReadVersion { .. } => Act::Read,
+            Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } => {
+                let permit = self.may_change(number)?;
+                return self.saving.ask(reader, permit, number, &what).map(Reply::Say);
+            }
             Question::Hand { rights } => {
-                let rights = crate::rights::parse(rights).ok_or(Problem::NotAllowed)?;
+                let change = rights & CHANGE != 0;
+                if change {
+                    // Whoever started us has every right, and others only what they were given.
+                    let from = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
+                    if from.account != FIRST {
+                        self.may_change(number)?;
+                    }
+                    if rights & READ == 0 {
+                        return Err(Problem::NotAllowed);
+                    }
+                    if from.kind != permits::Kind::File {
+                        return Err(Problem::NotAFile);
+                    }
+                }
+                let rights = crate::rights::parse(rights & !CHANGE).ok_or(Problem::NotAllowed)?;
                 let new = self.permits().hand(number, rights)?;
+                if change {
+                    self.saving.allow(new.line);
+                }
                 return Ok(Reply::Line([&[0], &new.account.to_le_bytes()[..]].concat(), new.line));
             }
         };
@@ -81,6 +126,7 @@ impl Desk {
             Question::About => About::parse(known).is_some(),
             Question::List { after, .. } => Listing::parse(known).is_some_and(|list| is_sound(&list, after)),
             Question::Read { length, .. } => known.len() <= length,
+            Question::ReadVersion { length, .. } => known.len() >= tree::VERSION && known.len() - tree::VERSION <= length,
             _ => true,
         };
         if !is_right {

@@ -18,8 +18,9 @@ impl Shell {
     /// None if there is nothing to hand over. Whoever typed it knows why by then.
     pub fn hand_over(&mut self, app: &str, takes: Takes, typed: &str, apps: &[Available], handed: &mut Vec<Handed>) -> Option<Place> {
         let screen = self.screen;
-        let whole = matches!(takes, Takes::File | Takes::Folder);
-        let what = if takes == Takes::File { "file" } else { "folder" };
+        let whole = matches!(takes, Takes::File | Takes::Change | Takes::Folder);
+        let one = matches!(takes, Takes::File | Takes::Change);
+        let what = if one { "file" } else { "folder" };
         let quoted = typed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
         let path = match parts(quoted.unwrap_or(typed)) {
             Ok(path) => path,
@@ -27,7 +28,7 @@ impl Shell {
         };
         // Naming nothing isn't naming everything.
         if typed.is_empty() && whole {
-            say!(screen, "Say which {what}, such as {ACCENT}{app} Photos{}{PLAIN}. {ACCENT}files{PLAIN} shows what there is.", if takes == Takes::File { "/cat.jpg" } else { "" });
+            say!(screen, "Say which {what}, such as {ACCENT}{app} Photos{}{PLAIN}. {ACCENT}files{PLAIN} shows what there is.", if one { "/cat.jpg" } else { "" });
             return none(if takes == Takes::Folder { say!(screen, "For the whole disk: {ACCENT}{app} /{PLAIN}") });
         }
         if path.is_empty() && takes == Takes::Folder && !self.confirm(&format!("{app} wants to {ALL_FILES}. Allow it?")) {
@@ -69,7 +70,7 @@ impl Shell {
                 }
             }
             match (takes, found.kind) {
-                (Takes::About, _) | (Takes::File, Kind::File) | (Takes::Folder | Takes::Names, Kind::Folder) => {}
+                (Takes::About, _) | (Takes::File | Takes::Change, Kind::File) | (Takes::Folder | Takes::Names, Kind::Folder) => {}
                 (_, Kind::Folder) => return none(say!(screen, "{name} is a folder. To see what is in it: {ACCENT}files {name}{PLAIN}")),
                 (_, Kind::File) => return none(say!(screen, "{name} is a file, not a folder. To see what it is: {ACCENT}about {name}{PLAIN}")),
                 (_, Kind::Link) => return none(say!(screen, "{name} is a link, and Cairn doesn't follow links. It leads to {}", clean(&found.target))),

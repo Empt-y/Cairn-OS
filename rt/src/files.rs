@@ -15,6 +15,11 @@ pub enum Trouble {
     /// There was no answer in time.
     Slow,
 }
+impl From<Problem> for Trouble {
+    fn from(problem: Problem) -> Trouble {
+        Trouble::Problem(problem)
+    }
+}
 impl From<Error> for Trouble {
     fn from(error: Error) -> Trouble {
         match error {
@@ -109,6 +114,15 @@ impl Place {
         let length = length.min(ROOM - 1);
         self.ask(Question::Read { offset, length }, length + 1).map(|a| a.0)
     }
+    /// Read all of this file, a part at a time, and say which version it is.
+    pub fn load(&self, each: impl FnMut(&[u8])) -> Result<u64, Trouble> {
+        client::load(|question| self.ask(question, ROOM).map(|a| a.0), each)
+    }
+    /// Save this text, which has `length` bytes, over the version `base`. `edits` has to change with
+    /// every change of the text.
+    pub fn save<'a>(&self, base: u64, edits: u64, length: usize, pieces: impl Iterator<Item = &'a [u8]>) -> client::Outcome<Trouble> {
+        client::save(|question| self.ask(question, 256).map(|a| a.0), base, edits, length, pieces)
+    }
     /// Another line to the same, with these rights, and its account.
     pub fn hand(&self, rights: u8) -> Result<(Place, u64), Trouble> {
         let (answer, line) = self.ask(Question::Hand { rights }, 256)?;
@@ -117,9 +131,10 @@ impl Place {
 }
 
 /// Run a file service for apps. `tree` leads to whoever has the files, and only this service
-/// uses it. Whoever started us gets a line to the top, and ends accounts.
-pub fn serve(tree: &Line) {
-    let mut desk = Desk::new();
+/// uses it. Whoever started us gets a line to the top, and ends accounts. `birth` has to be above
+/// that of every desk before this one, and whoever has the files has to be as new as we are.
+pub fn serve(tree: &Line, birth: u64) {
+    let mut desk = Desk::with_saving(birth);
     let mut buffer = vec![0u8; LONGEST + 256];
     // Without files there is nothing to do here. The next desk gets another line to them.
     let mut reader = |question: &[u8]| match tree.question(question).room(ROOM).send() {
@@ -133,6 +148,7 @@ pub fn serve(tree: &Line) {
             Ok(Event::Question { number, from, length, .. }) => (number, from, &buffer[..length]),
             Ok(Event::Dropped(number)) => {
                 desk.dropped(number);
+                desk.tidy(&mut reader);
                 continue;
             }
             Err(_) => return,
@@ -143,6 +159,7 @@ pub fn serve(tree: &Line) {
             for number in desk.end(account) {
                 let _ = Line::cut(number);
             }
+            desk.tidy(&mut reader);
             (Reply::Say(Vec::new()), &[][..])
         } else {
             let (top, state) = tree::parse_beginning(&reader(b"")).unwrap_or((0, State::Unreadable));
@@ -174,6 +191,7 @@ pub fn serve(tree: &Line) {
 pub fn serve_tree<T: Tree>(open: impl FnOnce() -> (Option<T>, State)) {
     let mut open = Some(open);
     let mut have = (None, State::Unreadable);
+    let mut storing = Storing::default();
     crate::serve(|question| {
         if let Some(open) = open.take() {
             have = open();
@@ -184,7 +202,7 @@ pub fn serve_tree<T: Tree>(open: impl FnOnce() -> (Option<T>, State)) {
                 tree::beginning(tree.top(), &have.1)
             }
             (None, []) => tree::beginning(0, &have.1),
-            (Some(tree), question) => tree::answer(tree, question),
+            (Some(tree), question) => storing.answer(tree, question),
             (None, _) => Answer::problem(Problem::NotFound),
         }
     });

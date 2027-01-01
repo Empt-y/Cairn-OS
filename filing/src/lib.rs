@@ -8,21 +8,26 @@
 #![no_std]
 extern crate alloc;
 
+pub mod client;
 mod desk;
 mod messages;
 mod names;
 mod plain;
+mod saving;
 mod state;
+mod storing;
 pub mod tree;
 
 pub use desk::{Desk, Reply};
-pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, ROOM};
+pub use finish::{Draft, Reason, Row, MAX_BYTES};
+pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, PIECE, ROOM};
 pub use names::{clean, is_certain, labels, near, shown, Finder, Found, LONGEST_SHOWN};
 pub use permits::{FOR_APPS, IN_ALL, PER_ACCOUNT};
 pub use plain::{date, size};
 pub use state::State;
+pub use storing::Storing;
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 /// What the holder of a line may do with what it leads to. ABOUT needs no right.
 pub mod rights {
@@ -33,6 +38,9 @@ pub mod rights {
     /// Open what is in a folder. It has the same rights.
     pub const OPEN: u8 = 4;
     pub const ALL: u8 = READ | LIST | OPEN;
+    /// Replace what is in a file. It goes with READ, is for one file only, and never comes from a
+    /// folder. So it isn't in ALL. `Desk` keeps to it, and not `permits`.
+    pub const CHANGE: u8 = 8;
     pub(crate) fn parse(rights: u8) -> Option<permits::Rights> {
         let has = |right| rights & right != 0;
         (rights & !ALL == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN) })
@@ -41,13 +49,14 @@ pub mod rights {
 
 /// What an app takes: something that you name when you start it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Takes { File, Folder, Names, About }
+pub enum Takes { File, Change, Folder, Names, About }
 impl Takes {
-    pub const ALL: [Takes; 4] = [Takes::File, Takes::Folder, Takes::Names, Takes::About];
+    pub const ALL: [Takes; 5] = [Takes::File, Takes::Change, Takes::Folder, Takes::Names, Takes::About];
     /// How the app's listing calls it, and the name that the app gets its line by.
     pub fn name(self) -> &'static str {
         match self {
             Takes::File => "file",
+            Takes::Change => "change",
             Takes::Folder => "folder",
             Takes::Names => "names",
             Takes::About => "about",
@@ -59,6 +68,7 @@ impl Takes {
     pub fn rights(self) -> u8 {
         match self {
             Takes::File => rights::READ,
+            Takes::Change => rights::READ | rights::CHANGE,
             Takes::Folder => rights::ALL,
             Takes::Names => rights::LIST,
             Takes::About => 0,
@@ -68,6 +78,7 @@ impl Takes {
     pub fn meaning(self) -> &'static str {
         match self {
             Takes::File => "read the file that you name",
+            Takes::Change => "read and change the file that you name",
             Takes::Folder => "read everything in the folder that you name",
             Takes::Names => "see what is in the folder that you name, but not open it",
             Takes::About => "see the size and date of what you name, and where a link leads",
@@ -109,6 +120,16 @@ pub enum Problem {
     /// Finding it takes long, and others get their turn in between. Whoever asks the same
     /// again gets further. `rt::files::Place` does that by itself.
     NotYet = 10,
+    /// Whoever has the files can't change them.
+    CantChange = 11,
+    /// It isn't the version any more that was asked about.
+    Changed = 12,
+    /// There is no room for a new version beside the old one.
+    NoRoom = 13,
+    /// Another save isn't over yet.
+    Busy = 14,
+    /// A save went wrong, and nobody knows how far it got. Nothing is saved after that.
+    Doubt = 15,
 }
 impl Problem {
     pub fn from_code(code: u8) -> Problem {
@@ -122,6 +143,11 @@ impl Problem {
             7 => Problem::TooMany,
             8 => Problem::Drive,
             10 => Problem::NotYet,
+            11 => Problem::CantChange,
+            12 => Problem::Changed,
+            13 => Problem::NoRoom,
+            14 => Problem::Busy,
+            15 => Problem::Doubt,
             _ => Problem::BadQuestion,
         }
     }
@@ -138,6 +164,11 @@ impl Problem {
             Problem::Drive => "the disk drive reported an error",
             Problem::BadQuestion => "the question made no sense",
             Problem::NotYet => "it isn't found yet",
+            Problem::CantChange => "files here can't be changed yet",
+            Problem::Changed => "it was changed meanwhile",
+            Problem::NoRoom => "there isn't enough room",
+            Problem::Busy => "another file is being saved",
+            Problem::Doubt => "saving went wrong earlier, so nothing more is saved",
         }
     }
 }
@@ -174,6 +205,16 @@ pub trait Tree {
     /// Reads from `offset` on, and says how much. That can be less than asked for, but
     /// nothing only at the end.
     fn read(&mut self, file: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem>;
+    /// Which version of a file this is. It is never 0, and no two versions ever have the same.
+    fn revision(&mut self, _file: u64) -> Result<u64, Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Put this in the place of all that is in a file, and say which version that is. Whoever
+    /// says so has made it safe, as far as anything here is. An error means that nobody knows
+    /// what is there now, and then nothing more is saved.
+    fn replace(&mut self, _file: u64, _bytes: Vec<u8>) -> Result<u64, Problem> {
+        Err(Problem::CantChange)
+    }
     /// Somebody new wants to use the files. Whoever can't serve them any more ends here.
     fn still_there(&mut self) {}
     /// A question begins. What it may cost is counted from here.

@@ -7,6 +7,9 @@ const MOST_LEFT_OUT: u32 = 1024;
 /// And so many places that can't be read. Each may take the drive a while.
 const MOST_GAPS: u32 = 64;
 
+/// How long the version and the size are, before what was read.
+pub(crate) const VERSION: usize = 16;
+
 /// What the desk asks: how it stands with the files as a whole, or something about one thing.
 /// Such a question is the thing's number and then the same as an app would send, apart from
 /// `Hand`, which is the desk's own business.
@@ -51,7 +54,16 @@ fn try_to(tree: &mut impl Tree, question: &[u8]) -> Result<Vec<u8>, Problem> {
             let got = tree.read(id, offset, &mut out[1..])?;
             out.truncate(1 + got.min(length));
         }
-        Question::Hand { .. } => return Err(Problem::BadQuestion),
+        Question::ReadVersion { offset, length } => {
+            let length = length.min(ROOM - VERSION - 1);
+            out.extend(tree.revision(id)?.to_le_bytes());
+            out.extend(tree.about(id)?.size.to_le_bytes());
+            out.resize(1 + VERSION + length, 0);
+            let got = tree.read(id, offset, &mut out[1 + VERSION..])?;
+            out.truncate(1 + VERSION + got.min(length));
+        }
+        // These are the desk's business, and what it then wants has questions of its own.
+        Question::Hand { .. } | Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } => return Err(Problem::BadQuestion),
     }
     Ok(out)
 }

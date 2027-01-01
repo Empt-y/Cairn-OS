@@ -9,3 +9,6 @@ workspace = true
 [dependencies]
 abi.workspace = true
 text.workspace = true
+
+[dev-dependencies]
+filing.workspace = true

@@ -64,7 +64,7 @@ impl State {
     pub fn meaning(&self) -> String {
         match self {
             State::Fine => String::new(),
-            State::Samples => "These are examples that are built into Cairn, not your disk.".into(),
+            State::Samples => "These are examples that are built into Cairn, not your disk. What you save in them is gone when Cairn restarts.".into(),
             State::Damaged => "Part of your disk is damaged. What can still be read is right, and nothing was changed.".into(),
             State::MayBeOld => "Part of your disk is damaged, and the newest changes may be missing. What can still be read is right, and nothing was changed.".into(),
             State::Unread => "Your drive reported an error, so part of the disk couldn't be read, and the newest changes may be missing. What can be read is right.".into(),

@@ -78,6 +78,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "filing",
  "text",
 ]
 
@@ -106,6 +107,7 @@ dependencies = [
 name = "filing"
 version = "0.1.0"
 dependencies = [
+ "finish",
  "permits",
 ]
 

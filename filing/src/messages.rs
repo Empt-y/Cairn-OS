@@ -1,6 +1,7 @@
 //! The bytes that go through a line. Numbers are little-endian.
 use crate::{Kind, Problem};
 use alloc::{string::String, vec::Vec};
+use finish::Draft;
 
 /// The longest answer, so the room that whoever asks should have.
 pub const ROOM: usize = 56 << 10;
@@ -28,7 +29,19 @@ pub enum Question<'a> {
     /// Another line to the same thing, with these rights. For whoever gives files to apps, it
     /// also begins an account, whose number is in the answer.
     Hand { rights: u8 },
+    /// Like `Read`, and the answer begins with the version and the size of the file. So a text
+    /// can be put together that was there as a whole at one moment.
+    ReadVersion { offset: u64, length: usize },
+    /// Save a text of this length over the version `base`. `edits` says which of the editor's texts
+    /// it is. The answer is a draft, which the next two name.
+    Begin { base: u64, edits: u64, length: usize },
+    /// The next part of it. Until `Finish`, nothing has changed.
+    Piece { draft: Draft, offset: usize, bytes: &'a [u8] },
+    /// All of it is there. The answer is a `finish::Report`.
+    Finish { draft: Draft, edits: u64 },
 }
+/// The longest piece. The desk's room for a question is made for names.
+pub const PIECE: usize = 4096;
 impl<'a> Question<'a> {
     pub fn write(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -48,6 +61,26 @@ impl<'a> Question<'a> {
                 out.extend((length as u64).to_le_bytes());
             }
             Question::Hand { rights } => out.extend([5, rights]),
+            Question::ReadVersion { offset, length } => {
+                out.push(6);
+                out.extend(offset.to_le_bytes());
+                out.extend((length as u64).to_le_bytes());
+            }
+            Question::Begin { base, edits, length } => {
+                out.push(7);
+                [base, edits, length as u64].iter().for_each(|n| out.extend(n.to_le_bytes()));
+            }
+            Question::Piece { draft, offset, bytes } => {
+                out.push(8);
+                out.extend(draft_bytes(draft));
+                out.extend((offset as u64).to_le_bytes());
+                out.extend(bytes);
+            }
+            Question::Finish { draft, edits } => {
+                out.push(9);
+                out.extend(draft_bytes(draft));
+                out.extend(edits.to_le_bytes());
+            }
         }
         out
     }
@@ -58,19 +91,38 @@ impl<'a> Question<'a> {
             (1, []) => Question::About,
             (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: u64::from_le_bytes(after.try_into().ok()?), sizes: *sizes == 1 },
             (3, name) => Question::Open(text(name)?),
-            (4, _) => {
-                let (offset, length) = (number(rest, 0)?, number(rest, 8)?);
+            (4 | 6, _) => {
+                let (offset, length) = (number(rest, 0)?, size(rest, 8)?);
                 if rest.len() != 16 {
                     return None;
                 }
-                Question::Read { offset, length: usize::try_from(length).unwrap_or(usize::MAX) }
+                if *what == 4 { Question::Read { offset, length } } else { Question::ReadVersion { offset, length } }
             }
             (5, [rights]) => Question::Hand { rights: *rights },
+            (7, _) if rest.len() == 24 => Question::Begin { base: number(rest, 0)?, edits: number(rest, 8)?, length: size(rest, 16)? },
+            (8 | 9, _) => {
+                let (draft, rest) = rest.split_at_checked(Draft::SIZE)?;
+                let draft = Draft::decode(draft).ok()?;
+                match (what, rest.split_at_checked(8)?.1) {
+                    (8, bytes) => Question::Piece { draft, offset: size(rest, 0)?, bytes },
+                    (_, []) => Question::Finish { draft, edits: number(rest, 0)? },
+                    _ => return None,
+                }
+            }
             _ => return None,
         })
     }
 }
-fn number(bytes: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn draft_bytes(draft: Draft) -> [u8; Draft::SIZE] {
+    let mut out = [0; Draft::SIZE];
+    let _ = draft.encode(&mut out); // it has exactly this size
+    out
+}
+/// More than can be is as good as the most there can be: nothing has so much.
+pub(crate) fn size(bytes: &[u8], at: usize) -> Option<usize> {
+    number(bytes, at).map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+pub(crate) fn number(bytes: &[u8], at: usize) -> Option<u64> {
     let end = at.checked_add(8)?;
     Some(u64::from_le_bytes(bytes.get(at..end)?.try_into().ok()?))
 }

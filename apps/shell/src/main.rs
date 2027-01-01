@@ -39,6 +39,8 @@ struct Handed {
 fn uses(app: &Available) -> impl Iterator<Item = &String> {
     app.uses.iter().filter(|u| *u != "files" && *u != "tree")
 }
+/// For when the samples end, which have nothing but memory.
+const LOST: &str = " What was saved in the examples is gone then.";
 const ALL_FILES: &str = "read everything on your disk, including all your files";
 /// Whoever holds the drive itself, and not just a line to its driver, can write to it as well.
 const WHOLE_DISK: &str = "read, change and erase everything on your disk, including all your files";
@@ -162,7 +164,7 @@ impl Shell {
 
     fn launch(&mut self, line: &str, background: bool) {
         let mut handed = Vec::new();
-        if let Some((name, running)) = self.begin(line, background, &mut handed) {
+        if let Some((name, running, in_samples)) = self.begin(line, background, &mut handed) {
             if background {
                 self.background.push(Background { name, running, handed });
                 return;
@@ -177,12 +179,17 @@ impl Shell {
                     Err(_) => break,
                 }
             }
+            // The app may have had the whole screen, so this couldn't be seen before.
+            if in_samples {
+                say!(self.screen, "{DIM}{}{PLAIN}", State::Samples.meaning());
+            }
         }
         self.ended.append(&mut handed);
         let _ = self.take_back();
     }
-    /// Start an app. What it was given goes into `handed`, also if it comes to nothing.
-    fn begin(&mut self, line: &str, background: bool, handed: &mut Vec<Handed>) -> Option<(String, Running)> {
+    /// Start an app. What it was given goes into `handed`, also if it comes to nothing. The last
+    /// part is whether it can change one of the samples, which don't last.
+    fn begin(&mut self, line: &str, background: bool, handed: &mut Vec<Handed>) -> Option<(String, Running, bool)> {
         let screen = self.screen;
         let name = line.split(' ').next().unwrap_or("").to_ascii_lowercase();
         let argument = line.get(name.len()..).unwrap_or("").trim();
@@ -204,7 +211,8 @@ impl Shell {
         let mut lines = Vec::new();
         // To name a file is to let the app have it, so there is no question about that.
         let mut place = None;
-        if let Some(takes) = app.takes {
+        // An app that changes a file may also do something without one.
+        if let Some(takes) = app.takes.filter(|t| *t != Takes::Change || !argument.is_empty()) {
             let place = place.insert(self.hand_over(&name, takes, argument, &apps, handed)?);
             gifts.push(place.line().named(takes.name()));
         }
@@ -244,7 +252,8 @@ impl Shell {
         if background {
             say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
         }
-        Some((name, running))
+        let in_samples = app.takes == Some(Takes::Change) && place.is_some() && self.told == State::Samples;
+        Some((name, running, in_samples))
     }
 
     /// A line to a service for one app, and what it takes to get it back. Starts the service
@@ -278,8 +287,14 @@ impl Shell {
             let _ = service.running.stop();
             let _ = service.running.wait();
         }
+        let files = matches!(service.offers.as_str(), "files" | "tree");
         if !matches!(ending, Some(Ending::Exited(0))) {
-            say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN}{}", service.name, if service.offers == "notes" { " What it held in memory is gone." } else { "" });
+            let lost = if service.offers == "notes" { " What it held in memory is gone." } else if files && self.told == State::Samples { " What was saved in the examples is gone." } else { "" };
+            say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN}{lost}", service.name);
+        }
+        // The two count the saves together, so the next desk needs a new reader. See `finish`.
+        if service.offers == "files" {
+            self.end_service("tree");
         }
     }
     fn start_service(&mut self, app: &Available, apps: &[Available]) -> Result<(), Trouble> {
@@ -292,7 +307,8 @@ impl Shell {
         }
         let device = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
         let gifts: Vec<_> = device.into_iter().chain(lines.iter().map(|(line, need)| line.named(need))).collect();
-        let running = self.launcher.start(&app.name, &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
+        // The desk numbers its saves by this. It is never the same, and always rises.
+        let running = self.launcher.start(&format!("{} {}", app.name, self.started + 1), &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
         self.started += 1;
         self.services.push(Service { id: self.started, name: app.name.clone(), offers: app.offers.clone().unwrap_or_default(), running, ready: false });
         Ok(())
@@ -332,7 +348,11 @@ impl Shell {
         if let Some(i) = self.services.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
             let question = match self.services[i].offers.as_str() {
                 "notes" => "notebook keeps your notes in memory, and stopping it loses them. Go ahead?".into(),
-                offers => format!("Apps can't use your {} until {} starts again. Stop it?", if offers == "tree" { "files" } else { offers }, self.services[i].name),
+                offers => {
+                    let files = matches!(offers, "files" | "tree");
+                    let lost = if files && self.told == State::Samples { LOST } else { "" };
+                    format!("Apps can't use your {} until {} starts again.{lost} Stop it?", if files { "files" } else { offers }, self.services[i].name)
+                }
             };
             if self.confirm(&question) {
                 let service = self.services.remove(i);

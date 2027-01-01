@@ -18,7 +18,11 @@ On damaged ones, what was damaged was named, and all the rest was right. A disk 
 and 8 GB gives its first answer in 0.04 seconds, and the service needs 3 MB for that.
 Without that service, `samples` has a few files to try things with.
 
-**A text editor to try**: `edit` works on a practice text and keeps nothing. Its text (`text/`), its
+**A text editor that saves, over the sample files**: `edit Letters/hello.txt` opens the file, Ctrl+S
+saves it, and whoever opens it next gets the new text. It lasts until Cairn restarts or `samples`
+ends, since that has nothing but memory. Files on a disk can't be changed yet: the closed file service
+doesn't offer it, so `edit` says that and doesn't open them. That was tried with a stand-in and not
+with the real service. Alone, `edit` still has a practice text and keeps nothing. Its text (`text/`), its
 keys and picture (`editor/`) and the screen's rows (`terminal/`) are crates of their own that run
 on any computer. An app draws whole rows with the request ROW, and what it drew last goes when
 somebody writes in the ordinary way.
@@ -43,15 +47,18 @@ Rust ones, without proofs.
 
 **The rules for saving a file** are in the crate `finish/`: who may save, what is asked again after a
 crash, and what Cairn may then say. It has a model of its own that tries every order of events in a
-small world, and it is proved with Rattle for any number of steps (`rattle/prove.sh finish`). Nothing
-uses it yet: no app can save, and it was never tried on a disk.
+small world, and it is proved with Rattle for any number of steps (`rattle/prove.sh finish`). `desk` and
+`samples` keep to it when `edit` saves. What they add is in `filing/` (`saving.rs`, `storing.rs` and
+`client.rs`), tested with lost and wrong messages but not proved. It was never tried on a disk.
 
 Lines that are made for one app only, and end with it, are in the crate `lines` with proof and
 tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. Writing files: first `edit` over the sample files, then on a disk.
+1. Writing files on a disk. The file service has to offer `Tree::revision` and `Tree::replace`, get a
+   line that can write, and go through the barrier of `finish` when it starts again. A text is given
+   to `replace` whole, from memory. Then the right to change a file should move into `permits`, with proof.
 2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
    real PCs, with the memory that the firmware says its devices still need.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
@@ -61,8 +68,13 @@ tests. The kernel doesn't make any yet.
 - Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off, and a
   keyboard that the firmware presents as PS/2; there is no USB driver.
 - One processor.
-- Nothing is saved yet. The disk service can write, through a line that the shell gives to
+- Nothing is saved on a disk yet. The disk service can write, through a line that the shell gives to
   nobody so far. The file service will be the first.
+- Who may change a file is checked by `desk` and tested, and isn't among the proved rules of `permits`.
+- `edit` can only save over the file that it opened. There is no way to save under another name, or to
+  make a new file. So if somebody else has changed it meanwhile, what you typed can't be saved.
+- A sample that was saved keeps its old date, since `samples` has no clock.
+- If `desk` crashes, the shell ends the reader too, and what was saved in the samples is gone.
 - The rule that a drive has to confirm its reset is untested: QEMU's always does.
 - **A rogue driver can reset the machine under QEMU 8.2**, by having its device send an
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
@@ -109,7 +121,7 @@ tests. The kernel doesn't make any yet.
 - The rules for turns are tested, not proved.
 - No test has a device that changes its answer while it is being read, since QEMU's doesn't. What
   is tested is that a driver which looks twice, or without copying, doesn't compile.
-- A service's restart after a crash is tested with `notebook` only (`tests/run.py crashes`).
+- A service's restart after a crash is tested with `notebook` and `desk` only (`tests/run.py crashes saving`).
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.
 - A serious bug in the kernel could switch off memory protection. The guard
