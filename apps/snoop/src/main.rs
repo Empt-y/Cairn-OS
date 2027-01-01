@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::{files::{rights, Kind, Place, Problem, Question, Trouble, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
+use rt::{files::{rights, Kind, Place, Problem, Question, Trouble, BESIDE, NOTHING, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
 rt::app!(main);
 
 fn main(mut app: App) {
@@ -34,6 +34,23 @@ fn main(mut app: App) {
         if let Ok((reader, _)) = place.hand(mine & rights::READ) {
             check("who only reads can't save", may_save(&reader) == Ok(Some(Problem::NotAllowed as u8)));
         }
+        // Whoever may change a file may also make new ones beside it, and do nothing else there.
+        let beside = app.line(BESIDE).map(Place::from);
+        check("only who may change a file can make others", beside.is_some() == can);
+        if let Some(beside) = beside {
+            check("who makes files can't see what is there", no(beside.list(false, |_| true).map(|_| ())) && no(beside.open("Welcome.txt").map(|_| ())));
+            check("nor get more rights", [rights::READ, rights::LIST, rights::OPEN, rights::ALL, rights::READ | rights::CHANGE].iter().all(|r| no(beside.hand(*r).map(|_| ()))));
+            check("it can't take a name that something has", refused(beside.new_file("Welcome.txt").map(|_| ()), Problem::Exists));
+            for name in ["", "..", "../x", "Letters/x", "x ", "x?", "caf\u{e9}"] {
+                check(&format!("{name:?} can't be a new file"), refused(beside.new_file(name).map(|_| ()), Problem::BadName));
+            }
+            match beside.new_file("left by snoop") {
+                Ok((new, _)) => check("what was begun isn't there", new.line().ask(&Question::Begin { base: NOTHING, edits: 1, length: 1 }.write()).map(|a| a.first().copied()) == Ok(Some(0))
+                    && beside.new_file("left by snoop").is_ok() && no(new.read(0, 100).map(|_| ())) && no(new.hand(rights::READ).map(|_| ()))),
+                Err(_) => check("it can make a file", false),
+            }
+        }
+        check("nobody else can make files", can || no(place.new_file("x").map(|_| ())));
         check("it can't be listed", mine == rights::LIST || no(place.list(false, |_| true).map(|_| ())));
         let mut first = String::from("x");
         let _ = place.list(false, |e| { first = e.name; false });

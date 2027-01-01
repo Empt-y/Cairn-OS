@@ -21,7 +21,7 @@ pub mod tree;
 pub use desk::{Desk, Reply};
 pub use finish::{Draft, Mark, Reason, Row, MAX_BYTES};
 pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, PIECE, ROOM};
-pub use names::{clean, is_certain, labels, near, shown, Finder, Found, LONGEST_SHOWN};
+pub use names::{clean, is_certain, labels, may_make, near, shown, Finder, Found, LONGEST_SHOWN};
 pub use permits::{FOR_APPS, IN_ALL, PER_ACCOUNT};
 pub use plain::{date, seconds, size};
 pub use state::State;
@@ -41,11 +41,18 @@ pub mod rights {
     /// Replace what is in a file. It goes with READ, is for one file only, and never comes from a
     /// folder. So it isn't in ALL. `Desk` keeps to it, and not `permits`.
     pub const CHANGE: u8 = 8;
+    /// Make new files in a folder, and nothing else: whoever has only this can't see what is in it,
+    /// and can't change or replace anything. Like CHANGE, no folder gives it by itself.
+    pub const MAKE: u8 = 16;
     pub(crate) fn parse(rights: u8) -> Option<permits::Rights> {
         let has = |right| rights & right != 0;
         (rights & !ALL == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN) })
     }
 }
+
+/// What an app lists among what it uses, and the name that it gets the line by, if it may also make
+/// new files in the folder of the file that it changes. That line has the right `MAKE`.
+pub const BESIDE: &str = "beside";
 
 /// What an app takes: something that you name when you start it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,6 +139,10 @@ pub enum Problem {
     Doubt = 15,
     /// The disk isn't sound, so nothing is written to it.
     Unsound = 16,
+    /// A new file can't be made, since something has that name.
+    Exists = 17,
+    /// No new file gets such a name. See `may_make`.
+    BadName = 18,
 }
 impl Problem {
     pub fn from_code(code: u8) -> Problem {
@@ -151,6 +162,8 @@ impl Problem {
             14 => Problem::Busy,
             15 => Problem::Doubt,
             16 => Problem::Unsound,
+            17 => Problem::Exists,
+            18 => Problem::BadName,
             _ => Problem::BadQuestion,
         }
     }
@@ -173,6 +186,8 @@ impl Problem {
             Problem::Busy => "another file is being saved",
             Problem::Doubt => "saving went wrong earlier, so nothing more is saved",
             Problem::Unsound => "part of your disk is damaged or couldn't be read, so nothing on it is changed",
+            Problem::Exists => "something has that name already",
+            Problem::BadName => "a new file can't have that name",
         }
     }
 }
@@ -192,6 +207,10 @@ pub enum Seen<'a> {
     /// Names that can't be read, and nobody knows how many.
     Lost(Problem),
 }
+
+/// The version of a file that isn't there yet. So whoever saves over this makes a new file, or
+/// nothing if there is something by then. What is there never counts as this version.
+pub const NOTHING: u64 = u64::MAX;
 
 /// Where the files are. A `u64` stands for one file, folder or link. The names that
 /// go in were checked. Of what comes back, `Desk` checks the form, not whether it is true.
@@ -237,6 +256,20 @@ pub trait Tree {
     /// Save what was prepared, and say which version the file is now. Whoever says so has made it
     /// safe. An error means that nobody knows what is there, and then nothing more is saved.
     fn publish(&mut self, _file: u64) -> Result<u64, Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Whether nothing at all has this name in this folder, so that a new file can get it. The
+    /// error is for whoever can't make files here, or can't be sure.
+    fn vacant(&mut self, _folder: u64, _name: &str) -> Result<bool, Problem> {
+        Err(Problem::CantChange)
+    }
+    /// The same as `room`, for a new file in this folder.
+    fn room_for_new(&mut self, _folder: u64, _length: usize) -> Result<bool, Problem> {
+        Ok(true)
+    }
+    /// The same as `prepare`, for a new file, which has to get its name and all of its contents in
+    /// one step. This is the number that it will have, and `publish` gets that.
+    fn prepare_new(&mut self, _folder: u64, _name: &str, _bytes: Vec<u8>) -> Result<u64, Problem> {
         Err(Problem::CantChange)
     }
     /// Somebody new wants to use the files. Whoever can't serve them any more ends here.

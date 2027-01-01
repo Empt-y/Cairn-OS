@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::files::{self, clean, is_certain, reason, shown, Finder, Found, Mark, Place, Problem, State, Takes, Trouble};
+use rt::files::{self, clean, is_certain, reason, shown, Finder, Found, Mark, Place, Problem, State, Takes, Trouble, BESIDE};
 use rt::{ask, say, text, App, Ask, Available, Ending, Error, Give, Keyboard, Kind, Launcher, Line, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
@@ -38,9 +38,13 @@ struct Handed {
 }
 
 /// What an app would like that isn't yours to name when you start it. Nobody gets a line to
-/// all files, whatever its listing says.
+/// all files, whatever its listing says. `BESIDE` isn't a service, and goes with the file that you name.
 fn uses(app: &Available) -> impl Iterator<Item = &String> {
-    app.uses.iter().filter(|u| *u != "files" && *u != "tree")
+    app.uses.iter().filter(|u| *u != "files" && *u != "tree" && *u != BESIDE)
+}
+/// Whether it may make new files in the folder of the file that you name.
+fn makes(app: &Available) -> bool {
+    app.takes == Some(Takes::Change) && app.uses.iter().any(|u| u == BESIDE)
 }
 /// For when the samples end, which have nothing but memory.
 const LOST: &str = " What was saved in the examples is gone then.";
@@ -107,7 +111,7 @@ impl Shell {
             "apps" => {
                 for app in self.launcher.apps() {
                     let basic = app.wants().into_iter().filter(|w| matches!(w.0, Kind::Screen | Kind::Keyboard)).map(|w| w.1.into());
-                    let mut wants: Vec<String> = basic.chain(app.takes.map(|t| t.meaning().into())).chain(wishes(&app)).collect();
+                    let mut wants: Vec<String> = basic.chain(app.takes.map(|t| t.meaning().into())).chain(makes(&app).then(|| "make new files in the same folder".into())).chain(wishes(&app)).collect();
                     if app.offers.is_some() {
                         wants.push("work in the background".into());
                     }
@@ -222,8 +226,9 @@ impl Shell {
         let mut place = None;
         // An app that changes a file may also do something without one.
         if let Some(takes) = app.takes.filter(|t| *t != Takes::Change || !argument.is_empty()) {
-            let place = place.insert(self.hand_over(&name, takes, argument, &apps, handed)?);
-            gifts.push(place.line().named(takes.name()));
+            let given = place.insert(self.hand_over(&name, takes, makes(app), argument, &apps, handed)?);
+            gifts.push(given.place.line().named(takes.name()));
+            gifts.extend(given.beside.as_ref().map(|beside| beside.line().named(BESIDE)));
         }
         // Text and typing are what running an app means. Ask about anything more.
         let wants = wishes(app);

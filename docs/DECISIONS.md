@@ -122,6 +122,12 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | The NVMe driver has one request under way at a time, and no interrupts | The disk service answers one question at a time anyway. It can become faster later |
 | 2027-01-01 | An NVMe answer is known by the number of its request, and not by the bit that NVMe has for that | The number comes in the same 4 bytes. The place is filled with another number before, so an old answer can't pass for a new one, and `rt` needs nothing new |
 | 2027-01-01 | When a driver ends, the kernel also resets its device, if that can be reset | In QEMU, a slow NVMe drive answered after its driver had ended, into memory that the kernel had by then, and Cairn stopped. The reset takes up to 100 ms, which the next driver waits for, and not whoever runs meanwhile |
+| 2027-01-01 | A new file is a save over the version `NOTHING`, and a line to one name in one folder | `finish` and `permits` stay as they are, with their proofs. For `permits` such a line is one to the folder without any rights, and `desk` keeps the rest |
+| 2027-01-01 | A new file comes with all of its contents in one step | After a power cut it is there whole, or not at all. An empty file with the right name would look like lost work |
+| 2027-01-01 | The right to make files is one of its own, for one folder. `edit` gets it for the folder of the file that you name, since its listing has `beside` | It has to save under a name that you type in it, and no app can prove who typed something. This right can do little harm: nothing is seen, changed or replaced. It can fill the disk, and try out which names are taken |
+| 2027-01-01 | A name that nothing has opens a new file without a question, unless there is one that is nearly the same | Nothing is made before Ctrl+S, and `edit` says that the file is new. With a similar name it is often a typing mistake |
+| 2027-01-01 | `edit` saves under another name only in the same folder | It has no right to any other. To get a file into another folder, name it there when you start `edit` |
+| 2027-01-01 | New names have only ASCII, and none of `? / \ "` | Others are shown with a `?` or can't be typed, so you couldn't be sure which file it is |
 
 ## Third-party crates
 

@@ -2,7 +2,7 @@
 //! real side that stores them, without the lines between.
 extern crate self as rt;
 use abi::row;
-use editor::{QUIT, REDO, SAVE, UNDO};
+use editor::{NAME, QUIT, REDO, SAVE, UNDO};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -56,10 +56,15 @@ pub struct App {
     pub keyboard: Option<Keyboard>,
     pub argument: String,
     pub file: Option<Line>,
+    pub beside: Option<Line>,
 }
 impl App {
     fn line(&mut self, name: &str) -> Option<Line> {
-        self.file.take().filter(|_| name == "change")
+        match name {
+            "change" => self.file.take(),
+            "beside" => self.beside.take(),
+            _ => None,
+        }
     }
 }
 pub struct Line(Service, u64);
@@ -93,15 +98,22 @@ pub mod files {
     }
     impl Place {
         fn ask(&self, q: Question) -> Result<Vec<u8>, Trouble> {
+            let Reply::Say(answer) = self.reply(q)? else { panic!("a line") };
+            Ok(Answer::split(&answer).map_err(Trouble::Problem)?.to_vec())
+        }
+        fn reply(&self, q: Question) -> Result<Reply, Trouble> {
             let mut s = self.0 .0.borrow_mut();
             if s.gone {
                 return Err(Trouble::Gone);
             }
-            let Reply::Say(answer) = s.ask(self.0 .1, q) else { panic!("a line") };
-            if s.gone {
-                return Err(Trouble::Gone);
+            let reply = s.ask(self.0 .1, q);
+            if s.gone { Err(Trouble::Gone) } else { Ok(reply) }
+        }
+        pub fn new_file(&self, name: &str) -> Result<(Place, u64), Trouble> {
+            match self.reply(Question::New(name))? {
+                Reply::Line(_, line) => Ok((Place(super::Line(self.0 .0.clone(), line)), 0)),
+                Reply::Say(answer) => Err(Trouble::Problem(Answer::split(&answer).unwrap_err())),
             }
-            Ok(Answer::split(&answer).map_err(Trouble::Problem)?.to_vec())
         }
         pub fn load(&self, each: impl FnMut(&[u8])) -> Result<u64, Trouble> {
             client::load(|q| self.ask(q), each)
@@ -119,7 +131,7 @@ pub mod files {
 }
 
 type Service = std::rc::Rc<RefCell<Files>>;
-/// One folder with one file.
+/// One folder with one file, "a", and perhaps another that was made.
 pub struct Files {
     desk: filing::Desk,
     storing: filing::Storing,
@@ -128,12 +140,16 @@ pub struct Files {
     gone: bool,
     /// The service ends while it is asked to finish a save.
     ends_at_finish: bool,
+    /// Somebody else saves just before the next save begins.
+    changes_at_begin: bool,
 }
 struct OneFile {
     bytes: Vec<u8>,
     revision: u64,
     fails: bool,
     next: Vec<u8>,
+    made: Option<(String, Vec<u8>, u64)>,
+    new: Option<String>,
 }
 use filing::{About, Kind, Problem, Question, Reply, Seen, Tree};
 impl Tree for OneFile {
@@ -150,8 +166,19 @@ impl Tree for OneFile {
     fn list(&mut self, _: u64, _: u64, _: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
         Ok(())
     }
-    fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> {
-        Ok(1)
+    fn find(&mut self, _: u64, name: &str) -> Result<u64, Problem> {
+        match &self.made {
+            _ if name == "a" => Ok(1),
+            Some((made, ..)) if made == name => Ok(2),
+            _ => Err(Problem::NotFound),
+        }
+    }
+    fn vacant(&mut self, folder: u64, name: &str) -> Result<bool, Problem> {
+        Ok(self.find(folder, name).is_err())
+    }
+    fn prepare_new(&mut self, _: u64, name: &str, bytes: Vec<u8>) -> Result<u64, Problem> {
+        (self.new, self.next) = (Some(name.into()), bytes);
+        Ok(2)
     }
     fn read(&mut self, _: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> {
         let rest = &self.bytes[self.bytes.len().min(offset as usize)..];
@@ -159,16 +186,23 @@ impl Tree for OneFile {
         out[..n].copy_from_slice(&rest[..n]);
         Ok(n)
     }
-    fn revision(&mut self, _: u64) -> Result<u64, Problem> {
-        Ok(self.revision)
+    fn revision(&mut self, id: u64) -> Result<u64, Problem> {
+        Ok(if id == 2 { self.made.as_ref().unwrap().2 } else { self.revision })
     }
     fn prepare(&mut self, _: u64, bytes: Vec<u8>) -> Result<(), Problem> {
         self.next = bytes;
         Ok(())
     }
-    fn publish(&mut self, _: u64) -> Result<u64, Problem> {
+    fn publish(&mut self, id: u64) -> Result<u64, Problem> {
         if self.fails {
             return Err(Problem::Drive);
+        }
+        if let Some(name) = self.new.take() {
+            self.made = Some((name, Vec::new(), 30));
+        }
+        if let Some((_, bytes, revision)) = self.made.as_mut().filter(|_| id == 2) {
+            (*bytes, *revision) = (std::mem::take(&mut self.next), *revision + 1);
+            return Ok(*revision);
         }
         self.revision += 1;
         self.bytes = std::mem::take(&mut self.next);
@@ -179,7 +213,7 @@ impl Files {
     fn new(bytes: &[u8]) -> Service {
         let mut desk = filing::Desk::with_saving(2, filing::Mark::Clean);
         let top = desk.top(0).unwrap();
-        let tree = OneFile { bytes: bytes.to_vec(), revision: 5, fails: false, next: Vec::new() };
+        let tree = OneFile { bytes: bytes.to_vec(), revision: 5, fails: false, next: Vec::new(), made: None, new: None };
         std::rc::Rc::new(RefCell::new(Files {
             desk,
             storing: filing::Storing::default(),
@@ -187,9 +221,13 @@ impl Files {
             top,
             gone: false,
             ends_at_finish: false,
+            changes_at_begin: false,
         }))
     }
     fn ask(&mut self, line: u64, q: Question) -> Reply {
+        if matches!(q, Question::Begin { .. }) && std::mem::take(&mut self.changes_at_begin) {
+            (self.tree.bytes, self.tree.revision) = (b"theirs".to_vec(), self.tree.revision + 1);
+        }
         self.gone |= self.ends_at_finish && matches!(q, Question::Finish { .. });
         self.desk.ask(&mut |q| self.storing.answer(&mut self.tree, q), line, &q.write())
     }
@@ -201,12 +239,33 @@ impl Files {
         line
     }
 }
+/// What came last of a name and the text, if there is a second file.
+fn made(files: &Service) -> Option<(String, Vec<u8>)> {
+    files.borrow().tree.made.clone().map(|(name, bytes, _)| (name, bytes))
+}
+fn typed(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
 /// Start edit with the file, as the shell does, and end it again.
 fn edit(files: &Service, keys: &[u8]) -> Device {
     let line = files.borrow_mut().hand();
-    let d = started("a", keys, Change::None, Some(Line(files.clone(), line)), 16);
-    files.borrow_mut().desk.dropped(line);
-    d
+    edit_line(files, line, keys)
+}
+/// The same with a file that isn't there yet.
+fn edit_new(files: &Service, name: &str, keys: &[u8]) -> Device {
+    let top = files.borrow().top;
+    let Reply::Line(_, line) = files.borrow_mut().ask(top, Question::New(name)) else { panic!() };
+    edit_line(files, line, keys)
+}
+fn edit_line(files: &Service, line: u64, keys: &[u8]) -> Device {
+    let top = files.borrow().top;
+    let Reply::Line(_, beside) = files.borrow_mut().ask(top, Question::Hand { rights: filing::rights::MAKE }) else { panic!() };
+    let s = device(keys, Change::None, 16);
+    begin(&s, "a", Some(Line(files.clone(), line)), Some(Line(files.clone(), beside)));
+    for line in [line, beside] {
+        files.borrow_mut().desk.dropped(line);
+    }
+    s.take()
 }
 impl Keyboard {
     fn key(&self) -> Result<u8, ()> {
@@ -275,25 +334,30 @@ fn run(visible: bool, arg: &str, keys: &[u8]) -> Device {
 }
 
 fn changed_screen(visible: bool, arg: &str, keys: &[u8], change: Change) -> Device {
-    started(arg, keys, change, None, if visible { 16 } else { 0 })
+    let s = device(keys, change, if visible { 16 } else { 0 });
+    begin(&s, arg, None, None);
+    s.take()
 }
 
-fn started(arg: &str, keys: &[u8], change: Change, file: Option<Line>, rows: usize) -> Device {
-    let s = std::rc::Rc::new(RefCell::new(Device {
+fn device(keys: &[u8], change: Change, rows: usize) -> std::rc::Rc<RefCell<Device>> {
+    std::rc::Rc::new(RefCell::new(Device {
         keys: keys.iter().copied().collect(),
         screen: vec![String::new(); rows],
         change,
         width: 80,
         revision: 100,
         ..Device::default()
-    }));
+    }))
+}
+
+fn begin(s: &std::rc::Rc<RefCell<Device>>, arg: &str, file: Option<Line>, beside: Option<Line>) {
     session::run(App {
         screen: Some(Screen(s.clone())),
         keyboard: Some(Keyboard(s.clone())),
         argument: arg.into(),
         file,
+        beside,
     });
-    s.take()
 }
 
 #[test]
@@ -409,7 +473,7 @@ fn a_saved_text_is_there_when_the_file_is_opened_again() {
     assert!(d.screen[15].starts_with("Line 1 Col 3  not changed"));
     let d = edit(&files, &[QUIT]);
     assert!(d.screen[0].starts_with("XYone"));
-    assert!(d.screen[14].starts_with("Ctrl+S save  Ctrl+Q leave  Ctrl+Z undo"));
+    assert!(d.screen[14].starts_with("Ctrl+S save  Ctrl+N save under a new name  Ctrl+Q leave  Ctrl+Z undo"));
     assert_eq!(d.output, "Nothing was changed.\n");
 }
 
@@ -467,4 +531,58 @@ fn a_save_that_fails_says_so_and_keeps_the_text() {
     let files = Files::new(b"one");
     files.borrow_mut().ends_at_finish = true;
     after(&files, "Your files stopped. It may not be saved.");
+}
+
+#[test]
+fn a_new_file_is_made_by_the_first_save() {
+    let files = Files::new(b"one");
+    let d = edit_new(&files, "b", &[QUIT]);
+    assert!(d.messages[0].starts_with("This file is new. Ctrl+S makes it."));
+    assert!(d.screen[15].starts_with("Line 1 Col 1  new file"));
+    assert_eq!((d.output.as_str(), made(&files)), ("Nothing was saved, so there is no new file.\n", None));
+    let d = edit_new(&files, "b", &[b'x', QUIT, b'y']);
+    assert_eq!((d.output.as_str(), made(&files)), ("Nothing was saved, so there is no new file.\n", None));
+    // An empty one can be saved too, and it goes on like any other file.
+    let d = edit_new(&files, "b", &[SAVE, SAVE, b'x', SAVE, QUIT]);
+    assert_eq!(d.output, "Your changes are saved.\n");
+    assert!(d.messages.iter().any(|m| m.starts_with("There are no changes to save.")));
+    assert_eq!(made(&files), Some(("b".into(), b"x".to_vec())));
+    assert_eq!(files.borrow().tree.bytes, b"one");
+}
+
+#[test]
+fn a_text_can_be_saved_under_another_name() {
+    use abi::key::{BACKSPACE, ENTER, ESCAPE};
+    let files = Files::new(b"one");
+    // The keys of the name don't reach the text, and Ctrl+S then saves to the new file.
+    let d = edit(&files, &typed(&[b"X", &[NAME], b"nev", &[BACKSPACE], b"w", &[UNDO, SAVE, QUIT, ENTER], b"Y", &[SAVE, QUIT]]));
+    assert!(d.reads.iter().any(|(_, s)| s[14].starts_with("New name: nev ") && s[15].starts_with("Same folder. Enter saves. Esc goes back.")));
+    assert!(d.messages.iter().any(|m| m.starts_with("Saved under the new name.")));
+    assert_eq!((d.output.as_str(), made(&files)), ("Your changes are saved.\n", Some(("new".into(), b"XYone".to_vec()))));
+    assert_eq!((files.borrow().tree.bytes.as_slice(), files.borrow().tree.revision), (&b"one"[..], 5));
+    // Names that are taken, or can't be had. What was typed is there the next time, and the text belongs to the old file.
+    let d = edit(&files, &typed(&[b"Z", &[NAME], b"new", &[ENTER, NAME, BACKSPACE, BACKSPACE, BACKSPACE, ENTER], b"a/b", &[ENTER, NAME, ESCAPE, SAVE, QUIT]]));
+    assert!(d.messages.iter().any(|m| m.starts_with("Not saved. That name is taken.")));
+    assert!(d.messages.iter().any(|m| m.starts_with("A new file can't have that name.")));
+    assert_eq!((made(&files).unwrap().1, files.borrow().tree.bytes.clone()), (b"XYone".to_vec(), b"Zone".to_vec()));
+    assert_eq!(d.screen[0].trim_end(), "Zone");
+    // No longer than what can be shown.
+    let d = edit(&files, &typed(&[&[NAME], &[b'n'; 70], &[ENTER, QUIT]]));
+    assert_eq!((d.output.as_str(), made(&files)), ("Your changes are saved.\n", Some(("n".repeat(60), b"Zone".to_vec()))));
+}
+
+#[test]
+fn what_was_typed_is_not_lost_if_the_file_changes_meanwhile() {
+    let files = Files::new(b"one");
+    let line = files.borrow_mut().hand();
+    // Somebody else saves while the text is open: the version that edit knows is an old one.
+    let s = device(&typed(&[b"X", &[SAVE, NAME], b"mine", &[abi::key::ENTER, QUIT]]), Change::None, 16);
+    let top = files.borrow().top;
+    let Reply::Line(_, beside) = files.borrow_mut().ask(top, Question::Hand { rights: filing::rights::MAKE }) else { panic!() };
+    files.borrow_mut().changes_at_begin = true;
+    begin(&s, "a", Some(Line(files.clone(), line)), Some(Line(files.clone(), beside)));
+    let d = s.take();
+    assert!(d.messages.iter().any(|m| m.trim_end() == "Not saved: it was changed. Try Ctrl+N."), "{:?}", d.messages);
+    assert_eq!((files.borrow().tree.bytes.as_slice(), made(&files)), (&b"theirs"[..], Some(("mine".into(), b"Xone".to_vec()))));
+    assert_eq!(d.output, "Your changes are saved.\n");
 }

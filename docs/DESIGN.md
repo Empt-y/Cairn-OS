@@ -107,6 +107,14 @@ can't look around: it has the one line that it was given, and no request takes a
   `finish`. If the file is another version by then, nothing is saved. An app only says "saved" when that
   was confirmed, and says so if nobody can know. The right to change a file is for that one file,
   and no folder gives it. `desk` checks it, which is tested and not proved.
+- **A new file never replaces anything.** Its line is for one name in one folder, and nothing is there
+  before the first save. That makes the file with all that is in it, in one step, and only if nothing has
+  the name by then. For `finish` it is a save over the version "nothing is there".
+- **Making files is a right of its own,** for one folder. Whoever has only that can't see, open or change
+  anything there, but learns whether a name is taken. An app gets it with the file that you name, if its
+  listing says so, as that of `edit` does. `apps` says it in words. `desk` checks it, as above.
+- **New names are plain,** so that none can look like another: up to 60 letters of ASCII, without what
+  would be shown as something else or means something where names are typed.
 - **Three rules are proved** (see `rattle/README.md`). They are in the crate `permits`, which knows
   neither names nor disks: each line has its rights (read, list, open); whoever passes it on can
   give fewer but never more; and all that was opened from what an app was given is one account.

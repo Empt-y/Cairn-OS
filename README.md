@@ -49,7 +49,7 @@ finds data by its content:
 - A snapshot is only a note of an earlier version, so making one copies nothing.
 - Chunks are compressed with Zstandard, and a disk can be encrypted.
 
-Cairn can read such disks, and `edit` can save over a file on one. Making, renaming and deleting
+Cairn can read such disks, and `edit` can save over a file on one and make new ones. Renaming and deleting
 files doesn't work yet. The part that understands these disks is an app in a container of its own,
 which can reach the disk and the clock and nothing else. Who may open or change which file is
 decided outside of it, in this repository. Without it, as in a build from this repository, Cairn
