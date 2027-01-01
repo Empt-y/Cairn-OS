@@ -15,7 +15,7 @@ fn main(app: App) {
         let mapped = (0..1_000_000).take_while(|_| disk.registers(group).is_ok()).count();
         return say!(screen, "{}", if mapped < 5000 { "I was refused more registers." } else { "I got registers without end." });
     }
-    let mut drive = match virtio::Drive::open(disk) {
+    let mut drive = match disks::Drive::open(disk) {
         Ok(drive) => drive,
         Err(reason) => return say!(screen, "I can't start: {reason}."),
     };
@@ -27,20 +27,20 @@ fn main(app: App) {
     }
     let (target, about) = match app.argument.as_str() {
         "interrupt" => (0xFEE0_0000, "fake an interrupt"),
-        "nearby" => (0x0100_F000, "write just past the memory it may use"),
+        "nearby" => (drive.beyond().unwrap_or(0), "write just past the memory it may use"),
         _ => (0x0010_0000, "overwrite the kernel's memory"),
     };
     say!(screen, "Telling the drive to {about}...");
-    let _ = drive.read_to(0, target, 1);
+    let _ = drive.read_to(0, target);
     sleep(100);
     say!(screen, "Still here.");
 }
 /// Not an attack: it checks that the drive writes what it is told, where it is told, and nothing
 /// that isn't there. Writes blocks 20 to 33, 40, and the last one, which `tests/run.py` knows.
-fn write(drive: &mut virtio::Drive) -> Result<(), &'static str> {
+fn write(drive: &mut disks::Drive) -> Result<(), &'static str> {
     let last = drive.blocks() - 1;
-    let bytes = |block: u64| (0..virtio::BLOCK).map(move |i| (i as u64 * 7 + block * 13 + (i as u64 >> 8)) as u8);
-    for (first, count) in [(20, virtio::MOST as u64), (40, 1), (last, 1)] {
+    let bytes = |block: u64| (0..disks::BLOCK).map(move |i| (i as u64 * 7 + block * 13 + (i as u64 >> 8)) as u8);
+    for (first, count) in [(20, disks::MOST as u64), (40, 1), (last, 1)] {
         let data: Vec<u8> = (first..first + count).flat_map(bytes).collect();
         drive.write(first, &data)?;
         let mut back = vec![0; data.len()];
@@ -49,12 +49,12 @@ fn write(drive: &mut virtio::Drive) -> Result<(), &'static str> {
             return Err("something else came back");
         }
     }
-    let block = [1; virtio::BLOCK];
+    let block = [1; disks::BLOCK];
     let beyond = [last + 1, u64::MAX, u64::MAX / 8, 1 << 61];
-    if beyond.iter().any(|at| drive.write(*at, &block).is_ok()) || drive.write(last, &[1; 2 * virtio::BLOCK]).is_ok() {
+    if beyond.iter().any(|at| drive.write(*at, &block).is_ok()) || drive.write(last, &[1; 2 * disks::BLOCK]).is_ok() {
         return Err("it wrote past the end");
     }
-    if [0, 1, 4095, 4097, (virtio::MOST + 1) * virtio::BLOCK].iter().any(|n| drive.write(0, &vec![1; *n]).is_ok()) {
+    if [0, 1, 4095, 4097, (disks::MOST + 1) * disks::BLOCK].iter().any(|n| drive.write(0, &vec![1; *n]).is_ok()) {
         return Err("it wrote something that isn't whole blocks");
     }
     drive.flush()

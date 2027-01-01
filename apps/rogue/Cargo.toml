@@ -8,4 +8,4 @@ workspace = true
 
 [dependencies]
 rt.workspace = true
-virtio.workspace = true
+disks.workspace = true

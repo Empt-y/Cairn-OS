@@ -52,6 +52,8 @@ You can also attach a copy of a raw disk image (`copy.img`). Type a space and `\
     -device virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on
 ```
 
+To try an NVMe drive instead, the kind that most PCs have, make the last line `-device nvme,drive=disk,serial=1`. Cairn uses only QEMU's own. It leaves the drives of a real PC alone.
+
 ### Hyper-V (Windows)
 
 Cairn also runs in Hyper-V, but so far this is for testing. The script `tests/hyperv.ps1` makes a temporary virtual machine without a window, types the commands that you give it, prints the answers and removes the machine again. It needs a disk file made with `tests/disk.sh cairn.vhdx`, and you have to be in the group Hyper-V Administrators.

@@ -25,7 +25,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "virtio", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "disks", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -374,39 +374,94 @@ def folders():
     vm.run("stop desk", "y"); out = vm.run("status"); check("whoever stops the desk stops the reader too", "samples" not in out and "desk" not in out, out)
     out = vm.run("apps"); check("nobody is offered all files", "use your files" not in out and "May: show text, read what you type, read the file that you name" in re.sub(r"\x1b?[\x10-\x14]", "", out), out[:900]); vm.close()
 
+def on(nvme):
+    "`check` for a part that runs once for each kind of drive."
+    return check if nvme is None else lambda name, *more: check(f"NVMe: {name}", *more)
 @part
-def disk():
-    image, data, total = disk_image(); vm = VM(disk=image.name)
+def disk(nvme=None):
+    check = on(nvme); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme)
     out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
     check("and says each time that it can read all files", "including all your files" in vm.run("drive", "n") and "wasn't allowed" in vm.run("drive", "n"))
     check("only a driver is said to be able to erase the disk", "erase everything" in vm.run("rogue", "n") and "erase" not in vm.run("drive", "n"))
     out = vm.run("drive 0", "y"); check("reads a block", "This is block ze" in out, out)
     out = vm.run("drive 512", "y"); check("a block past the end is refused", "no such block" in out, out)
     out = vm.run("drive check", "y", limit=60); check("every byte of the drive is right", total in out, out); vm.close()
-    vm = VM(disk=image.name, iommu=None); out = vm.run("drive", "y")
+    vm = VM(disk=image.name, iommu=None, nvme=nvme); out = vm.run("drive", "y")
     check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
     image.seek(0); check("nothing was written to the drive", image.read() == data)
 
 @part
-def writing():
-    "Writes to the drive, which no app but a driver can do yet. `rogue write` says which blocks."
-    image, data, _ = disk_image(); vm = VM(disk=image.name)
-    out = vm.run("rogue write", "y"); check("what is written comes back", "All of it came back" in out, out); vm.close()
-    image.seek(0); now, last = image.read(), len(data) // 4096 - 1; right = bytearray(data)
+def nvme_disk(): disk(nvme="")
+
+def as_written(now, data):
+    "Whether a drive that had `data` has changed as `rogue write` says, and the first blocks that are wrong."
+    last = len(data) // 4096 - 1; right = bytearray(data)
     for block in [*range(20, 34), 40, last]:
         right[block * 4096:(block + 1) * 4096] = bytes((i * 7 + block * 13 + (i >> 8)) % 256 for i in range(4096))
-    check("it is on the drive, and nothing else has changed", now == right, [i for i in range(last + 1) if now[i * 4096:][:4096] != right[i * 4096:][:4096]][:9])
-    image, data, _ = disk_image(); vm = VM(disk=image.name + ",readonly=on")
-    out = vm.run("rogue write", "y"); check("a drive that can't be written says so", "the drive can't be written" in out, out); vm.close()
+    return now == right, [i for i in range(last + 1) if now[i * 4096:][:4096] != right[i * 4096:][:4096]][:9]
+@part
+def writing(nvme=None):
+    "Writes to the drive, which no app but a driver can do yet. `rogue write` says which blocks."
+    check = on(nvme); image, data, _ = disk_image(); vm = VM(disk=image.name, nvme=nvme)
+    out = vm.run("rogue write", "y"); check("what is written comes back", "All of it came back" in out, out); vm.close()
+    image.seek(0); check("it is on the drive, and nothing else has changed", *as_written(image.read(), data))
+    # QEMU's NVMe drive doesn't tell beforehand. It only refuses.
+    image, data, _ = disk_image(); vm = VM(disk=image.name + ",readonly=on", nvme=nvme)
+    out = vm.run("rogue write", "y"); check("a drive that can't be written says so", ("the drive can't be written" if nvme is None else "the drive reported an error") in out, out); vm.close()
     image.seek(0); check("and stays as it is", image.read() == data)
     # Everything works but making it safe.
     with tempfile.NamedTemporaryFile("w", suffix=".conf") as rules:
         rules.write('[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n'); rules.flush()
-        vm = VM(disk=f"blkdebug:{rules.name}:{image.name}"); out = vm.run("rogue write", "y"); check("a flush that fails is reported", "It went wrong: the drive reported an error" in out, out); vm.close()
+        vm = VM(disk=f"blkdebug:{rules.name}:{image.name}", nvme=nvme); out = vm.run("rogue write", "y"); check("a flush that fails is reported", "It went wrong: the drive reported an error" in out, out); vm.close()
 
 @part
-def rogue():
-    image, data, total = disk_image(); vm = VM(disk=image.name); vm.run("drive", "y")
+def nvme_writing(): writing(nvme="")
+
+@part
+def nvme_forms():
+    "NVMe drives differ in more ways than virtio ones."
+    def tried(name, **options):
+        image, data, total = disk_image(); vm = VM(disk=image.name, **options)
+        out = vm.run("drive check", "y", limit=60); check(f"NVMe: {name} can be read", total in out, out)
+        out = vm.run("rogue write", "y"); check("NVMe: but not while the disk service has it", "another app" in out, out); vm.run("stop disk", "y")
+        out = vm.run("rogue write", "y"); vm.close(); image.seek(0); right, wrong = as_written(image.read(), data)
+        check(f"NVMe: and written, and nothing else changes", "All of it came back" in out and right, (out, wrong))
+    tried("a drive with pieces of 4096 bytes", nvme="logical_block_size=4096,physical_block_size=4096")
+    tried("a drive that takes only 8 KB at once", nvme="mdts=1")
+    def parts(*parts):
+        "A drive that is divided: an image and options for each part."
+        extra = ["-device", "nvme,id=nvme,serial=1"]
+        for i, (image, options) in enumerate(parts): extra += ["-drive", f"if=none,id=part{i},format=raw,file={image.name}", "-device", f"nvme-ns,bus=nvme,drive=part{i},{options}"]
+        return VM(extra=extra)
+    (first, data, total), (second, _, _) = disk_image(), disk_image(); second.seek(0); second.write(b"another"); second.flush()
+    vm = parts((second, "nsid=7"), (first, "nsid=3")); out = vm.run("drive check", "y", limit=60); check("NVMe: of a drive in two parts, the first is used", total in out, out); vm.close()
+    vm = parts(); out = vm.run("drive", "y"); check("NVMe: a drive without any part is explained", "no space set up" in out, out); vm.close()
+    vm = parts((first, "nsid=1,ms=8")); out = vm.run("drive", "y"); check("NVMe: so is one with extra bytes in each piece", "formatted in a way that I can't use" in out, out); vm.close()
+    first.seek(0); check("NVMe: reading changes nothing", first.read() == data)
+
+@part
+def late(nvme=None):
+    "A drive that is asked for something, and answers after its driver has ended."
+    check = on(nvme); image, data, _ = disk_image()
+    # After the first 14 blocks, this drive does nothing for almost two minutes.
+    vm = VM(disk=image.name + ",throttling.iops-total=1,throttling.iops-size=512", nvme=nvme)
+    out = vm.run("drive check", "y", limit=40); check("a drive that doesn't answer is given up", "the drive didn't answer" in out, out)
+    def places():
+        "Where in memory the blocks are that it was asked for last."
+        vm.ask(f'pmemsave 0 {vm.memory << 20} "{vm.dir}/memory"'); memory = open(f"{vm.dir}/memory", "rb").read()
+        return [memory.find(data[n * 4096:][:64]) for n in range(14, 28)]
+    before = places(); vm.ask("block_set_io_throttle disk 0 0 0 0 0 0"); time.sleep(1); after = places()
+    check("what it still sends lands in nobody's memory", before == after, (before, after))
+    out = vm.run("drive check", "y", limit=60); check("and the next driver can use it", "blocks can be read" in out, out); vm.close()
+@part
+def nvme_late(): late(nvme="")
+
+@part
+def nvme_rogue(): rogue(nvme="")
+
+@part
+def rogue(nvme=None):
+    check = on(nvme); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme); vm.run("drive", "y")
     out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
     vm.run("stop disk", "y"); vm.run("rogue", "y"); before = numbers(vm)
     for attack in ("kernel", "nearby"):
@@ -417,7 +472,7 @@ def rogue():
     vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
     vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("hello\r")
     say(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt"); vm.close()
-    vm = VM(disk=image.name, iommu="aw-bits=39"); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
+    vm = VM(disk=image.name, iommu="aw-bits=39", nvme=nvme); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
     vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()
     image.seek(0); check("a rogue driver wrote nothing to the drive", image.read() == data)
 
@@ -442,18 +497,23 @@ def machines():
 
 @part
 def stick():
-    "The way to start it on a real PC: from a USB stick, beside drives that belong to somebody."
+    """The way to start it on a real PC: from a USB stick, beside drives that belong to somebody. The NVMe
+    drive says that it is one of Intel's. Cairn has a driver that could use it, and mustn't get it."""
     drives = [disk_image() for _ in range(2)]; extra = []
     for i, (image, _, _) in enumerate(drives):
-        extra += ["-drive", f"if=none,id=own{i},format=raw,file={image.name}", "-device", ("nvme,serial=1,drive=own0", "ide-hd,drive=own1")[i]]
+        extra += ["-drive", f"if=none,id=own{i},format=raw,file={image.name}", "-device", ("nvme,serial=1,drive=own0,use-intel-id=on", "ide-hd,drive=own1")[i]]
     vm = VM(extra=extra, stick=True, memory=3072)
     check("starts from a USB stick", "Hello!" in vm.run("hello"), vm.banner[-300:])
     out = vm.run("drive", "y"); check("a PC's own drives aren't found", "no disk drive" in out, out)
+    seen = vm.ask("info pci"); check("though one of them is an NVMe drive of a real make", "8086:5845" in seen, seen)
+    out = vm.run("rogue write", "y"); check("nor can a driver that would write to them get one", "wasn't given a drive" in out, out)
     # Its status register, where bit 31 says that it's on, as QEMU's own IOMMU has it.
     out = vm.ask("xp /1wx 0xfed9001c"); state = re.search(r": 0x([0-9a-f]{8})", out)
     check("without a drive for Cairn, the IOMMU is left alone", state and int(state[1], 16) >> 31 == 0, out)
     vm.send("off\r"); out = vm.until(limit=10); check("and it switches off", out.endswith("<ENDED>"), out)
     vm.close(); check("and nothing is written to them", all(open(i.name, "rb").read() == d for i, d, _ in drives))
+    image, data, _ = disk_image(); vm = VM(disk=image.name, nvme="", extra=extra); out = vm.run("rogue write", "y"); vm.close(); image.seek(0)
+    check("beside a drive for Cairn, only that one is written", "All of it came back" in out and as_written(image.read(), data)[0] and all(open(i.name, "rb").read() == d for i, d, _ in drives), out)
     vm = VM(disk=drives[0][0].name); state = re.search(r": 0x([0-9a-f]{8})", vm.ask("xp /1wx 0xfed9001c"))
     check("with a drive for Cairn, the IOMMU is on", state and int(state[1], 16) >> 31 == 1, state and state[0]); vm.close()
 

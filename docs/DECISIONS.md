@@ -116,6 +116,12 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | `library` gets the clock | A file that was saved has to have the date of that. It is taken as Greenwich time |
 | 2027-01-01 | Owner: LCHFS is under the AGPL 3.0, and not Apache 2.0 as decided on 2026-12-25. Cairn stays under Apache 2.0 | Whoever changes LCHFS and passes it on, or offers it over a network, has to share the source. The owner asked about a ban on commercial use, but then it wouldn't be open source |
 | 2027-01-01 | A build that includes LCHFS is passed on under the AGPL as a whole. Nothing of LCHFS goes into this repository | Apache 2.0 code may go into an AGPL work, but not the other way round. So Cairn by itself stays free of the AGPL's terms |
+| 2027-01-01 | The NVMe driver comes before the first start on a real PC, and is tested with QEMU's drive | Owner asked for it. Their PC isn't free for some days, and most of the driver can be shown without it |
+| 2027-01-01 | The kernel hands out only drives on a list of makers and models, and it has only QEMU's two | `docs/REAL_PC.md` promises that a PC's own drives are safe. A driver that is read-only could still be replaced by one that isn't, so a promise by the driver would be weaker. The owner decides when real drives are added |
+| 2027-01-01 | `virtio` became `disks`, with one file for each kind of drive | Checks, waiting and the rule that memory comes back only with an answer are the same for both, and are written once |
+| 2027-01-01 | The NVMe driver has one request under way at a time, and no interrupts | The disk service answers one question at a time anyway. It can become faster later |
+| 2027-01-01 | An NVMe answer is known by the number of its request, and not by the bit that NVMe has for that | The number comes in the same 4 bytes. The place is filled with another number before, so an old answer can't pass for a new one, and `rt` needs nothing new |
+| 2027-01-01 | When a driver ends, the kernel also resets its device, if that can be reset | In QEMU, a slow NVMe drive answered after its driver had ended, into memory that the kernel had by then, and Cairn stopped. The reset takes up to 100 ms, which the next driver waits for, and not whoever runs meanwhile |
 
 ## Third-party crates
 
