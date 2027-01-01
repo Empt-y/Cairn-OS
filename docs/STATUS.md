@@ -107,8 +107,8 @@ tests. The kernel doesn't make any yet.
   on a real PC.
 - The first time that a device is used, one page is kept for its bus for good.
 - The rules for turns are tested, not proved.
-- Memory shared with a device is read as if nobody else could change it. The disk driver
-  copies what it needs first, but nothing makes it.
+- No test has a device that changes its answer while it is being read, since QEMU's doesn't. What
+  is tested is that a driver which looks twice, or without copying, doesn't compile.
 - A service's restart after a crash is tested with `notebook` only (`tests/run.py crashes`).
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.

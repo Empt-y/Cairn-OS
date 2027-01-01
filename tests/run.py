@@ -60,6 +60,28 @@ def editor(): crate("editor")
 def zstd(): crate("zstd")
 
 @part
+def shared():
+    "Memory shared with a device: whoever uses it without copying it first, or looks twice, gets no program."
+    with tempfile.TemporaryDirectory() as d:
+        os.mkdir(f"{d}/src")
+        open(f"{d}/Cargo.toml", "w").write(f'[package]\nname = "attempt"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nrt = {{ path = "{ROOT}/rt" }}\n[workspace]\n')
+        def attempt(name, body, error=None):
+            "`error` is the one that the compiler must give, so that a typing mistake here doesn't pass for a refusal."
+            open(f"{d}/src/lib.rs", "w").write("#![no_std]\n#![forbid(unsafe_code)]\nuse rt::*;\npub fn attempt(mut shared: Shared, out: &mut [u8]) {\n" + body + "\n}\n")
+            run = subprocess.run(["cargo", "check", "-q", "--offline", "--target", "x86_64-unknown-none"], cwd=d, capture_output=True, text=True,
+                                 env=dict(os.environ, CARGO_TARGET_DIR=f"{ROOT}/target/shared"))
+            found = set(re.findall(r"error\[(E\d+)\]", run.stderr))
+            check(name, run.returncode == 0 if error is None else run.returncode != 0 and found == {error}, run.stderr)
+        answer = "let Ok(answer) = shared.hand_over().check(0, [1]) else { return };\n"
+        attempt("what a device wrote can be copied", "shared.write(0, &[0]);\n" + answer + "let mut shared = answer.take([(0, out)]); shared.write(0, &[0]);")
+        attempt("and not read before it has answered", "shared.copy(0, out);", "E0624")
+        attempt("nor while it is at work", "shared.hand_over().take([(0, out)]);", "E0599")
+        attempt("nor twice", answer + "answer.take([(0, &mut *out)]); answer.take([(0, out)]);", "E0382")
+        attempt("nor used where it is", answer + "let _ = answer.0;", "E0616")
+        attempt("nor its place be found out", "let _ = shared.base;", "E0616")
+        attempt("nothing is written there while the device is at work", "let _waiting = shared.hand_over(); shared.write(0, &[0]);", "E0382")
+
+@part
 def apps():
     vm = VM()
     out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")

@@ -160,6 +160,11 @@ everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of th
   the chip that shows the picture or the firmware's USB keyboard may rest on it.
 - A driver is a container that holds the device in a slot. It can use its registers,
   and can share its own pages with it. The device sees those pages and nothing else.
+- **What a device put into shared memory can only be copied out, once for each answer.** It could
+  change the bytes between a check and their use. So the memory goes from hand to hand in `rt`:
+  the driver writes, hands it over, can then only see whether the answer is there, and gets
+  copies and the memory back in one step. Anything else doesn't compile. If no answer
+  comes, the driver never gets that memory back.
 - If a device reaches further, its driver is stopped, like an app that did the same.
 - When a driver ends, its device is cut off first. Only then is its memory freed.
 - **Without a working IOMMU, Cairn doesn't use the device**, and says why.
