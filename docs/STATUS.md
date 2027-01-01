@@ -1,6 +1,6 @@
 # Status
 
-Update this at the end of every session. Last: 2026-12-26.
+Update this at the end of every session. Last: 2027-01-01.
 
 ## Works
 
@@ -106,7 +106,7 @@ tests. The kernel doesn't make any yet.
 - The rules for turns are tested, not proved.
 - Memory shared with a device is read as if nobody else could change it. The disk driver
   copies what it needs first, but nothing makes it.
-- A service's restart after a crash was tested by hand, not in `tests/run.py`.
+- A service's restart after a crash is tested with `notebook` only (`tests/run.py crashes`).
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.
 - A serious bug in the kernel could switch off memory protection. The guard

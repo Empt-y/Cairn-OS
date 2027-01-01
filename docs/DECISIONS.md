@@ -93,6 +93,7 @@ Newest last. Add to this list; don't rewrite it.
 | 2026-12-26 | The letters are a crate that the kernel and apps share | An app can tell whether a letter will be there, so `show` says when something is missing and `edit` protects it |
 | 2026-12-26 | File names keep a `?` for every letter beyond ASCII | Nobody can type those yet, and 51 groups of letters look exactly the same, such as the Latin and the Cyrillic a. A name must not pass for another |
 | 2026-12-26 | The rules for saving are a crate without devices, shared by the two services that need them | They can be tried in every order, and proved, before anything is written to a disk |
+| 2027-01-01 | The tests crash a service from outside, by spoiling its code through QEMU's debugger | No app can crash `notebook`, and a way to do so shouldn't be built into Cairn only for a test |
 
 ## Third-party crates
 
