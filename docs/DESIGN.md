@@ -34,7 +34,7 @@ So everything here is Rust for now. What rule 6 means until that changes:
 
 - Keep logic apart from hardware, in plain functions over plain data, so that it
   can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
-  the descriptor code in `virtio`, and the services.
+  the code in `disks` that writes requests, and the services.
 - Until it can run inside Cairn, write a Rattle twin of such a part, run it on Linux
   and compare the two on the same input. `rattle/` has them, for `heap` and `zstd` so far.
 - Better: write the part so that Rattle and rustc accept the same source, and prove that.
@@ -185,7 +185,7 @@ everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of th
   copies and the memory back in one step. Anything else doesn't compile. If no answer
   comes, the driver never gets that memory back.
 - If a device reaches further, its driver is stopped, like an app that did the same.
-- When a driver ends, its device is cut off first. Only then is its memory freed.
+- When a driver ends, its device is cut off first, and reset if it can be. Only then is its memory freed.
 - **Without a working IOMMU, Cairn doesn't use the device**, and says why.
 - Drivers check whether a device has finished, giving others a turn in between. There
   are no device interrupts yet.
@@ -196,6 +196,11 @@ started it asked for, and it stays so, whoever holds the line later. The kernel 
 which line a question came through. The shell gives one that can write to whoever has the files,
 and to nobody else. `drive` gets one that can only read. What was written is safe from a power cut
 after a flush, and a flush that fails is reported.
+
+**Only drives on a short list are handed to a driver**, by maker and model, and so far that is two
+that QEMU emulates. Whoever controls a drive can write to it, whatever its driver is meant to do. So the
+kernel decides this, and not the driver: the drives inside a real PC can't be read or written by
+anything in Cairn. The driver for NVMe would work with other makes, once the owner lets it.
 
 A driver that takes over a drive first resets it, and gives up if the drive doesn't confirm
 that. Otherwise something that an earlier driver asked for could still be written later.

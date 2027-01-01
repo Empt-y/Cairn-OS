@@ -80,6 +80,9 @@ To give it a disk to read, add a copy of any raw image:
         -drive if=none,id=disk,format=raw,readonly=on,file=copy.img \
         -device virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on
 
+Or make it an NVMe drive, with `-device nvme,drive=disk,serial=1` as the last line. Cairn uses only
+drives that QEMU emulates. Those of a real PC stay out of its reach.
+
 `python3 tests/run.py` tests it, in about one minute.
 
 ## Layout
@@ -93,7 +96,7 @@ To give it a disk to read, add a copy of any raw image:
 | `permits/` | Who may do what with which file. Safe Rust, proved with Rattle |
 | `finish/` | When a file counts as saved, also after a crash. Safe Rust, proved with Rattle. `desk` and `samples` keep to it |
 | `filing/` | What apps, `desk` and the reader say to each other, and how names are shown. Safe Rust |
-| `virtio/` | The disk driver's workings. Safe Rust |
+| `disks/` | The disk driver's workings, for virtio and NVMe drives. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
 | `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |
 | `heap/` | The memory allocator that the kernel and apps share |

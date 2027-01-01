@@ -1,8 +1,10 @@
 # Starting Cairn on a real PC
 
-Nobody has done this yet. Cairn has no driver for a real PC's own drives, and nothing in it can
-write to any disk, to the firmware's settings or to the security chip. `tests/run.py stick` checks
-the drives. Cairn runs from memory, and is gone after switching off. What needs care is the PC's
+Nobody has done this yet. Cairn leaves a real PC's own drives alone: nothing in it can read them or
+write to them. It has a driver for NVMe drives, but the kernel only hands it the one that QEMU
+emulates, by maker and model. `tests/run.py stick` checks that, with an NVMe drive that says it is
+Intel's, and a SATA one. Nothing in Cairn can write to the firmware's settings or to the security
+chip either. Cairn runs from memory, and is gone after switching off. What needs care is the PC's
 own set-up: **Secure Boot and BitLocker**.
 
 ## What you need

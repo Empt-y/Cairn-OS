@@ -1,7 +1,7 @@
 # Kernel review, 2026-12-24
 
 A critical look at the whole kernel before files are built on it: `kernel`, `hal`,
-`abi`, `rt`, `heap`, `virtio`, the shell and the services, at ac695fd. "Shown" means that
+`abi`, `rt`, `heap`, `virtio` (now in `disks`), the shell and the services, at ac695fd. "Shown" means that
 an attack app did it, in QEMU 11.2 with KVM, on a copy of the kernel. "Read" means that it
 follows from the code and nobody has tried it.
 
@@ -98,7 +98,7 @@ the kernel keep counts towards its limit, and the kernel's own memory has a fixe
 | Loading apps moves out of the kernel, and with it the list of apps and the ELF reader | When apps come from a disk |
 | The screen and the keyboard move into a container. The kernel keeps a plain one for its last words | With windows. It also ends apps imitating the shell |
 | Several processors: still one in the kernel at a time, with one lock around the loop | Before Linux apps |
-| Interrupts from devices, instead of asking over and over | With the NVMe driver |
+| Interrupts from devices, instead of asking over and over | When Cairn uses a real PC's drives. The NVMe driver asks over and over too |
 
 ## Looked at, and fine
 

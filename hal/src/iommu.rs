@@ -5,7 +5,7 @@
 //! Then a driver's device gets the pages that the driver shares with it.
 //! Register and table layouts are from Intel's VT-d specification, chapters 9 to 11.
 extern crate alloc;
-use crate::{memory::{Frame, PAGE}, pci::Device, Global};
+use crate::{memory::{Frame, PAGE}, pci::{Device, Resting}, Global};
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::ffi::c_void;
@@ -16,6 +16,8 @@ struct Unit {
     /// The devices in use, each with the number of its domain. The unit remembers what a device
     /// may reach under this number, so no two may share one, wherever they are.
     busy: Vec<(Device, u64)>,
+    /// Devices that were reset after their last driver, and not used since.
+    resting: Vec<Resting>,
     /// How many numbers the unit can tell apart.
     domains: u64,
 }
@@ -207,7 +209,7 @@ pub(crate) unsafe fn init(found: Found) -> bool {
         // which skips the table. QEMU 8.2 lets them through in any case.
         && command(base, 23, false);
     if started {
-        UNIT.with(|u| *u = Some(Unit { base, found, levels, root, buses: Vec::new(), _interrupts: interrupts, busy: Vec::new(), domains: 1 << (4 + 2 * (can & 7)) }));
+        UNIT.with(|u| *u = Some(Unit { base, found, levels, root, buses: Vec::new(), _interrupts: interrupts, busy: Vec::new(), resting: Vec::new(), domains: 1 << (4 + 2 * (can & 7)) }));
     } else {
         // The unit may still use these pages, so never give them out again.
         core::mem::forget((root, interrupts));
@@ -269,6 +271,9 @@ impl Attached {
             set(table, entry, root.address() | 1);
             u.busy.push((device, domain));
             forget(u.base);
+            if let Some(i) = u.resting.iter().position(|r| r.device == device) {
+                u.resting.swap_remove(i).wake();
+            }
             device.set_active(true);
             Ok(Attached { device, root, tables: Vec::new(), levels: u.levels, pages: 0 })
         })
@@ -319,6 +324,10 @@ impl Drop for Attached {
             // If the unit no longer answers, the device might still hold on to
             // pages that are about to be freed. Then nothing is safe any more.
             assert!(forget(u.base), "the IOMMU stopped answering");
+            // The unit now stops all that the device still sends. QEMU's doesn't stop what a drive
+            // was asked for earlier and is slow to answer: that would land in memory that is
+            // somebody else's by then. So the device has to forget it too, if it can.
+            u.resting.extend(self.device.reset());
             u.busy.retain(|b| b.0 != self.device);
         });
     }

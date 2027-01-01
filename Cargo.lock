@@ -53,8 +53,15 @@ dependencies = [
 name = "disk"
 version = "0.1.0"
 dependencies = [
+ "disks",
  "rt",
- "virtio",
+]
+
+[[package]]
+name = "disks"
+version = "0.1.0"
+dependencies = [
+ "rt",
 ]
 
 [[package]]
@@ -188,8 +195,8 @@ dependencies = [
 name = "rogue"
 version = "0.1.0"
 dependencies = [
+ "disks",
  "rt",
- "virtio",
 ]
 
 [[package]]
@@ -243,13 +250,6 @@ name = "text"
 version = "0.1.0"
 dependencies = [
  "font",
-]
-
-[[package]]
-name = "virtio"
-version = "0.1.0"
-dependencies = [
- "rt",
 ]
 
 [[package]]

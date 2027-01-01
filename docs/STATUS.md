@@ -7,7 +7,7 @@ Update this at the end of every session. Last: 2027-01-01.
 UEFI boot, protected kernel memory, containers with slots, fair multitasking,
 memory limits, app loading at random addresses, lines between containers,
 services that start when needed, devices confined by the IOMMU, a driver for
-virtio disks, files and folders that are handed to apps one at a time, a shell, power off.
+virtio and NVMe disks, files and folders that are handed to apps one at a time, a shell, power off.
 `tests/run.py` passes in QEMU. Cairn also runs in Hyper-V (`tests/hyperv.ps1`, tried by hand). `tests/no_c.py` finds no C in Cairn.
 GitHub runs `build.sh` and both of these on every push and pull request (`.github/workflows/checks.yml`),
 but not the Rattle proofs, LCHFS or Hyper-V. Without KVM, `machines` in `tests/run.py` can't pass.
@@ -44,6 +44,14 @@ typing these letters, showing them in file names, and accents that are stored as
 An app and all that it started end in one step. For 16 small apps in QEMU that took up to
 0.5 ms, of which 0.06 ms for their lines. An app with all of its 4 MB took up to 0.16 ms.
 
+**A driver for NVMe drives**, in `disks/`, beside the one for virtio. It reads and writes QEMU's NVMe
+drive, also with pieces of 4096 bytes, with a small limit for each request, and divided into parts. A
+rogue driver can't get out with it. **Cairn doesn't touch the drives of a real PC**: the kernel
+hands out only drives on a short list (`OURS` in `hal/src/pci.rs`), which has QEMU's two. `tests/run.py
+stick` has an NVMe drive that says it is Intel's, and neither reads nor writes it. With that
+make on the list, the same test fails, as it should. Saving on LCHFS disks was tried with it too, by the
+test in the LCHFS repository: after 151 power cuts, each file was whole, the old or the new one.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -67,8 +75,10 @@ tests. The kernel doesn't make any yet.
 
 1. The right to change a file should move from `desk` into `permits`, with proof. So should the right to make
    files. After that, renaming and deleting files, and making folders.
-2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
-   real PCs, with the memory that the firmware says its devices still need.
+2. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. That needs the IOMMU on
+   real PCs, with the memory that the firmware says its devices still need, and the owner's word
+   on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
+   `disks` and the disk service, or on the drive's own write protection where it has one.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
 
 ## Known gaps
@@ -76,6 +86,17 @@ tests. The kernel doesn't make any yet.
 - Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off, and a
   keyboard that the firmware presents as PS/2; there is no USB driver.
 - One processor.
+- **The NVMe driver has only met QEMU's drive.** Untested: real drives, how long they take to start
+  or to make writes safe (it waits about 5 seconds for each answer), and whether one without a
+  limit of its own gets too warm or uses too much power. QEMU doesn't say beforehand that a drive can't
+  be written, so that is only refused when it is tried. `off` doesn't tell the drive first. What
+  was confirmed is safe, but a drive may count it as a power cut.
+- A device that can't be reset by the kernel is only cut off when its driver ends. On a real PC the
+  IOMMU should stop whatever it still sends. QEMU's doesn't stop what was asked for before, but its
+  NVMe drive can be reset, and `tests/run.py late` finds nothing of the kind with its virtio drive.
+- Of a drive in several parts (namespaces), only the first is used. One that keeps extra bytes for
+  checking with each piece isn't used at all, and Cairn says so.
+- Of several drives, only the first is used.
 - Saving on a disk was never tried on a real drive, only on images in QEMU.
 - After a save in doubt, nothing is saved until Cairn restarts, even if the drive works again.
 - A disk with any damage can't be saved to at all, even if only one of its spare copies is damaged.

@@ -6,13 +6,15 @@ FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False):
-        """`disk` is an image file for a virtio drive. `iommu` holds its options, or is None to leave it out.
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None):
+        """`disk` is an image file for a virtio drive, or for an NVMe one if `nvme` holds options for that,
+        which can be empty. `iommu` holds its options, or is None to leave it out.
         `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
         `stick` starts it from a USB stick instead of a disk.
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
-        if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on"]
+        if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device",
+                            "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on" if nvme is None else f"nvme,drive=disk,serial=1{nvme and ','}{nvme}"]
         self.dir, self.memory = tempfile.mkdtemp(), memory
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")

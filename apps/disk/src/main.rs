@@ -11,7 +11,7 @@
 #![no_main]
 
 use rt::{alloc::{string::String, vec, vec::Vec}, App};
-use virtio::{Drive, BLOCK};
+use disks::{Drive, BLOCK};
 rt::app!(main);
 
 fn main(app: App) {
