@@ -114,6 +114,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | Nothing is written to a disk that is damaged or that had errors when it was opened | What is left on it shouldn't be put at risk. It can still be read |
 | 2027-01-01 | `edit` refuses to open a file that couldn't be saved | Otherwise people find out after they have typed |
 | 2027-01-01 | `library` gets the clock | A file that was saved has to have the date of that. It is taken as Greenwich time |
+| 2027-01-01 | Owner: LCHFS is under the AGPL 3.0, and not Apache 2.0 as decided on 2026-12-25. Cairn stays under Apache 2.0 | Whoever changes LCHFS and passes it on, or offers it over a network, has to share the source. The owner asked about a ban on commercial use, but then it wouldn't be open source |
+| 2027-01-01 | A build that includes LCHFS is passed on under the AGPL as a whole. Nothing of LCHFS goes into this repository | Apache 2.0 code may go into an AGPL work, but not the other way round. So Cairn by itself stays free of the AGPL's terms |
 
 ## Third-party crates
 

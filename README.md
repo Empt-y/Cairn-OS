@@ -36,9 +36,9 @@ everything else carries on.
 
 ## The file system
 
-Cairn's main file system will be LCHFS, a separate project that is not in this repository. It is
-to be open source under Apache 2.0 as well, but its source isn't public yet. It is a
-log-structured file system that finds data by its content:
+Cairn's main file system will be LCHFS, a separate project that is not in this repository. Its
+licence is the AGPL 3.0, and its source isn't public yet. It is a log-structured file system that
+finds data by its content:
 
 - Files are split into chunks, and each chunk is known by its BLAKE3 hash. The hash is
   the chunk's address, and it also proves that the chunk is undamaged. Identical chunks
@@ -102,4 +102,7 @@ To give it a disk to read, add a copy of any raw image:
 
 ## Licence
 
-Cairn is under the [Apache 2.0](LICENSE) licence. LCHFS is not part of it: it has a licence of its own.
+Cairn is under the [Apache 2.0](LICENSE) licence. LCHFS is not part of it: it has a licence of its
+own, the AGPL 3.0. Cairn built from this repository alone has nothing of LCHFS in it. Whoever
+passes on a build that includes LCHFS has to follow the AGPL for the whole of it, which means
+offering its source, Cairn's included. Cairn's own code stays under Apache 2.0 all the same.
