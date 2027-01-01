@@ -133,8 +133,9 @@ impl Place {
 /// Run a file service for apps. `tree` leads to whoever has the files, and only this service
 /// uses it. Whoever started us gets a line to the top, and ends accounts. `birth` has to be above
 /// that of every desk before this one, and whoever has the files has to be as new as we are.
-pub fn serve(tree: &Line, birth: u64) {
-    let mut desk = Desk::with_saving(birth);
+/// `mark` says how the saves before us ended.
+pub fn serve(tree: &Line, birth: u64, mark: Mark) {
+    let mut desk = Desk::with_saving(birth, mark);
     let mut buffer = vec![0u8; LONGEST + 256];
     // Without files there is nothing to do here. The next desk gets another line to them.
     let mut reader = |question: &[u8]| match tree.question(question).room(ROOM).send() {

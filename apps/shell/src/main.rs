@@ -3,14 +3,17 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::files::{self, clean, is_certain, reason, shown, Finder, Found, Place, Problem, State, Takes, Trouble};
+use rt::files::{self, clean, is_certain, reason, shown, Finder, Found, Mark, Place, Problem, State, Takes, Trouble};
 use rt::{ask, say, text, App, Ask, Available, Ending, Error, Give, Keyboard, Kind, Launcher, Line, Monitor, Power, Running, Screen};
 use text::{ACCENT, BAD, DIM, GOOD, PLAIN};
 rt::app!(main);
 
 mod path;
 
-struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<Background>, services: Vec<Service>, started: u64, ended: Vec<Handed>, allowed: Vec<String>, told: State }
+struct Shell { app: App, screen: Screen, keyboard: Keyboard, launcher: Launcher, monitor: Monitor, power: Power, background: Vec<Background>, services: Vec<Service>, started: u64, ended: Vec<Handed>, allowed: Vec<String>, told: State,
+    /// How saving to the disk stands, as far as is known here. It has to outlive the services
+    /// that save. See `finish`.
+    mark: Mark }
 
 /// A service that was started because an app wanted it.
 struct Service {
@@ -23,7 +26,7 @@ struct Service {
 }
 
 /// An app in the background, and what it was handed.
-struct Background { name: String, running: Running, handed: Vec<Handed> }
+struct Background { name: String, running: Running, handed: Vec<Handed>, changes: bool }
 
 /// A line that an app was given, to files or to another service. When the app ends, it is
 /// taken back, whoever has it by then, together with all that was opened from it.
@@ -59,7 +62,7 @@ fn wishes(app: &Available) -> Vec<String> {
 fn main(mut app: App) {
     let (Some(screen), Some(keyboard), Some(launcher), Some(monitor), Some(power)) =
         (app.screen.take(), app.keyboard.take(), app.launcher.take(), app.monitor.take(), app.power.take()) else { return };
-    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), services: Vec::new(), started: 0, ended: Vec::new(), allowed: Vec::new(), told: State::Fine };
+    let mut shell = Shell { app, screen, keyboard, launcher, monitor, power, background: Vec::new(), services: Vec::new(), started: 0, ended: Vec::new(), allowed: Vec::new(), told: State::Fine, mark: Mark::Clean };
     let mut earlier: Vec<String> = Vec::new();
     loop {
         ask!(screen, "\n{ACCENT}>{PLAIN} ");
@@ -130,6 +133,9 @@ impl Shell {
                 self.explain(&b.name, ending);
             }
             self.ended.extend(b.handed);
+            if b.changes {
+                self.note_saves();
+            }
         }
         self.take_back()
     }
@@ -164,9 +170,9 @@ impl Shell {
 
     fn launch(&mut self, line: &str, background: bool) {
         let mut handed = Vec::new();
-        if let Some((name, running, in_samples)) = self.begin(line, background, &mut handed) {
+        if let Some((name, running, changes)) = self.begin(line, background, &mut handed) {
             if background {
-                self.background.push(Background { name, running, handed });
+                self.background.push(Background { name, running, handed, changes });
                 return;
             }
             loop {
@@ -180,15 +186,18 @@ impl Shell {
                 }
             }
             // The app may have had the whole screen, so this couldn't be seen before.
-            if in_samples {
+            if changes && self.told == State::Samples {
                 say!(self.screen, "{DIM}{}{PLAIN}", State::Samples.meaning());
+            }
+            if changes {
+                self.note_saves();
             }
         }
         self.ended.append(&mut handed);
         let _ = self.take_back();
     }
     /// Start an app. What it was given goes into `handed`, also if it comes to nothing. The last
-    /// part is whether it can change one of the samples, which don't last.
+    /// part is whether it can change a file.
     fn begin(&mut self, line: &str, background: bool, handed: &mut Vec<Handed>) -> Option<(String, Running, bool)> {
         let screen = self.screen;
         let name = line.split(' ').next().unwrap_or("").to_ascii_lowercase();
@@ -231,7 +240,7 @@ impl Shell {
                     _ => None,
                 }));
                 for service in uses(app) {
-                    match self.connect(service, &apps) {
+                    match self.connect(service, b"line", &apps) {
                         Ok((line, back)) => {
                             gifts.push(line.named(service));
                             lines.push(line);
@@ -252,17 +261,17 @@ impl Shell {
         if background {
             say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
         }
-        let in_samples = app.takes == Some(Takes::Change) && place.is_some() && self.told == State::Samples;
-        Some((name, running, in_samples))
+        let changes = app.takes == Some(Takes::Change) && place.is_some();
+        Some((name, running, changes))
     }
 
     /// A line to a service for one app, and what it takes to get it back. Starts the service
-    /// if need be.
-    fn connect(&mut self, wanted: &str, apps: &[Available]) -> Result<(Line, Option<Handed>), Trouble> {
+    /// if need be. `question` says which kind of line.
+    fn connect(&mut self, wanted: &str, question: &[u8], apps: &[Available]) -> Result<(Line, Option<Handed>), Trouble> {
         for _ in 0..2 {
             if let Some(i) = self.services.iter().position(|s| s.offers == wanted) {
                 // It may still be getting its device ready.
-                match self.services[i].running.question(b"line").limit(10_000).send() {
+                match self.services[i].running.question(question).limit(10_000).send() {
                     Ok(answer) => {
                         let number = answer.message.try_into().ok().map(u64::from_le_bytes);
                         let handed = number.map(|number| Handed { service: self.services[i].id, number, tried: 0 });
@@ -292,26 +301,72 @@ impl Shell {
             let lost = if service.offers == "notes" { " What it held in memory is gone." } else if files && self.told == State::Samples { " What was saved in the examples is gone." } else { "" };
             say!(self.screen, "{BAD}{} had stopped, so I'm starting it again.{PLAIN}{lost}", service.name);
         }
+        if service.offers == "tree" {
+            self.note_end(ending);
+        }
         // The two count the saves together, so the next desk needs a new reader. See `finish`.
         if service.offers == "files" {
             self.end_service("tree");
         }
     }
     fn start_service(&mut self, app: &Available, apps: &[Available]) -> Result<(), Trouble> {
-        // A driver gets its device, whoever reads the disk a line to the driver, the desk one to
-        // the reader, and other services nothing.
+        // A driver gets its device, whoever has the files a line to the driver that can write, the
+        // desk one to whoever has the files, and other services nothing.
         let mut lines = Vec::new();
+        // If a save was under way when the last driver ended, nobody knows what it still did.
+        if app.offers.as_deref() == Some("disk") && self.mark == Mark::Outstanding {
+            self.mark = Mark::Doubt;
+        }
         // Nobody else gets one of these, whatever its listing says.
         for need in ["disk", "tree"].into_iter().filter(|n| app.uses.iter().any(|u| u == n) && matches!((*n, app.offers.as_deref()), ("disk", Some("tree")) | ("tree", Some("files")))) {
-            lines.push((self.connect(need, apps)?.0, need));
+            let question = if need == "disk" { rt::LINE_TO_WRITE } else { b"line" };
+            lines.push((self.connect(need, question, apps)?.0, need));
         }
         let device = self.app.disk.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Disk)).map(|d| d.gift());
-        let gifts: Vec<_> = device.into_iter().chain(lines.iter().map(|(line, need)| line.named(need))).collect();
-        // The desk numbers its saves by this. It is never the same, and always rises.
-        let running = self.launcher.start(&format!("{} {}", app.name, self.started + 1), &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
+        // For the dates of files.
+        let clock = self.app.clock.filter(|_| app.wants().iter().any(|w| w.0 == Kind::Clock)).map(|c| c.gift());
+        let gifts: Vec<_> = device.into_iter().chain(clock).chain(lines.iter().map(|(line, need)| line.named(need))).collect();
+        // The desk numbers its saves by the first. It is never the same, and always rises.
+        let running = self.launcher.start(&format!("{} {} {}", app.name, self.started + 1, files::mark_code(self.mark)), &gifts).map_err(|e| if e == Error::LimitReached { Trouble::NoRoom } else { Trouble::Gone })?;
         self.started += 1;
         self.services.push(Service { id: self.started, name: app.name.clone(), offers: app.offers.clone().unwrap_or_default(), running, ready: false });
         Ok(())
+    }
+
+    /// Ask whoever has the files whether all that it has written is safe. Without an answer
+    /// nothing is known, and then it is false.
+    fn note_saves(&mut self) -> bool {
+        let Some(service) = self.services.iter().find(|s| s.offers == "tree") else { return false };
+        let answer = service.running.question(b"line").limit(300).send().ok().and_then(|a| a.line);
+        let Some(answer) = answer.and_then(|line| line.question(files::MARK).limit(300).send().ok()) else { return false };
+        // Doubt lasts until Cairn starts again.
+        if let Some(mark) = files::mark_of(&answer.message).filter(|_| self.mark != Mark::Doubt) {
+            self.mark = mark;
+        }
+        true
+    }
+    /// Whoever has the files has ended, and couldn't be asked.
+    fn note_end(&mut self, ending: Option<Ending>) {
+        self.mark = match ending {
+            // It says so itself when it ends because the drive is gone.
+            Some(Ending::Exited(files::UNSAVED)) => Mark::Doubt,
+            Some(Ending::Exited(0 | 1)) => return,
+            _ if self.mark == Mark::Doubt => return,
+            _ => Mark::Outstanding,
+        };
+    }
+    /// End a service that may still be at work.
+    fn end_service(&mut self, offers: &str) -> Option<Service> {
+        let i = self.services.iter().position(|s| s.offers == offers)?;
+        let is_noted = offers == "tree" && self.note_saves();
+        let service = self.services.remove(i);
+        let before = service.running.ended();
+        let _ = service.running.stop();
+        let _ = service.running.wait();
+        if offers == "tree" && !is_noted {
+            self.note_end(before);
+        }
+        Some(service)
     }
 
     fn explain(&self, name: &str, ending: Ending) {
@@ -355,24 +410,30 @@ impl Shell {
                 }
             };
             if self.confirm(&question) {
-                let service = self.services.remove(i);
-                let _ = service.running.stop();
-                let _ = service.running.wait();
-                // Whoever stops the desk wants to start afresh, and only it uses the reader.
-                if service.offers == "files" {
+                let Service { name, offers, .. } = &self.services[i];
+                let (name, offers) = (name.clone(), offers.clone());
+                // Whoever stops one of these wants to start afresh, and neither is of use without
+                // the other. The desk goes first, so that nothing new is saved meanwhile.
+                if matches!(offers.as_str(), "files" | "tree") {
+                    self.end_service("files");
                     self.end_service("tree");
+                } else {
+                    self.end_service(&offers);
                 }
-                say!(self.screen, "{} was stopped.", service.name);
+                say!(self.screen, "{name} was stopped.");
             }
             return;
         }
         match self.background.iter().rposition(|b| b.name.eq_ignore_ascii_case(name)) {
             Some(i) => {
-                let Background { name, running, handed } = self.background.remove(i);
+                let Background { name, running, handed, changes } = self.background.remove(i);
                 let _ = running.stop();
                 let _ = running.wait();
                 self.ended.extend(handed);
                 let _ = self.take_back();
+                if changes {
+                    self.note_saves();
+                }
                 say!(self.screen, "{name} was stopped.");
             }
             None if self.background.is_empty() => say!(self.screen, "Nothing is running in the background."),

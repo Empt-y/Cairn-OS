@@ -13,7 +13,7 @@ Rust's own support library does hold some objects built from C. None are used.
 
 | What | Where the C is | Instead |
 |---|---|---|
-| zstd, for reading LCHFS | The `zstd` crate wraps the C library | Done: our own decoder in `zstd/`, with a Rattle twin. Writing LCHFS will need a compressor too |
+| zstd, for reading LCHFS | The `zstd` crate wraps the C library | Done: our own decoder in `zstd/`, with a Rattle twin. Writing compressed data will need a compressor too |
 | BLAKE3 | The `blake3` crate builds C and assembly by default | Its `pure` option, or our own checked against the official tests |
 | Post-quantum and other cryptography | Many crates wrap C libraries | Only crates in pure Rust |
 | TPM keys | `tss-esapi` wraps a C library | Talk to the TPM directly, later |

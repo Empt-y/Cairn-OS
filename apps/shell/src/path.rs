@@ -157,13 +157,6 @@ impl Shell {
         let nearest = ["tree", "files", "disk"].into_iter().find_map(|offers| self.services.iter().find(|s| s.offers == offers));
         nearest.map_or(String::new(), |s| format!("If your files stay stuck: {ACCENT}stop {}{PLAIN}", s.name))
     }
-    pub fn end_service(&mut self, offers: &str) {
-        if let Some(i) = self.services.iter().position(|s| s.offers == offers) {
-            let service = self.services.remove(i);
-            let _ = service.running.stop();
-            let _ = service.running.wait();
-        }
-    }
 }
 /// The names in a path, which always starts at the top.
 fn parts(path: &str) -> Result<Vec<&str>, &'static str> {

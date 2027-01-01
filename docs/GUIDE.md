@@ -12,7 +12,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 
 ### Not yet — and known weak spots
 
-- **No saving to disk:** You can change the built-in sample files with `edit`, but only until Cairn restarts. Notes live only in memory until you turn Cairn off.
+- **Little saving to disk:** With a build that includes LCHFS, `edit` can save over a text file on your disk. New files, other names and deleting don't work yet. Built-in sample files that you change are back as they were when Cairn restarts. Notes live only in memory until you turn Cairn off. This is new and was tried only in a virtual machine, so use a disk with copies of your files and not the files themselves.
 - **No real PC yet:** It has never run on a real PC. There is no USB keyboard driver (it needs a PS/2-style keyboard, or a serial port in Hyper-V) and only the UK keyboard layout works.
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
@@ -21,11 +21,11 @@ Every app runs in its own **container** — a closed box with its own memory and
   - Any app that can write to the screen can imitate Cairn's own messages, or keep writing after being started in the background.
   - A serious bug in the kernel could switch off memory protection (a small guard beneath the kernel is planned, not built yet). There is no defence against processor side channels such as Meltdown or Spectre.
   - When a background app ends (or when the file service is busy), its file permissions are taken back at your next command, not at once. An app given a folder can keep what it already read.
-  - When built with the closed LCHFS reader, that reader could return the contents of a different file than asked for, and outsiders cannot inspect its source. It cannot write, reaches only the disk service, and cannot grant permissions.
+  - When built with LCHFS, the service that has your files could return the contents of a different file than asked for, or spoil what is on the disk. Nobody outside can inspect its source until that is public. It reaches only the disk service and the clock, and cannot grant permissions.
 
 ### About LCHFS
 
-Cairn's main file system will be **LCHFS**, a separate closed-source project not in Cairn's open repository. It is log-structured and finds data by content: files are split into chunks known by their BLAKE3 hash (proving chunks are undamaged and storing identical chunks once), nothing is overwritten in place so the last complete version survives a crash, snapshots copy nothing, chunks are compressed with Zstandard, and disks can be encrypted. Cairn can read unencrypted LCHFS disks when built with the closed reader, but cannot write to them yet. Without it, Cairn gives you built-in sample files instead.
+Cairn's main file system will be **LCHFS**, a separate project that isn't in Cairn's repository. It is to be open source too, but its source isn't public yet. It is log-structured and finds data by content: files are split into chunks known by their BLAKE3 hash (proving chunks are undamaged and storing identical chunks once), nothing is overwritten in place so the last complete version survives a crash, snapshots copy nothing, chunks are compressed with Zstandard, and disks can be encrypted. When built with LCHFS, Cairn can read unencrypted disks of this kind, and `edit` can save over a file on them. Without it, Cairn gives you built-in sample files instead.
 
 ---
 
@@ -113,7 +113,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 - **`guess`** — plays a number-guessing game from 1 to 100 (`Higher.`, `Lower.`, `That's it!`). Example: `guess`
 - **`files`** — shows what is inside a folder (names, sizes, and types, up to 5,000 entries or 1 MB of names). It cannot open any file. Examples: `files`, `files Photos`
 - **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows letters that Cairn doesn't have as `?`. Example: `show Letters/hello.txt`
-- **`edit`** — changes a text file, up to 1 MB. `Ctrl+S` saves. With the built-in sample files, what you save is there until Cairn restarts or you stop `samples` or `desk`; files on a disk can't be changed yet. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if something isn't saved. `Ctrl+C` stops at once, without saving. Without a name, it opens a practice text and keeps nothing. Examples: `edit Letters/hello.txt`, `edit`
+- **`edit`** — changes a text file, up to 1 MB. `Ctrl+S` saves. On an LCHFS disk, what you save is there for good once Cairn says `Saved.`. With the built-in sample files, it is there until Cairn restarts or you stop `samples` or `desk`. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if something isn't saved. `Ctrl+C` stops at once, without saving. Without a name, it opens a practice text and keeps nothing. Examples: `edit Letters/hello.txt`, `edit`
 - **`about`** — shows whether something is a file, folder, or link, its size, its change date (Greenwich time), and where a link leads, without reading the file. Examples: `about Photos/cat.jpg`, `about Photos/best`
 - **`check`** — reads every file inside a folder (up to 36 levels deep, 10,000 folders, 64 GB per file). It prints a line for each file with a **checksum** (a number calculated from the file's bytes, which you can compare with a copy elsewhere). The last lines say whether everything could be read. Examples: `check Letters`, `check /`. With the sample files, `check /` is meant to end with red lines: one file there is damaged on purpose, and one folder contains itself. On a large disk, check one folder at a time, since you can't scroll back.
 - **`note`** — keeps up to 500 short notes (1 to 1,000 characters each) in memory using the `notebook` service. Notes disappear when Cairn restarts or you run `stop notebook`. Examples: `note buy milk`, `note`, `note remove 1`
@@ -142,7 +142,7 @@ Press **`y`** (`yes`) or **`n`** (`no`). Pressing **`Ctrl+C`** also answers `no`
 
 ## 6. Files: looking at them, and what an app can reach
 
-If you built Cairn from the open source code, it always shows its built-in sample files (`Welcome.txt`, `Letters/`, `Photos/`, and `Odd/`), whatever disk you attach. Only a build that includes the LCHFS reader shows your disk. That one has no sample files: if it finds no disk that it can read, it tells you why.
+If you built Cairn from its own source code alone, it always shows its built-in sample files (`Welcome.txt`, `Letters/`, `Photos/`, and `Odd/`), whatever disk you attach. Only a build that includes LCHFS shows your disk. That one has no sample files: if it finds no disk that it can read, it tells you why.
 
 **Naming a file is the permission.** When you type `show Letters/hello.txt`, the shell opens that file and hands `show` a connection to that one file only. No question is asked.
 
@@ -181,7 +181,9 @@ If you built Cairn from the open source code, it always shows its built-in sampl
 | `If your files stay stuck: stop ...` | The service that has your files is busy or no longer answers. Try again first. If it keeps happening, type the `stop` command shown and answer `y`. It starts afresh at your next file command. |
 | `Part of your disk is damaged. What can still be read is right, and nothing was changed.` | Disk corruption detected. Readable files are intact; run `check /` to see which files fail. |
 | `This disk is encrypted, and Cairn can't unlock it yet. Nothing on it was changed.` | Encrypted LCHFS disks are not supported yet. |
-| `I can't read this kind of disk...` | The drive works, but it is empty, or its files are in a form that Cairn doesn't know. Only LCHFS disks can be read, and only by a build with its reader. |
+| `I can't read this kind of disk...` | The drive works, but it is empty, or its files are in a form that Cairn doesn't know. Only LCHFS disks can be read, and only by a build that includes LCHFS. |
+| `part of your disk is damaged or couldn't be read, so nothing on it is changed` | `edit` doesn't open files on such a disk, so that saving can't make it worse. You can still read what is intact with `show`. |
+| `saving went wrong earlier, so nothing more is saved` | The drive failed in the middle of a save, or a service was stopped then. The file is the old or the new one, never a mixture. Restart Cairn, and look at the file before you go on. |
 | `... I found no disk drive that I can use.` | Cairn sees no drive of a kind that it supports. In QEMU, add the two disk lines from section 2 and keep `-device intel-iommu,intremap=on`. In Hyper-V, disks don't work yet. |
 | `X was stopped because it .... Nothing else was affected.` | An app broke a container rule (for example, `tried to read memory that isn't its own`) and Cairn stopped it safely. |
 | `X had stopped, so I'm starting it again.` | A background service crashed and restarted. For `notebook`, it adds `What it held in memory is gone.` |

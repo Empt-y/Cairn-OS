@@ -7,7 +7,7 @@ edition.workspace = true
 workspace = true
 
 [features]
-# Include the closed file service. See build.sh.
+# Include the file service for LCHFS disks. See build.sh.
 lchfs = []
 
 [dependencies]

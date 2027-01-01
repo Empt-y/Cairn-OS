@@ -9,7 +9,9 @@ rt::app!(main);
 
 fn main(mut app: App) {
     if let Some(tree) = app.line("tree") {
-        // The shell counts the services that it starts.
-        files::serve(&tree, app.argument.parse().unwrap_or(0));
+        // The shell counts the services that it starts, and remembers how earlier saves ended.
+        let (birth, mark) = app.argument.split_once(' ').unwrap_or_default();
+        let mark = mark.parse().ok().and_then(files::mark_from_code).unwrap_or(files::Mark::Doubt);
+        files::serve(&tree, birth.parse().unwrap_or(0), mark);
     }
 }

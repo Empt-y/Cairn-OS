@@ -30,9 +30,9 @@ macro_rules! app {
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
 const FAMILY: App = app!("family", "", [Screen]);
 const SNOOP: App = app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "tree", "notes", "stash"]);
-/// Who has the files. LCHFS is a closed part, which build.sh adds if it is told where it is.
+/// Who has the files. LCHFS is a project of its own, which build.sh adds if it is told where it is.
 #[cfg(feature = "lchfs")]
-const FILES: App = App { megabytes: 96, ..app!("library", "Reads files for other apps", [], "tree", ["disk"]) };
+const FILES: App = App { megabytes: 96, ..app!("library", "Reads and saves files for other apps", [Clock], "tree", ["disk"]) };
 #[cfg(not(feature = "lchfs"))]
 const FILES: App = App { megabytes: 16, ..app!("samples", "Has a few files to try things with", [], "tree", []) };
 pub const APPS: &[App] = &[
@@ -49,7 +49,7 @@ pub const APPS: &[App] = &[
     app!("note", "Keeps notes: note buy milk, note, note remove 1", [Screen], "", ["notes"]),
     app!("notebook", "Remembers notes for other apps", [], "notes", []),
     app!("drive", "Shows what is on the disk drive", [Screen], "", ["disk"]),
-    app!("disk", "Reads the disk drive for other apps", [Disk], "disk", []),
+    app!("disk", "Reads and writes the disk drive for other apps", [Disk], "disk", []),
     app!("busy", "Uses all the processor time it can get", [Screen]),
     app!("breakout", "Tries to escape its container", [Screen], "", ["notes"]),
     app!("rogue", "A disk driver that turns on the system", [Screen, Disk]),

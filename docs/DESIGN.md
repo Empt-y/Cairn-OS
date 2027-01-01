@@ -126,11 +126,17 @@ can't look around: it has the one line that it was given, and no request takes a
   drive failed to read are different things, and so are the words for them.
 - **Whoever keeps the permissions can't read the disk, and whoever reads it knows of no
   permissions.** Apps only ever talk to `desk`, which is open. It decides, and asks the reader for
-  the file with a certain number. The reader is never told who wants it or who may have it, and
-  no app can get a line to it. `library` reads LCHFS disks. It is a closed part that holds a line
-  to the disk service and nothing else. `samples` has a few files built in, and takes its place
-  where that is missing. A reader that lies can still give the contents of another file, but no more
-  rights.
+  the file with a certain number. The reader is never told who wants it or who may have it, and no
+  app can get a line to it. `library` reads and writes LCHFS disks. It comes from the LCHFS
+  project, and holds a line to the disk service and the clock, and nothing else. `samples` has a
+  few files built in, and takes its place where that is missing. A reader that lies can still give
+  the contents of another file, but no more rights.
+- **Saving is all or nothing.** A file gets a whole new text in one step, so after a crash or a power
+  cut it is the old one or the new one. It is saved only over the version that was opened. `Saved`
+  is said after the drive has confirmed it, and "not saved" only if that is sure. If nobody can
+  know, Cairn says so, and saves nothing more on that disk until it starts again. The rules are in
+  `finish/`. The shell remembers how things stood when a service ended, and tells the next one.
+- **Nothing is written before the first save**, and nothing at all to a disk that isn't sound.
 - **Nobody waits long for somebody else's trouble.** Searching a damaged disk goes in small steps.
   The reader answers *not yet* in between, others get their turn, and the app asks again, which
   `rt::files::Place` does by itself.
@@ -176,11 +182,12 @@ everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of th
 - Drivers check whether a device has finished, giving others a turn in between. There
   are no device interrupts yet.
 
-**Reading and writing the disk are separate rights.** Each line to the disk service either
-can only read, or can also write. The service decides that when it makes the line, from what
-whoever started it asked for, and it stays so, whoever holds the line later. The kernel tells
-the service which line a question came through. The shell asks only for lines that can read.
-What was written is safe from a power cut after a flush, and a flush that fails is reported.
+**Reading and writing the disk are separate rights.** Each line to the disk service either can
+only read, or can also write. The service decides that when it makes the line, from what whoever
+started it asked for, and it stays so, whoever holds the line later. The kernel tells the service
+which line a question came through. The shell gives one that can write to whoever has the files,
+and to nobody else. `drive` gets one that can only read. What was written is safe from a power cut
+after a flush, and a flush that fails is reported.
 
 A driver that takes over a drive first resets it, and gives up if the drive doesn't confirm
 that. Otherwise something that an earlier driver asked for could still be written later.
@@ -287,8 +294,8 @@ Each ends in something that boots.
 
 ## LCHFS
 
-LCHFS is to be Cairn's main file system. It is log-structured, and finds data by its
-content: files are split into chunks, each known by its hash, so damage is noticed and
-nothing is stored twice. Nothing is overwritten in place, so a crash can't lose the last
-complete version. It is a separate project that isn't open source. Its code, and notes on
-how it works inside, don't belong in this repository.
+LCHFS is to be Cairn's main file system. It is log-structured, and finds data by its content:
+files are split into chunks, each known by its hash, so damage is noticed and nothing is stored
+twice. Nothing is overwritten in place, so a crash can't lose the last complete version. It is a
+separate project. The owner has decided that it becomes open source under Apache 2.0. Until its
+repository is public, its code, and notes on how it works inside, don't belong in this one.

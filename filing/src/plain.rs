@@ -28,6 +28,19 @@ pub fn date(seconds: i64) -> String {
     unreachable!("a year has twelve months")
 }
 
+/// The seconds since 1970 at a time in Greenwich, which `date` shows. None if there is no such time.
+pub fn seconds(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<i64> {
+    let (y, leap) = (year as i64, year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    let lengths = [31, 28 + leap as u8, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let length = *lengths.get((month as usize).checked_sub(1)?)?;
+    if y < 1970 || !(1..=length).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let years = (y - 1970) * 365 + (y - 1969) / 4 - (y - 1901) / 100 + (y - 1601) / 400;
+    let days = years + lengths[..month as usize - 1].iter().map(|n| *n as i64).sum::<i64>() + day as i64 - 1;
+    Some(days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64)
+}
+
 /// Such as "12 KB".
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];

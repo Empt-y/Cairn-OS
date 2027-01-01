@@ -36,9 +36,9 @@ everything else carries on.
 
 ## The file system
 
-Cairn's main file system will be LCHFS, a separate project that is not open source and
-is not in this repository. It is a log-structured file system that finds data by its
-content:
+Cairn's main file system will be LCHFS, a separate project that is not in this repository. It is
+to be open source under Apache 2.0 as well, but its source isn't public yet. It is a
+log-structured file system that finds data by its content:
 
 - Files are split into chunks, and each chunk is known by its BLAKE3 hash. The hash is
   the chunk's address, and it also proves that the chunk is undamaged. Identical chunks
@@ -49,10 +49,11 @@ content:
 - A snapshot is only a note of an earlier version, so making one copies nothing.
 - Chunks are compressed with Zstandard, and a disk can be encrypted.
 
-Cairn can read such disks, but not write to them yet. The part that understands them is a closed
-app in a container of its own, which can reach the disk and nothing else. Who may open which
-file is decided outside of it, in the open part. Without it, as in a build from this repository,
-Cairn has a few sample files instead.
+Cairn can read such disks, and `edit` can save over a file on one. Making, renaming and deleting
+files doesn't work yet. The part that understands these disks is an app in a container of its own,
+which can reach the disk and the clock and nothing else. Who may open or change which file is
+decided outside of it, in this repository. Without it, as in a build from this repository, Cairn
+has a few sample files instead.
 
 ## Planned
 
@@ -101,4 +102,4 @@ To give it a disk to read, add a copy of any raw image:
 
 ## Licence
 
-Cairn is under the [Apache 2.0](LICENSE) licence. LCHFS is not part of it.
+Cairn is under the [Apache 2.0](LICENSE) licence. LCHFS is not part of it: it has a licence of its own.

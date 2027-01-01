@@ -95,3 +95,23 @@ fn states_arrive_as_they_were_sent() {
     assert!(!State::parse(b"").usable() && !State::parse(b"\x63").usable());
     assert_eq!(State::parse(b"\x04\x0c\x13").meaning(), "I can't get at your files: ??.");
 }
+
+/// The clock's time becomes what `date` shows, for every day in 400 years and a bit.
+#[test]
+fn the_time_is_counted_right() {
+    let (mut expected, mut days) = (0, 0);
+    for year in 1970..2380u16 {
+        for month in 1..=12 {
+            for day in 1..=32 {
+                let Some(at) = seconds(year, month, day, 23, 59, 58) else { continue };
+                assert_eq!(at, expected + 86_398, "{year} {month} {day}");
+                assert!(date(at).starts_with(&format!("{day} ")) && date(at).ends_with(&format!(" {year}, 23:59")));
+                (expected, days) = (expected + 86_400, days + 1);
+            }
+        }
+    }
+    assert_eq!(days, 410 * 365 + 99);
+    for (year, month, day, hour, minute, second) in [(1969, 12, 31, 0, 0, 0), (2027, 0, 1, 0, 0, 0), (2027, 13, 1, 0, 0, 0), (2027, 1, 0, 0, 0, 0), (2027, 2, 29, 0, 0, 0), (2100, 2, 29, 0, 0, 0), (2027, 1, 1, 24, 0, 0), (2027, 1, 1, 0, 60, 0), (2027, 1, 1, 0, 0, 60)] {
+        assert_eq!(seconds(year, month, day, hour, minute, second), None);
+    }
+}
