@@ -1,6 +1,6 @@
 # Status
 
-Update this at the end of every session. Last: 2026-12-26.
+Update this at the end of every session. Last: 2027-01-01.
 
 ## Works
 
@@ -9,6 +9,8 @@ memory limits, app loading at random addresses, lines between containers,
 services that start when needed, devices confined by the IOMMU, a driver for
 virtio disks, files and folders that are handed to apps one at a time, a shell, power off.
 `tests/run.py` passes in QEMU. Cairn also runs in Hyper-V (`tests/hyperv.ps1`, tried by hand). `tests/no_c.py` finds no C in Cairn.
+GitHub runs `build.sh` and both of these on every push and pull request (`.github/workflows/checks.yml`),
+but not the Rattle proofs, LCHFS or Hyper-V. Without KVM, some parts of `tests/run.py` can't pass.
 
 **Cairn reads LCHFS disks**, with the closed file service: `LCHFS=folder ./build.sh` includes it.
 A disk made on Linux with 14,987 files, folders and links reads the same in Cairn as on Linux.
@@ -64,7 +66,8 @@ tests. The kernel doesn't make any yet.
 - The rule that a drive has to confirm its reset is untested: QEMU's always does.
 - **A rogue driver can reset the machine under QEMU 8.2**, by having its device send an
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
-  this QEMU ignores the setting. Not yet confirmed on real hardware. Try a newer QEMU.
+  this QEMU ignores the setting. Not yet confirmed on real hardware. QEMU 10.2.1 fails
+  the same check.
 - Only Intel's IOMMU is supported, not AMD's, and only one unit of it.
 - Without a drive that Cairn can use, devices aren't held back from memory at all.
 - A fault in the first moments of the start, before Cairn has its own handlers, still hangs or
