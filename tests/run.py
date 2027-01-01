@@ -60,6 +60,28 @@ def editor(): crate("editor")
 def zstd(): crate("zstd")
 
 @part
+def shared():
+    "Memory shared with a device: whoever uses it without copying it first, or looks twice, gets no program."
+    with tempfile.TemporaryDirectory() as d:
+        os.mkdir(f"{d}/src")
+        open(f"{d}/Cargo.toml", "w").write(f'[package]\nname = "attempt"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nrt = {{ path = "{ROOT}/rt" }}\n[workspace]\n')
+        def attempt(name, body, error=None):
+            "`error` is the one that the compiler must give, so that a typing mistake here doesn't pass for a refusal."
+            open(f"{d}/src/lib.rs", "w").write("#![no_std]\n#![forbid(unsafe_code)]\nuse rt::*;\npub fn attempt(mut shared: Shared, out: &mut [u8]) {\n" + body + "\n}\n")
+            run = subprocess.run(["cargo", "check", "-q", "--offline", "--target", "x86_64-unknown-none"], cwd=d, capture_output=True, text=True,
+                                 env=dict(os.environ, CARGO_TARGET_DIR=f"{ROOT}/target/shared"))
+            found = set(re.findall(r"error\[(E\d+)\]", run.stderr))
+            check(name, run.returncode == 0 if error is None else run.returncode != 0 and found == {error}, run.stderr)
+        answer = "let Ok(answer) = shared.hand_over().check(0, [1]) else { return };\n"
+        attempt("what a device wrote can be copied", "shared.write(0, &[0]);\n" + answer + "let mut shared = answer.take([(0, out)]); shared.write(0, &[0]);")
+        attempt("and not read before it has answered", "shared.copy(0, out);", "E0624")
+        attempt("nor while it is at work", "shared.hand_over().take([(0, out)]);", "E0599")
+        attempt("nor twice", answer + "answer.take([(0, &mut *out)]); answer.take([(0, out)]);", "E0382")
+        attempt("nor used where it is", answer + "let _ = answer.0;", "E0616")
+        attempt("nor its place be found out", "let _ = shared.base;", "E0616")
+        attempt("nothing is written there while the device is at work", "let _waiting = shared.hand_over(); shared.write(0, &[0]);", "E0382")
+
+@part
 def apps():
     vm = VM()
     out = vm.run("drive", "y"); check("no drive is explained", "no disk drive" in out, out); vm.run("stop disk", "y")
@@ -113,6 +135,10 @@ def saving():
     out = vm.run("stop desk", "n"); check("nobody loses it without being told", "saved in the examples is gone" in out and "was stopped" not in out, out)
     vm.run("stop desk", "y"); out = vm.run("show Letters/hello.txt"); check("then the first text is back", "Dear reader," in out and "Hi!" not in out, out)
     vm.send("edit Letters/hello.txt\r"); vm.shows(r"\ADear"); vm.send("A\x13"); shows("and saving works again", r"\AADear[\s\S]*^Saved\.$"); leave()
+    vm.crash("desk"); out = vm.run("show Letters/hello.txt")
+    check("if the desk crashes, the shell says what is lost", "desk had stopped, so I'm starting it again" in out and "saved in the examples is gone" in out and "Dear reader," in out and "ADear" not in out, out)
+    out = vm.run("status"); check("and the reader is a new one too", out.count("desk") == 1 and out.count("samples") == 1, out)
+    vm.send("edit Letters/hello.txt\r"); vm.shows(r"\ADear"); vm.send("B\x13"); shows("and saving works after that", r"\ABDear[\s\S]*^Saved\.$"); leave()
     out = vm.run("snoop-change Welcome.txt"); check("an app that takes 'change' can do no more with Welcome.txt", "no more than I was given" in out and "failed" not in out, out)
     # Each of these leaves a text that was begun and never saved. None may stay behind.
     rounds = []
@@ -138,6 +164,19 @@ def services():
     check("the service still answers", re.search(r"1 +Call Mum", vm.run("note")))
     out = vm.run("stop notebook", "y"); check("a service can be stopped", "notebook was stopped" in out, out)
     check("and starts again, empty", "You have no notes" in vm.run("note")); vm.close()
+
+@part
+def crashes():
+    "A service that crashes is started again the next time that it's needed."
+    vm = VM(); vm.run("note Buy milk", "y"); out = vm.run("note"); check("a service works before it crashes", "Buy milk" in out, out)
+    for again in ("", " again"):
+        vm.crash("notebook"); out = vm.run("note")
+        check(f"a service that crashed is started{again}, and the shell says so", "notebook had stopped, so I'm starting it again" in out and "What it held in memory is gone" in out, out)
+        check("it starts empty", "You have no notes" in out and "Buy milk" not in out, out)
+        out = vm.run("note Call Mum"); check("it works as before, and nothing more is said", out == "Noted.", out)
+        out = vm.run("note"); check("and remembers between runs", re.search(r"1 +Call Mum$", out) and "had stopped" not in out, out)
+        out = vm.run("status"); check("there is one of it", len(re.findall(r"notebook +waiting for work", out)) == 1 and out.count("notebook") == 1, out)
+    check("nothing else was affected", "Hello!" in vm.run("hello")); vm.close()
 
 @part
 def attacks():

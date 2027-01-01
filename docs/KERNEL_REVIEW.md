@@ -6,9 +6,8 @@ an attack app did it, in QEMU 11.2 with KVM, on a copy of the kernel. "Read" mea
 follows from the code and nobody has tried it.
 
 **Everything under "Redo" and "Fix" has been done since,** and `tests/run.py` attacks
-or checks each of them. One thing under "Fix" is left: memory shared with a device
-is still read as if nobody else could change it. DESIGN.md says how it works now, and
-STATUS.md what is still weak.
+or checks each of them. The last was memory shared with a device, on 2027-01-01.
+DESIGN.md says how it works now, and STATUS.md what is still weak.
 
 ## Keep
 

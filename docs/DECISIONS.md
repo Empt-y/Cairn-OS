@@ -103,6 +103,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | `samples` may have 16 MB, instead of 4 | It keeps what was saved, and a new text beside the old one |
 | 2027-01-01 | `edit` without a name still opens the practice text | You can try the keys without touching a file |
 | 2027-01-01 | GitHub runs the build, `tests/run.py` and `tests/no_c.py` on every push, on Ubuntu 26.04 with KVM | A mistake shows before it is merged. The QEMU 8.2 of Ubuntu 24.04 can't imitate x2APIC, and two checks failed with it |
+| 2027-01-01 | The tests crash a service from outside, by spoiling its code through QEMU's debugger | No app can crash `notebook`, and a way to do so shouldn't be built into Cairn only for a test |
+| 2027-01-01 | A driver gets memory that it shares with a device back only with the answer, and what is in it only as one copy | The old interface copied too, but a driver could read before the answer, or check one copy and use another. Types cost nothing while it runs, and need no new unsafe code |
 
 ## Third-party crates
 

@@ -27,7 +27,8 @@ const FLUSH: u32 = 4;
 const READ_ONLY: u32 = 1 << 5;
 const HAS_FLUSH: u32 = 1 << 9;
 
-pub struct Drive { queue: Notify, memory: Shared, sectors: u64, features: u32, sent: u16, silent: bool }
+/// `memory` is gone once the drive didn't answer: then the drive may still be using it.
+pub struct Drive { queue: Notify, memory: Option<Shared>, sectors: u64, features: u32, sent: u16 }
 struct Notify { registers: Registers, offset: usize }
 
 /// One of the places that the device's description points to.
@@ -102,7 +103,7 @@ impl Drive {
             return Err(Error::BadRequest);
         }
 
-        let memory = disk.share(1 + MOST)?;
+        let mut memory = disk.share(1 + MOST)?;
         r.write16(c + 22, 0);
         if r.read16(c + 24) < QUEUE {
             return Err(Error::BadRequest);
@@ -118,7 +119,7 @@ impl Drive {
         r.write16(c + 28, 1);
         r.write8(status, 1 | 2 | 8 | 4);
         let sectors = r.read32(about.offset) as u64 | (r.read32(about.offset + 4) as u64) << 32;
-        Ok(Drive { queue: Notify { registers: r, offset }, memory, sectors, features, sent: 0, silent: false })
+        Ok(Drive { queue: Notify { registers: r, offset }, memory: Some(memory), sectors, features, sent: 0 })
     }
 
     /// How many blocks it holds.
@@ -128,7 +129,7 @@ impl Drive {
     /// It didn't answer once, so nothing is asked any more: its answer could still come, in
     /// the middle of a later one.
     pub fn is_silent(&self) -> bool {
-        self.silent
+        self.memory.is_none()
     }
     /// How many blocks these bytes are, if the drive has them all from `block` on.
     fn count(&self, block: u64, length: usize) -> Result<usize, &'static str> {
@@ -144,9 +145,8 @@ impl Drive {
     /// Read from this block on until `out` is full. It has to be 1 to `MOST` blocks long.
     pub fn read(&mut self, block: u64, out: &mut [u8]) -> Result<(), &'static str> {
         let count = self.count(block, out.len())?;
-        self.read_to(block, self.memory.address(BLOCK), count)?;
-        self.memory.read(BLOCK, out);
-        Ok(())
+        let address = self.memory.as_ref().ok_or(SILENT)?.address(BLOCK);
+        self.request(READ, block, address, count, out)
     }
     /// Write 1 to `MOST` blocks from this one on. If that fails, each of them may hold the old
     /// bytes, the new ones, or some of both.
@@ -155,62 +155,63 @@ impl Drive {
         if self.features & READ_ONLY != 0 {
             return Err("the drive can't be written");
         }
-        // After a silence the drive may still be reading from there.
-        if self.silent {
-            return Err(SILENT);
-        }
-        self.memory.write(BLOCK, data);
-        self.request(WRITE, block, self.memory.address(BLOCK), count)
+        let memory = self.memory.as_mut().ok_or(SILENT)?;
+        memory.write(BLOCK, data);
+        let address = memory.address(BLOCK);
+        self.request(WRITE, block, address, count, &mut [])
     }
     /// All that was written before is safe when this returns without an error.
     pub fn flush(&mut self) -> Result<(), &'static str> {
         // Without this, the drive promises that whatever it answered is safe already.
         if self.features & HAS_FLUSH == 0 {
-            return if self.silent { Err(SILENT) } else { Ok(()) };
+            return if self.is_silent() { Err(SILENT) } else { Ok(()) };
         }
-        self.request(FLUSH, 0, 0, 0)
+        self.request(FLUSH, 0, 0, 0, &mut [])
     }
     /// Have the drive put blocks at an address, as the drive knows it.
     pub fn read_to(&mut self, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
-        self.request(READ, block, address, count)
+        self.request(READ, block, address, count, &mut [])
     }
-    fn request(&mut self, kind: u32, block: u64, address: u64, count: usize) -> Result<(), &'static str> {
-        if self.silent {
-            return Err(SILENT);
-        }
+    /// `out` is for what the drive has put where our data goes. It means something only if this
+    /// returns without an error.
+    fn request(&mut self, kind: u32, block: u64, address: u64, count: usize, out: &mut [u8]) -> Result<(), &'static str> {
+        // It only comes back with an answer.
+        let mut memory = self.memory.take().ok_or(SILENT)?;
         let mut header = [0; 16];
         header[..4].copy_from_slice(&kind.to_le_bytes());
         header[8..].copy_from_slice(&(block * (BLOCK / SECTOR) as u64).to_le_bytes());
-        self.memory.write(HEADER, &header);
-        self.memory.write(STATUS, &[0xFF]);
+        memory.write(HEADER, &header);
+        memory.write(STATUS, &[0xFF]);
         // Three parts: our request, the data or room for it, and room for the outcome. A flush
         // has no data. Flags: 1 = there is a next one, 2 = the device writes it.
         for (i, (at, length, flags, next)) in [
-            (self.memory.address(HEADER), 16, 1, if count == 0 { 2 } else { 1 }),
+            (memory.address(HEADER), 16, 1, if count == 0 { 2 } else { 1 }),
             (address, (count * BLOCK) as u32, if kind == READ { 1 | 2 } else { 1 }, 2),
-            (self.memory.address(STATUS), 1, 2, 0u16),
+            (memory.address(STATUS), 1, 2, 0u16),
         ].into_iter().enumerate() {
             let mut d = [0; 16];
             d[..8].copy_from_slice(&at.to_le_bytes());
             d[8..12].copy_from_slice(&u32::to_le_bytes(length));
             d[12..14].copy_from_slice(&u16::to_le_bytes(flags));
             d[14..].copy_from_slice(&next.to_le_bytes());
-            self.memory.write(DESCRIPTORS + i * 16, &d);
+            memory.write(DESCRIPTORS + i * 16, &d);
         }
-        self.memory.write(AVAILABLE + 4 + (self.sent % QUEUE) as usize * 2, &[0, 0]);
+        memory.write(AVAILABLE + 4 + (self.sent % QUEUE) as usize * 2, &[0, 0]);
         self.sent = self.sent.wrapping_add(1);
-        self.memory.write(AVAILABLE + 2, &self.sent.to_le_bytes());
+        memory.write(AVAILABLE + 2, &self.sent.to_le_bytes());
+        let mut waiting = memory.hand_over();
         self.queue.registers.write16(self.queue.offset, 0);
 
         // Give others a turn while it works, and give up after some seconds.
         for tries in 0..22_500 {
-            let mut done = [0; 2];
-            self.memory.read(USED + 2, &mut done);
-            if u16::from_le_bytes(done) == self.sent {
-                let mut status = [0];
-                self.memory.read(STATUS, &mut status);
-                return if status[0] == 0 { Ok(()) } else { Err("the drive reported an error") };
-            }
+            waiting = match waiting.check(USED + 2, self.sent.to_le_bytes()) {
+                Ok(answered) => {
+                    let mut status = [0];
+                    self.memory = Some(answered.take([(STATUS, &mut status), (BLOCK, out)]));
+                    return if status[0] == 0 { Ok(()) } else { Err("the drive reported an error") };
+                }
+                Err(waiting) => waiting,
+            };
             // Most answers come soon, and after a pause it may be long until our next turn.
             match tries {
                 0..20_000 => core::hint::spin_loop(),
@@ -218,7 +219,6 @@ impl Drive {
                 _ => sleep(10),
             }
         }
-        self.silent = true;
         Err(SILENT)
     }
 }

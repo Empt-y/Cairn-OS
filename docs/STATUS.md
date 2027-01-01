@@ -74,8 +74,7 @@ tests. The kernel doesn't make any yet.
 - `edit` can only save over the file that it opened. There is no way to save under another name, or to
   make a new file. So if somebody else has changed it meanwhile, what you typed can't be saved.
 - A sample that was saved keeps its old date, since `samples` has no clock.
-- If `desk` crashes, the shell ends the reader too, and what was saved in the samples is gone. That
-  path wasn't tried in a running system, only stopping `desk` by hand was.
+- If `desk` crashes, the shell ends the reader too, and what was saved in the samples is gone.
 - The rule that a drive has to confirm its reset is untested: QEMU's always does.
 - **A rogue driver can reset the machine under QEMU 8.2**, by having its device send an
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
@@ -120,9 +119,9 @@ tests. The kernel doesn't make any yet.
   on a real PC.
 - The first time that a device is used, one page is kept for its bus for good.
 - The rules for turns are tested, not proved.
-- Memory shared with a device is read as if nobody else could change it. The disk driver
-  copies what it needs first, but nothing makes it.
-- A service's restart after a crash was tested by hand, not in `tests/run.py`.
+- No test has a device that changes its answer while it is being read, since QEMU's doesn't. What
+  is tested is that a driver which looks twice, or without copying, doesn't compile.
+- A service's restart after a crash is tested with `notebook` and `desk` only (`tests/run.py crashes saving`).
 - Any app with the screen can imitate the shell's messages, and could keep writing
   after it was started in the background.
 - A serious bug in the kernel could switch off memory protection. The guard
