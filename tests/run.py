@@ -263,13 +263,15 @@ def files():
     check("examples are called examples", "not your disk" in out, out)
     out = vm.run("show Letters/hello.txt"); check("a text is shown", "Dear reader," in out and "yet: ??." in out and "file itself is fine" in out, out)
     check("with its accents", *vm.shows("Cairn can show these: ä, é, Ж and €\\. It can't show these yet: \\?\\?\\."))
-    vm.run("show Letters/wide.txt"); now = "\n".join(vm.letters())
+    # The serial port gets the prompt before the screen has the last of it, so `shows` has to wait for that.
+    vm.run("show Letters/wide.txt")
     wide = ["Ж" * 78, "Ж" * 22, " ".join(["слово"] * 13), " ".join(["слово"] * 7), "é   b"]
-    check("long lines break between letters", vm.look("\n".join(wide)) in now, now)
+    check("long lines break between letters", *vm.shows(re.escape(vm.look("\n".join(wide)))))
     texts = f"{ROOT}/apps/samples/letters"
     for name in ("islenska.txt", "ellinika.txt", "ukrainska.txt"):
-        out = vm.run(f"show Letters/Languages/{name}"); now = "\n".join(vm.letters()); text = open(f"{texts}/{name}", encoding="utf-8").read()
-        check(f"{name} is shown to its end", vm.look("\n".join(text.rstrip().split("\n")[-9:])) in now and "file itself is fine" not in out, now)
+        out = vm.run(f"show Letters/Languages/{name}"); text = open(f"{texts}/{name}", encoding="utf-8").read()
+        found, now = vm.shows(re.escape(vm.look("\n".join(text.rstrip().split("\n")[-9:]))))
+        check(f"{name} is shown to its end", found and "file itself is fine" not in out, now)
     vm.send("show Letters/long.txt\r"); vm.until(r"q to stop$"); vm.send(" "); second = vm.until(r"q to stop$"); vm.send("q"); vm.until()
     check("a long one comes in pages", "00021 is" in second and "00040 is" in second and "00041" not in second, second)
     out = vm.run("about Photos/my dog.jpg"); check("a name can have spaces", "A file of 2.3 MB (2500000 bytes)" in out and "December 2026" in out, out)

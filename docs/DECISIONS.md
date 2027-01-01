@@ -102,6 +102,7 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | `desk` keeps no reports for later | An answer reaches the editor unless that has ended, and then nobody is left to ask |
 | 2027-01-01 | `samples` may have 16 MB, instead of 4 | It keeps what was saved, and a new text beside the old one |
 | 2027-01-01 | `edit` without a name still opens the practice text | You can try the keys without touching a file |
+| 2027-01-01 | GitHub runs the build, `tests/run.py` and `tests/no_c.py` on every push, on Ubuntu 26.04 with KVM | A mistake shows before it is merged. The QEMU 8.2 of Ubuntu 24.04 can't imitate x2APIC, and two checks failed with it |
 
 ## Third-party crates
 
