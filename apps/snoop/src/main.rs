@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::{files::{rights, Kind, Place, Problem, Trouble, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
+use rt::{files::{rights, Kind, Place, Problem, Question, Trouble, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
 rt::app!(main);
 
 fn main(mut app: App) {
@@ -16,16 +16,24 @@ fn main(mut app: App) {
     check("it isn't given all files, though it asks for them", app.line("files").is_none() && app.line("tree").is_none());
     let refused = |r: Result<(), Trouble>, why| r == Err(Trouble::Problem(why));
     // With less than a folder: only what goes with that.
-    for (what, mine) in [("names", rights::LIST), ("file", rights::READ), ("about", 0)] {
+    for (what, mine) in [("names", rights::LIST), ("file", rights::READ), ("change", rights::READ | rights::CHANGE), ("about", 0)] {
         let Some(place) = app.line(what).map(Place::from) else { continue };
         let no = |r| refused(r, Problem::NotAllowed);
         check("what it is can be seen", place.about().is_ok());
         for right in [rights::READ, rights::LIST, rights::OPEN] {
             let handed = place.hand(right).map(|_| ());
-            check("only the right that was given can be passed on", if right == mine { handed.is_ok() } else { no(handed) });
+            check("only the right that was given can be passed on", if right & mine != 0 { handed.is_ok() } else { no(handed) });
         }
         check("nor all of them", no(place.hand(rights::ALL).map(|_| ())));
-        check("it can't be read", mine == rights::READ || no(place.read(0, 100).map(|_| ())));
+        check("it can't be read", mine & rights::READ != 0 || no(place.read(0, 100).map(|_| ())));
+        let begin = Question::Begin { base: 1, edits: 1, length: 1 }.write();
+        let may_save = |place: &Place| place.line().ask(&begin).map(|a| a.first().copied());
+        let can = mine & rights::CHANGE != 0;
+        check("only who may change it can save", may_save(&place) == Ok(Some(if can { 0 } else { Problem::NotAllowed as u8 })));
+        check("nor can the right to change it be had", can || no(place.hand(rights::READ | rights::CHANGE).map(|_| ())));
+        if let Ok((reader, _)) = place.hand(mine & rights::READ) {
+            check("who only reads can't save", may_save(&reader) == Ok(Some(Problem::NotAllowed as u8)));
+        }
         check("it can't be listed", mine == rights::LIST || no(place.list(false, |_| true).map(|_| ())));
         let mut first = String::from("x");
         let _ = place.list(false, |e| { first = e.name; false });

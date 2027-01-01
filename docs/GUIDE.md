@@ -12,7 +12,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 
 ### Not yet — and known weak spots
 
-- **No saving:** Nothing is saved to disk yet. Notes live only in memory until you turn Cairn off.
+- **No saving to disk:** You can change the built-in sample files with `edit`, but only until Cairn restarts. Notes live only in memory until you turn Cairn off.
 - **No real PC yet:** It has never run on a real PC. There is no USB keyboard driver (it needs a PS/2-style keyboard, or a serial port in Hyper-V) and only the UK keyboard layout works.
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
@@ -113,7 +113,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 - **`guess`** — plays a number-guessing game from 1 to 100 (`Higher.`, `Lower.`, `That's it!`). Example: `guess`
 - **`files`** — shows what is inside a folder (names, sizes, and types, up to 5,000 entries or 1 MB of names). It cannot open any file. Examples: `files`, `files Photos`
 - **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows letters that Cairn doesn't have as `?`. Example: `show Letters/hello.txt`
-- **`edit`** — an editor to try out. It opens a practice text, **not your files, and keeps nothing**. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if you changed something. `Ctrl+C` stops at once. Example: `edit`
+- **`edit`** — changes a text file, up to 1 MB. `Ctrl+S` saves. With the built-in sample files, what you save is there until Cairn restarts or you stop `samples` or `desk`; files on a disk can't be changed yet. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if something isn't saved. `Ctrl+C` stops at once, without saving. Without a name, it opens a practice text and keeps nothing. Examples: `edit Letters/hello.txt`, `edit`
 - **`about`** — shows whether something is a file, folder, or link, its size, its change date (Greenwich time), and where a link leads, without reading the file. Examples: `about Photos/cat.jpg`, `about Photos/best`
 - **`check`** — reads every file inside a folder (up to 36 levels deep, 10,000 folders, 64 GB per file). It prints a line for each file with a **checksum** (a number calculated from the file's bytes, which you can compare with a copy elsewhere). The last lines say whether everything could be read. Examples: `check Letters`, `check /`. With the sample files, `check /` is meant to end with red lines: one file there is damaged on purpose, and one folder contains itself. On a large disk, check one folder at a time, since you can't scroll back.
 - **`note`** — keeps up to 500 short notes (1 to 1,000 characters each) in memory using the `notebook` service. Notes disappear when Cairn restarts or you run `stop notebook`. Examples: `note buy milk`, `note`, `note remove 1`
@@ -122,7 +122,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 
 Background services (`desk`, `samples` or `library`, `notebook`, `disk`) start automatically when needed. Typing their name tells you: `NAME works for other apps. It starts by itself when one needs it.`
 
-**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop` (also as `snoop-names`, `snoop-file` and `snoop-about`), `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
+**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop` (also as `snoop-names`, `snoop-file`, `snoop-change` and `snoop-about`), `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
 
 ---
 
@@ -157,6 +157,7 @@ If you built Cairn from the open source code, it always shows its built-in sampl
 - **`about`** can see only size, date, and link target — not file contents or folder listings.
 - **`files`** can list one folder's names, sizes, and dates — it cannot open any file.
 - **`show`** can read only the one file you named.
+- **`edit`** can read and change only the one file you named. Nothing changes before you press `Ctrl+S`.
 - **`check`** can read inside the folder you named (downward only).
 - **No climbing up, no following links:** An app cannot leave its folder, and Cairn never follows symbolic links (`Cairn doesn't follow links`).
 - **Permissions end with the app:** When a foreground app finishes, its file connections are closed. For background apps (or if the file service is busy), permissions are taken back at your next command.

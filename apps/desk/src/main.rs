@@ -9,6 +9,7 @@ rt::app!(main);
 
 fn main(mut app: App) {
     if let Some(tree) = app.line("tree") {
-        files::serve(&tree);
+        // The shell counts the services that it starts.
+        files::serve(&tree, app.argument.parse().unwrap_or(0));
     }
 }

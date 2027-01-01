@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-use rt::alloc::{format, string::String, vec, vec::Vec};
+use rt::alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use rt::{files::{serve_tree, About, Kind, Problem, Seen, State, Tree}, App};
 rt::app!(main);
 
@@ -11,9 +11,12 @@ rt::app!(main);
 const UNUSABLE: u64 = u64::MAX;
 const LOST: u64 = u64::MAX - 1;
 enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u64), Link(&'static str), Damaged,
+    /// Somebody saved this. It lasts for as long as this service runs.
+    Saved(Vec<u8>),
     /// It is found only after so many questions, like something behind damage on a disk.
     Hidden(&'static str, u32) }
-struct Samples(Vec<Node>);
+/// The files, and for each that was saved, its version. All others have the first.
+struct Samples(Vec<Node>, BTreeMap<u64, u64>);
 
 const WELCOME: &str = "Welcome to Cairn!
 
@@ -27,6 +30,7 @@ the app read that one file, and nothing else.
     files Photos     what is in the folder Photos
     show NAME        shows a text
     about NAME       says how large and how old something is
+    edit NAME        changes a text. Ctrl+S saves, until Cairn restarts
 ";
 const LETTER: &str = "Dear reader,
 
@@ -79,7 +83,7 @@ const LANGUAGES: [(&str, &str); 33] = [
 ];
 
 fn main(_: App) {
-    let mut s = Samples(vec![Node::Folder(Vec::new())]);
+    let mut s = Samples(vec![Node::Folder(Vec::new())], BTreeMap::new());
     s.add(0, "Welcome.txt", Node::Text(WELCOME));
     let letters = s.add(0, "Letters", Node::Folder(Vec::new()));
     s.add(letters, "hello.txt", Node::Text(LETTER));
@@ -160,6 +164,7 @@ impl Tree for Samples {
     fn about(&mut self, id: u64) -> Result<About, Problem> {
         let size = match self.node(id)? {
             Node::Text(text) | Node::Hidden(text, _) => text.len() as u64,
+            Node::Saved(bytes) => bytes.len() as u64,
             Node::Lines(n) => n * LINE,
             Node::Bytes(n) => *n,
             Node::Folder(_) | Node::Link(_) => 0,
@@ -197,6 +202,7 @@ impl Tree for Samples {
             let at = offset + i as u64;
             *byte = match node {
                 Node::Text(text) | Node::Hidden(text, _) => text.as_bytes()[at as usize],
+                Node::Saved(bytes) => bytes[at as usize],
                 Node::Lines(_) => match (at % LINE, at / LINE + 1) {
                     (39, _) => b'\n',
                     (n @ 0..=4, line) => b'0' + (line / 10u64.pow(4 - n as u32) % 10) as u8,
@@ -206,5 +212,18 @@ impl Tree for Samples {
             };
         }
         Ok(length)
+    }
+    fn revision(&mut self, id: u64) -> Result<u64, Problem> {
+        match self.node(id)? {
+            Node::Folder(_) | Node::Link(_) => Err(Problem::NotAFile),
+            Node::Damaged => Err(Problem::Damaged),
+            _ => Ok(self.1.get(&id).copied().unwrap_or(1)),
+        }
+    }
+    fn replace(&mut self, id: u64, bytes: Vec<u8>) -> Result<u64, Problem> {
+        let revision = self.revision(id)? + 1;
+        self.0[id as usize] = Node::Saved(bytes);
+        self.1.insert(id, revision);
+        Ok(revision)
     }
 }

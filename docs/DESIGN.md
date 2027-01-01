@@ -99,9 +99,14 @@ can't look around: it has the one line that it was given, and no request takes a
   there is no question about it. The shell finds the file, and hands over a line to it. An app
   that names nothing gets nothing. One that is to have the whole disk gets it only after a
   question, every time.
-- **What an app takes is in its listing:** a `file`, a `folder` with all that is in it, the
+- **What an app takes is in its listing:** a `file`, a file that it may also `change`, a `folder` with all that is in it, the
   `names` in a folder without their contents, or only what something is (`about`). `apps` shows
   this in words. The shell holds the only line to all files, and gives that to nobody.
+- **Saving replaces the whole file, or nothing.** An app that may change a file sends all of the new
+  text and the version that it is based on. `desk` passes it on to whoever has the files, by the rules in
+  `finish`. If the file is another version by then, nothing is saved. An app only says "saved" when that
+  was confirmed, and says so if nobody can know. The right to change a file is for that one file,
+  and no folder gives it. `desk` checks it, which is tested and not proved.
 - **Three rules are proved** (see `rattle/README.md`). They are in the crate `permits`, which knows
   neither names nor disks: each line has its rights (read, list, open); whoever passes it on can
   give fewer but never more; and all that was opened from what an app was given is one account.

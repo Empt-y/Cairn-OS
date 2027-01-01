@@ -92,6 +92,37 @@ def edit():
     found, now = vm.shows(r"Hello!"); check("in plain letters again", found and "practice text" not in now, now); vm.close()
 
 @part
+def saving():
+    "What `edit` saves is there afterwards. The files are the samples, which only have memory."
+    vm = VM()
+    def shows(name, pattern): check(name, *vm.shows(pattern))
+    def leave(answer=""): vm.send("\x11"); answer and vm.shows(r"^Leave without") and vm.send(answer); return vm.until(r"> $")
+    vm.send("edit Letters/hello.txt\r"); shows("edit opens the file that was named", r"\ADear reader,$[\s\S]*^Ctrl\+S save")
+    vm.send("Hi! "); vm.shows(r"\AHi! Dear"); vm.send("\x13"); shows("Ctrl+S saves it", r"\AHi! Dear reader,$[\s\S]*^Saved\.$[\s\S]*^Line 1 Col 5  not changed")
+    out = leave(); check("leaving says what became of it, and how long it lasts", "Your changes are saved." in out and "gone when Cairn restarts" in out, out)
+    out = vm.run("show Letters/hello.txt"); check("another app sees what was saved", "Hi! Dear reader," in out and "Yours," in out, out)
+    check("and so does its size", "107 bytes" in vm.run("about Letters/hello.txt"), vm.run("about Letters/hello.txt"))
+    vm.send("edit Letters/hello.txt\r"); shows("it is there when the file is opened again", r"\AHi! Dear reader,$")
+    vm.keys("x", "ctrl-s"); shows("a real keyboard can save too", r"\AxHi! Dear[\s\S]*^Saved\.$")
+    vm.send("y"); vm.shows(r"\AxyHi!"); out = leave("y"); check("what wasn't saved is said to be lost", "last changes were not saved" in out, out)
+    out = vm.run("show Letters/hello.txt"); check("and only that", "xHi! Dear" in out and "xyHi" not in out, out)
+    vm.send("edit Letters/long.txt\r"); vm.shows(r"\A00001 is"); vm.send("# \x13"); vm.shows("^Saved"); leave(); out = vm.run("about Letters/long.txt")
+    check("a long file is saved whole", "(12002 bytes)" in out, out)
+    for command, text in {"edit Photos": "is a folder", "edit Letters/helo.txt": "Did you mean .*Letters/hello.txt", "edit Odd/broken.txt": "damaged", "edit Photos/my dog.jpg": "larger than this version", "start edit Welcome.txt": "needs the keyboard"}.items():
+        out = vm.run(command); check(f"'{command}' is explained", re.search(text, out), out)
+    out = vm.run("stop desk", "n"); check("nobody loses it without being told", "saved in the examples is gone" in out and "was stopped" not in out, out)
+    vm.run("stop desk", "y"); out = vm.run("show Letters/hello.txt"); check("then the first text is back", "Dear reader," in out and "Hi!" not in out, out)
+    vm.send("edit Letters/hello.txt\r"); vm.shows(r"\ADear"); vm.send("A\x13"); shows("and saving works again", r"\AADear[\s\S]*^Saved\.$"); leave()
+    out = vm.run("snoop-change Welcome.txt"); check("an app that takes 'change' can do no more with Welcome.txt", "no more than I was given" in out and "failed" not in out, out)
+    # Each of these leaves a text that was begun and never saved. None may stay behind.
+    rounds = []
+    for _ in range(3):
+        for _ in range(8): vm.run("snoop-change Welcome.txt")
+        rounds.append(numbers(vm))
+    check("and leaves nothing behind", rounds[1] and rounds[1] == rounds[2], rounds)
+    check("the file is as it was", "Welcome to Cairn!" in vm.run("show Welcome.txt")); vm.close()
+
+@part
 def services():
     vm = VM()
     out = vm.run("note", "n"); check("a service can be refused", "wasn't allowed" in out and "notebook" not in vm.run("status"), out)

@@ -1,7 +1,8 @@
-//! Exercise the real practice app with no runtime, files or devices.
+//! Exercise the real app with no runtime or devices. Its files go through the real desk and the
+//! real side that stores them, without the lines between.
 extern crate self as rt;
 use abi::row;
-use editor::{QUIT, REDO, UNDO};
+use editor::{QUIT, REDO, SAVE, UNDO};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -54,6 +55,153 @@ pub struct App {
     pub screen: Option<Screen>,
     pub keyboard: Option<Keyboard>,
     pub argument: String,
+    pub file: Option<Line>,
+}
+impl App {
+    fn line(&mut self, name: &str) -> Option<Line> {
+        self.file.take().filter(|_| name == "change")
+    }
+}
+pub struct Line(Service, u64);
+
+/// What rt::files is to an app.
+pub mod files {
+    pub use filing::*;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Trouble {
+        Problem(Problem),
+        Gone,
+    }
+    impl From<Problem> for Trouble {
+        fn from(problem: Problem) -> Self {
+            Trouble::Problem(problem)
+        }
+    }
+    impl Trouble {
+        pub fn meaning(self) -> &'static str {
+            match self {
+                Trouble::Problem(p) => p.meaning(),
+                Trouble::Gone => "gone",
+            }
+        }
+    }
+    pub struct Place(super::Line);
+    impl From<super::Line> for Place {
+        fn from(line: super::Line) -> Self {
+            Place(line)
+        }
+    }
+    impl Place {
+        fn ask(&self, q: Question) -> Result<Vec<u8>, Trouble> {
+            let mut s = self.0 .0.borrow_mut();
+            if s.gone {
+                return Err(Trouble::Gone);
+            }
+            let Reply::Say(answer) = s.ask(self.0 .1, q) else { panic!("a line") };
+            if s.gone {
+                return Err(Trouble::Gone);
+            }
+            Ok(Answer::split(&answer).map_err(Trouble::Problem)?.to_vec())
+        }
+        pub fn load(&self, each: impl FnMut(&[u8])) -> Result<u64, Trouble> {
+            client::load(|q| self.ask(q), each)
+        }
+        pub fn save<'a>(
+            &self,
+            base: u64,
+            edits: u64,
+            length: usize,
+            pieces: impl Iterator<Item = &'a [u8]>,
+        ) -> client::Outcome<Trouble> {
+            client::save(|q| self.ask(q), base, edits, length, pieces)
+        }
+    }
+}
+
+type Service = std::rc::Rc<RefCell<Files>>;
+/// One folder with one file.
+pub struct Files {
+    desk: filing::Desk,
+    storing: filing::Storing,
+    tree: OneFile,
+    top: u64,
+    gone: bool,
+    /// The service ends while it is asked to finish a save.
+    ends_at_finish: bool,
+}
+struct OneFile {
+    bytes: Vec<u8>,
+    revision: u64,
+    fails: bool,
+}
+use filing::{About, Kind, Problem, Question, Reply, Seen, Tree};
+impl Tree for OneFile {
+    fn top(&self) -> u64 {
+        0
+    }
+    fn about(&mut self, id: u64) -> Result<About, Problem> {
+        let kind = if id == 0 { Kind::Folder } else { Kind::File };
+        Ok(About { kind, size: self.bytes.len() as u64, changed: 0 })
+    }
+    fn target(&mut self, _: u64) -> Result<String, Problem> {
+        Err(Problem::NotFound)
+    }
+    fn list(&mut self, _: u64, _: u64, _: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+        Ok(())
+    }
+    fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> {
+        Ok(1)
+    }
+    fn read(&mut self, _: u64, offset: u64, out: &mut [u8]) -> Result<usize, Problem> {
+        let rest = &self.bytes[self.bytes.len().min(offset as usize)..];
+        let n = rest.len().min(out.len());
+        out[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+    fn revision(&mut self, _: u64) -> Result<u64, Problem> {
+        Ok(self.revision)
+    }
+    fn replace(&mut self, _: u64, bytes: Vec<u8>) -> Result<u64, Problem> {
+        if self.fails {
+            return Err(Problem::Drive);
+        }
+        self.revision += 1;
+        self.bytes = bytes;
+        Ok(self.revision)
+    }
+}
+impl Files {
+    fn new(bytes: &[u8]) -> Service {
+        let mut desk = filing::Desk::with_saving(1);
+        let top = desk.top(0).unwrap();
+        let tree = OneFile { bytes: bytes.to_vec(), revision: 5, fails: false };
+        std::rc::Rc::new(RefCell::new(Files {
+            desk,
+            storing: filing::Storing::default(),
+            tree,
+            top,
+            gone: false,
+            ends_at_finish: false,
+        }))
+    }
+    fn ask(&mut self, line: u64, q: Question) -> Reply {
+        self.gone |= self.ends_at_finish && matches!(q, Question::Finish { .. });
+        self.desk.ask(&mut |q| self.storing.answer(&mut self.tree, q), line, &q.write())
+    }
+    /// What the shell does when a file is named.
+    fn hand(&mut self) -> u64 {
+        let Reply::Line(_, file) = self.ask(self.top, Question::Open("a")) else { panic!() };
+        let rights = filing::Takes::Change.rights();
+        let Reply::Line(_, line) = self.ask(file, Question::Hand { rights }) else { panic!() };
+        line
+    }
+}
+/// Start edit with the file, as the shell does, and end it again.
+fn edit(files: &Service, keys: &[u8]) -> Device {
+    let line = files.borrow_mut().hand();
+    let d = started("a", keys, Change::None, Some(Line(files.clone(), line)), 16);
+    files.borrow_mut().desk.dropped(line);
+    d
 }
 impl Keyboard {
     fn key(&self) -> Result<u8, ()> {
@@ -122,9 +270,13 @@ fn run(visible: bool, arg: &str, keys: &[u8]) -> Device {
 }
 
 fn changed_screen(visible: bool, arg: &str, keys: &[u8], change: Change) -> Device {
+    started(arg, keys, change, None, if visible { 16 } else { 0 })
+}
+
+fn started(arg: &str, keys: &[u8], change: Change, file: Option<Line>, rows: usize) -> Device {
     let s = std::rc::Rc::new(RefCell::new(Device {
         keys: keys.iter().copied().collect(),
-        screen: vec![String::new(); if visible { 16 } else { 0 }],
+        screen: vec![String::new(); rows],
         change,
         width: 80,
         revision: 100,
@@ -134,6 +286,7 @@ fn changed_screen(visible: bool, arg: &str, keys: &[u8], change: Change) -> Devi
         screen: Some(Screen(s.clone())),
         keyboard: Some(Keyboard(s.clone())),
         argument: arg.into(),
+        file,
     });
     s.take()
 }
@@ -161,7 +314,7 @@ fn no_screen_or_file_argument() {
     assert_eq!(headless.output, "Edit needs a screen.\n");
     assert_eq!(headless.row_count, 0);
     let arg = run(true, "hello", &[]);
-    assert_eq!(arg.output, "Edit cannot open files yet.\n");
+    assert_eq!(arg.output, "Edit was not given a file.\n");
     assert_eq!(arg.row_count, 0);
 }
 
@@ -236,4 +389,71 @@ fn keep_text_and_history_across_twenty_spoiled_keys() {
         assert!(d.reads[27].1[15].starts_with("Line 1 Col 1  not changed"));
         assert!(d.screen[0].starts_with("XZThis"));
     }
+}
+
+#[test]
+fn a_saved_text_is_there_when_the_file_is_opened_again() {
+    let files = Files::new(b"one\r\n\xff two");
+    let d = edit(&files, &[b'X', SAVE, b'Y', SAVE, SAVE, QUIT, b'!']);
+    assert_eq!(d.keys, VecDeque::from([b'!']));
+    assert_eq!(d.output, "Your changes are saved.\n");
+    assert_eq!(files.borrow().tree.bytes, b"XYone\r\n\xff two");
+    assert_eq!(files.borrow().tree.revision, 7, "nothing is saved twice");
+    assert_eq!(d.messages.iter().filter(|m| m.starts_with("Saved.")).count(), 2);
+    assert!(d.messages.iter().any(|m| m.starts_with("There are no changes to save.")));
+    assert!(d.screen[15].starts_with("Line 1 Col 3  not changed"));
+    let d = edit(&files, &[QUIT]);
+    assert!(d.screen[0].starts_with("XYone"));
+    assert!(d.screen[14].starts_with("Ctrl+S save  Ctrl+Q leave  Ctrl+Z undo"));
+    assert_eq!(d.output, "Nothing was changed.\n");
+}
+
+#[test]
+fn only_what_was_saved_counts_as_saved() {
+    let files = Files::new(b"one");
+    // Undo leads back to what is in the file, and past it.
+    let d = edit(&files, &[b'X', SAVE, b'Y', UNDO, QUIT]);
+    assert_eq!(d.output, "Your changes are saved.\n");
+    let d = edit(&files, &[b'Z', SAVE, UNDO, QUIT, b'n', QUIT, b'y']);
+    assert!(d.messages.iter().any(|m| m.starts_with("Leave without saving your changes? y/n")));
+    assert_eq!(d.output, "Your last changes were not saved.\n");
+    assert_eq!(files.borrow().tree.bytes, b"ZXone");
+    // Without Ctrl+S, nothing changes, also when the keyboard is gone.
+    assert_eq!(edit(&files, &[b'Q']).output, "Edit stopped. Unsaved changes are lost.\n");
+    assert_eq!(files.borrow().tree.bytes, b"ZXone");
+}
+
+#[test]
+fn empty_and_largest_files() {
+    let files = Files::new(b"");
+    edit(&files, &[b'a', SAVE, abi::key::BACKSPACE, SAVE, QUIT]);
+    assert_eq!((files.borrow().tree.bytes.len(), files.borrow().tree.revision), (0, 7));
+    let files = Files::new(&vec![b'x'; text::LIMIT]);
+    let d = edit(&files, &[abi::key::DELETE, b'y', SAVE, QUIT]);
+    assert_eq!(d.output, "Your changes are saved.\n");
+    assert!(files.borrow().tree.bytes.len() == text::LIMIT && files.borrow().tree.bytes.starts_with(b"yx"));
+    files.borrow_mut().tree.bytes.push(b'x');
+    let d = edit(&files, &[]);
+    assert!(d.output.starts_with("I can't open it: it is larger than"), "{}", d.output);
+}
+
+#[test]
+fn a_save_that_fails_says_so_and_keeps_the_text() {
+    let after = |files: &Service, notice: &str| {
+        let d = edit(files, &[b'X', SAVE, QUIT, b'y']);
+        assert!(d.messages.iter().any(|m| m.trim_end() == notice), "{:?}", d.messages);
+        assert!(notice.len() <= 40);
+        assert!(!d.messages.iter().any(|m| m.starts_with("Saved.")));
+        assert!(d.screen[0].starts_with("Xone") && d.screen[15].contains("  changed"));
+        assert_eq!(d.output, "Your last changes were not saved.\n");
+    };
+    let files = Files::new(b"one");
+    files.borrow_mut().tree.fails = true;
+    after(&files, "It is not certain that this was saved.");
+    files.borrow_mut().tree.fails = false;
+    after(&files, "Not saved. An earlier save went wrong.");
+    assert_eq!(files.borrow().tree.bytes, b"one");
+    let files = Files::new(b"one");
+    files.borrow_mut().ends_at_finish = true;
+    after(&files, "Your files stopped. It may not be saved.");
 }

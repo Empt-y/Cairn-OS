@@ -7,4 +7,5 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+finish.workspace = true
 permits.workspace = true

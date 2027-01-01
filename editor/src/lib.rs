@@ -1,4 +1,4 @@
-//! The practice editor. Only construction allocates. A picture must reach the
+//! The editor, for a practice text or for a file. Only construction allocates. A picture must reach the
 //! screen before a key can be applied. A failed row invalidates the whole cache.
 #![no_std]
 
@@ -13,10 +13,13 @@ use core::fmt::{self, Write};
 use text::{Cell as Unit, Document, Error, Loader, Motion};
 
 pub const QUIT: u8 = 17;
+pub const SAVE: u8 = 19;
 pub const REDO: u8 = 25;
 pub const UNDO: u8 = 26;
 const HELP: &str = "Ctrl+Q leave  Ctrl+Z undo  Ctrl+Y redo";
 const LEAVE: &str = "Leave? Your changes are not kept. y/n";
+const FILE_HELP: &str = "Ctrl+S save  Ctrl+Q leave  Ctrl+Z undo";
+const FILE_LEAVE: &str = "Leave without saving your changes? y/n";
 const INTERRUPTED: &str = "Screen changed. Key ignored.";
 // The longest message fits 40 columns. Two text rows leave a one-line
 // overlap when paging. Bound the work even if given a nonsensical size.
@@ -52,6 +55,12 @@ pub struct Editor {
     size: Option<(usize, usize)>,
     asking: bool,
     notice: Option<&'static str>,
+    /// The notice is good news.
+    good: bool,
+    /// It can be saved, and the version that was saved last.
+    is_file: bool,
+    saved: u64,
+    save: bool,
     window: Vec<Unit>,
     shown: Vec<Cell>,
 }
@@ -72,18 +81,46 @@ impl Editor {
             size: None,
             asking: false,
             notice: None,
+            good: false,
+            is_file: false,
+            saved: 0,
+            save: false,
             window,
             shown,
         })
+    }
+
+    /// For a text that can be saved.
+    pub fn for_file(loader: Loader) -> Result<Self, Error> {
+        Ok(Self { is_file: true, ..Self::new(loader)? })
+    }
+
+    /// Whether Ctrl+S was pressed since the last call, with something to save.
+    pub fn take_save(&mut self) -> bool {
+        core::mem::take(&mut self.save)
+    }
+
+    /// The text as it is now was saved.
+    pub fn saved(&mut self) {
+        self.saved = self.doc.version();
+        self.good = true;
+        self.notice = Some("Saved.");
+    }
+
+    /// Something to know, until the next key. It has to fit 40 columns.
+    pub fn tell(&mut self, notice: &'static str) {
+        self.good = false;
+        self.notice = Some(notice);
     }
 
     pub fn document(&self) -> &Document {
         &self.doc
     }
 
-    /// The loader always finishes at version zero. Undo can return there.
+    /// Whether it differs from what was saved or opened. The loader always finishes at version
+    /// zero. Undo can return to either.
     pub fn changed(&self) -> bool {
-        self.doc.version() != 0
+        self.doc.version() != self.saved
     }
 
     /// Bytes reserved on the heap. The editor itself lives on the stack.
@@ -98,7 +135,7 @@ impl Editor {
     pub fn interrupted(&mut self) {
         self.size = None;
         self.asking = false;
-        self.notice = Some(INTERRUPTED);
+        self.tell(INTERRUPTED);
     }
 
     /// Return true only when leaving. Consume all keys during confirmation.
@@ -110,6 +147,12 @@ impl Editor {
                 b'n' | b'N' | key::ESCAPE => self.asking = false,
                 _ => {}
             }
+            return false;
+        }
+        if k == SAVE && self.is_file {
+            self.save = self.changed();
+            self.good = false;
+            self.notice = (!self.save).then_some("There are no changes to save.");
             return false;
         }
         if k == QUIT {
@@ -137,6 +180,7 @@ impl Editor {
             key::TAB | 32..=126 => self.doc.insert(&[k]).map(|_| true),
             _ => return false,
         };
+        self.good = false;
         self.notice = match result {
             Err(error) => Some(reason(error)),
             Ok(false) if k == UNDO => Some("Nothing more to undo."),
@@ -215,11 +259,11 @@ impl Editor {
                 let _ = write!(line, "Line {} Col {}  {}", r + 1, c + 1, state);
             } else if y == height - 2 {
                 if self.asking {
-                    line.label(LEAVE, row::BAD);
+                    line.label(if self.is_file { FILE_LEAVE } else { LEAVE }, row::BAD);
                 } else if let Some(text) = self.notice {
-                    line.label(text, row::BAD);
+                    line.label(text, if self.good { row::GOOD } else { row::BAD });
                 } else {
-                    line.label(HELP, row::DIM);
+                    line.label(if self.is_file { FILE_HELP } else { HELP }, row::DIM);
                 }
             } else {
                 for (out, unit) in line.cells.iter_mut().zip(&self.window[start..start + width]) {

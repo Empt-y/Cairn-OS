@@ -60,7 +60,7 @@ number with each question, that `desk` asks at every step and passes on only wha
 what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file.
 
 `finish/` proves the crate with the rules for saving a file (`rattle/prove.sh finish`, about
-half a minute and 1 GB). Nothing uses that crate yet. For any order of calls, with crashes and
+half a minute and 1 GB). `desk` and `samples` use that crate. For any order of calls, with crashes and
 restarts in between:
 
 - No function can panic or run for ever.

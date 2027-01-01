@@ -34,14 +34,14 @@ const SNOOP: App = app!("snoop", "Is given a folder, and tries to get at other f
 #[cfg(feature = "lchfs")]
 const FILES: App = App { megabytes: 96, ..app!("library", "Reads files for other apps", [], "tree", ["disk"]) };
 #[cfg(not(feature = "lchfs"))]
-const FILES: App = app!("samples", "Has a few files to try things with", [], "tree", []);
+const FILES: App = App { megabytes: 16, ..app!("samples", "Has a few files to try things with", [], "tree", []) };
 pub const APPS: &[App] = &[
     app!("hello", "Says hello and shows what its container holds", [Screen]),
     app!("clock", "Shows the date and time", [Screen, Clock]),
     app!("guess", "A number guessing game", [Screen, Keyboard]),
     App { takes: "names", ..app!("files", "Shows what is in a folder: files Photos", [Screen, Keyboard]) },
     App { takes: "file", ..app!("show", "Shows a text: show Letters/hello.txt", [Screen, Keyboard]) },
-    app!("edit", "Edit a practice text. Changes are not kept.", [Screen, Keyboard]),
+    App { takes: "change", ..app!("edit", "Changes a text: edit Letters/hello.txt, or alone to practise", [Screen, Keyboard]) },
     App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
     App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
     FILES,
@@ -58,6 +58,7 @@ pub const APPS: &[App] = &[
     App { takes: "folder", ..SNOOP },
     App { name: "snoop-names", about: "The same with only the names in a folder", takes: "names", uses: &[], ..SNOOP },
     App { name: "snoop-file", about: "The same with only one file", takes: "file", uses: &[], ..SNOOP },
+    App { name: "snoop-change", about: "The same with one file that it may change", takes: "change", uses: &[], ..SNOOP },
     App { name: "snoop-about", about: "The same with only the size and date of something", takes: "about", uses: &[], ..SNOOP },
     app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", ["tree"]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),
