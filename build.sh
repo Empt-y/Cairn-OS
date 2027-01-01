@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds esp/EFI/BOOT/BOOTX64.EFI, which holds the whole system.
 #
-# Reading real disks needs LCHFS, which is a closed part. If LCHFS is set to the folder that
+# Real disks need LCHFS, which is a project of its own. If LCHFS is set to the folder that
 # has its source, it is built and included. Otherwise the system has a few sample files.
 set -e
 cd "$(dirname "$0")"

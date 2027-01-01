@@ -12,19 +12,22 @@ virtio disks, files and folders that are handed to apps one at a time, a shell, 
 GitHub runs `build.sh` and both of these on every push and pull request (`.github/workflows/checks.yml`),
 but not the Rattle proofs, LCHFS or Hyper-V. Without KVM, `machines` in `tests/run.py` can't pass.
 
-**Cairn reads LCHFS disks**, with the closed file service: `LCHFS=folder ./build.sh` includes it.
+**Cairn reads LCHFS disks**, with the file service from that project: `LCHFS=folder ./build.sh` includes it.
 A disk made on Linux with 14,987 files, folders and links reads the same in Cairn as on Linux.
 On damaged ones, what was damaged was named, and all the rest was right. A disk with 59,000 files
 and 8 GB gives its first answer in 0.04 seconds, and the service needs 3 MB for that.
 Without that service, `samples` has a few files to try things with.
 
-**A text editor that saves, over the sample files**: `edit Letters/hello.txt` opens the file, Ctrl+S
-saves it, and whoever opens it next gets the new text. It lasts until Cairn restarts or `samples`
-ends, since that has nothing but memory. Files on a disk can't be changed yet: the closed file service
-doesn't offer it, so `edit` says that and doesn't open them. That was tried with a stand-in and not
-with the real service. Alone, `edit` still has a practice text and keeps nothing. Its text (`text/`), its
-keys and picture (`editor/`) and the screen's rows (`terminal/`) are crates of their own that run
-on any computer. An app draws whole rows with the request ROW, and what it drew last goes when
+**A text editor that saves, on LCHFS disks too**: `edit Letters/hello.txt` opens the file, Ctrl+S
+saves it, and whoever opens it next gets the new text. On a disk it stays. In the samples it lasts
+until Cairn restarts or `samples` ends, since that has nothing but memory. This was tried in QEMU
+on disk images only, with a test in the LCHFS repository. After 151 power cuts around saves, each
+file was the old or the new text, whole, and whatever had been confirmed was there. It was also
+tried with services that were stopped or crashed, a drive that failed or stalled in the middle of
+a save, a damaged disk, a full one, and 30 saves in a row on a small one. Reading alone writes
+nothing. Alone, `edit` still has a practice text and keeps nothing. Its text (`text/`), its keys
+and picture (`editor/`) and the screen's rows (`terminal/`) are crates of their own that run on
+any computer. An app draws whole rows with the request ROW, and what it drew last goes when
 somebody writes in the ordinary way.
 
 **507 letters**, in the crate `font/`: Latin for most of Europe, Greek and Cyrillic. The screen, `show`
@@ -45,20 +48,20 @@ built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. `rattle/READM
 memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
 Rust ones, without proofs.
 
-**The rules for saving a file** are in the crate `finish/`: who may save, what is asked again after a
-crash, and what Cairn may then say. It has a model of its own that tries every order of events in a
-small world, and it is proved with Rattle for any number of steps (`rattle/prove.sh finish`). `desk` and
-`samples` keep to it when `edit` saves. What they add is in `filing/` (`saving.rs`, `storing.rs` and
-`client.rs`), tested with lost and wrong messages but not proved. It was never tried on a disk.
+**The rules for saving a file** are in the crate `finish/`: who may save, what is asked again
+after a crash, and what Cairn may then say. It has a model of its own that tries every order of
+events in a small world, and it is proved with Rattle for any number of steps (`rattle/prove.sh
+finish`). `desk` and whoever has the files keep to it when `edit` saves. What they add is in
+`filing/` (`saving.rs`, `storing.rs` and `client.rs`), tested with lost and wrong messages but not
+proved.
 
 Lines that are made for one app only, and end with it, are in the crate `lines` with proof and
 tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. Writing files on a disk. The file service has to offer `Tree::revision` and `Tree::replace`, get a
-   line that can write, and go through the barrier of `finish` when it starts again. A text is given
-   to `replace` whole, from memory. Then the right to change a file should move into `permits`, with proof.
+1. The right to change a file should move from `desk` into `permits`, with proof. After that, making,
+   renaming and deleting files.
 2. A first start on a real PC (`docs/REAL_PC.md`), then an NVMe driver. That needs the IOMMU on
    real PCs, with the memory that the firmware says its devices still need.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
@@ -68,8 +71,14 @@ tests. The kernel doesn't make any yet.
 - Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off, and a
   keyboard that the firmware presents as PS/2; there is no USB driver.
 - One processor.
-- Nothing is saved on a disk yet. The disk service can write, through a line that the shell gives to
-  nobody so far. The file service will be the first.
+- Saving on a disk was never tried on a real drive, only on images in QEMU.
+- After a save in doubt, nothing is saved until Cairn restarts, even if the drive works again.
+- A disk with any damage can't be saved to at all, even if only one of its spare copies is damaged.
+  Nothing can repair one yet.
+- When a disk is nearly full, a save first makes room. Whoever wants to read a file waits meanwhile.
+- A file in very many small pieces can't be edited, nor one above 1 MB. `edit` says it is too large.
+- The date of a saved file comes from the PC's clock, taken as Greenwich time.
+- GitHub's checks don't try any of this, since they don't have LCHFS.
 - Who may change a file is checked by `desk` and tested, and isn't among the proved rules of `permits`.
 - `edit` can only save over the file that it opened. There is no way to save under another name, or to
   make a new file. So if somebody else has changed it meanwhile, what you typed can't be saved.
@@ -85,9 +94,10 @@ tests. The kernel doesn't make any yet.
 - A fault in the first moments of the start, before Cairn has its own handlers, still hangs or
   restarts the PC. Only the marks at the top left show how far it got.
 - Apps come built into the kernel, unsigned.
-- **The closed reader could give the contents of another file** than the one asked for, and nobody
-  outside can check its source. It can't write, has no line to anything but the disk service,
-  answers only `desk`, isn't told who asks, and can give nobody more rights.
+- **The file service could give the contents of another file** than the one asked for, or spoil
+  what is on the disk, since it can write now. Nobody outside can check its source until LCHFS is
+  public. It has nothing but the clock and a line to the disk service, answers only `desk`, isn't
+  told who asks, and can give nobody more rights.
 - It answers one question at a time, and others wait until it is done. It gives what it has after
   reading about 512 KB, so that isn't long, unless the drive takes long to report errors.
 - If the file service itself turned hostile, it could make a list that goes on for ever, one name

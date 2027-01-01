@@ -3,7 +3,10 @@ use filing::client::{load, save, Outcome};
 use filing::rights::*;
 use filing::*;
 
-struct Files { files: Vec<(Vec<u8>, u64)>, fails: bool }
+/// What goes wrong, and when.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fails { Never, Recover(Problem), Room(Problem), Prepare(Problem), Publish }
+struct Files { files: Vec<(Vec<u8>, u64)>, fails: Fails, lasts: Result<bool, Problem>, next: Vec<u8>, room: bool, did: Vec<&'static str> }
 impl Tree for Files {
     fn top(&self) -> u64 { 0 }
     fn about(&mut self, id: u64) -> Result<About, Problem> {
@@ -20,10 +23,26 @@ impl Tree for Files {
         Ok(n)
     }
     fn revision(&mut self, id: u64) -> Result<u64, Problem> { Ok(self.files[id as usize].1) }
-    fn replace(&mut self, id: u64, bytes: Vec<u8>) -> Result<u64, Problem> {
-        if self.fails { return Err(Problem::Drive) }
+    fn lasts(&self) -> Result<bool, Problem> { self.lasts }
+    fn recover(&mut self) -> Result<(), Problem> {
+        self.did.push("recover");
+        if let Fails::Recover(why) = self.fails { Err(why) } else { Ok(()) }
+    }
+    fn room(&mut self, _: u64, _: usize) -> Result<bool, Problem> {
+        self.did.push("room");
+        if let Fails::Room(why) = self.fails { Err(why) } else { Ok(self.room) }
+    }
+    fn prepare(&mut self, _: u64, bytes: Vec<u8>) -> Result<(), Problem> {
+        self.did.push("prepare");
+        if let Fails::Prepare(why) = self.fails { return Err(why) }
+        self.next = bytes;
+        Ok(())
+    }
+    fn publish(&mut self, id: u64) -> Result<u64, Problem> {
+        self.did.push("publish");
+        if self.fails == Fails::Publish { return Err(Problem::Drive) }
         let file = &mut self.files[id as usize];
-        *file = (bytes, file.1 + 1);
+        *file = (std::mem::take(&mut self.next), file.1 + 1);
         Ok(file.1)
     }
 }
@@ -35,10 +54,10 @@ const PROBE: u8 = 0x27;
 struct Service { desk: Desk, storing: Storing, tree: Files, lost: Vec<Lost>, top: u64 }
 impl Service {
     fn new() -> Self {
-        let mut desk = Desk::with_saving(1);
+        let mut desk = Desk::with_saving(2, Mark::Clean);
         let top = desk.top(0).unwrap();
         let files = vec![(vec![], 9), (b"one".to_vec(), 9), (b"two".to_vec(), 9)];
-        Service { desk, storing: Storing::default(), tree: Files { files, fails: false }, lost: vec![], top }
+        Service { desk, storing: Storing::default(), tree: Files { files, fails: Fails::Never, lasts: Ok(false), next: vec![], room: true, did: vec![] }, lost: vec![], top }
     }
     fn say(&mut self, line: u64, q: &[u8]) -> Reply {
         let Service { desk, storing, tree, lost, .. } = self;
@@ -81,6 +100,15 @@ impl Service {
     fn load(&mut self, line: u64) -> Result<(u64, Vec<u8>), Problem> {
         let mut text = Vec::new();
         load(|q| self.ask(line, q), |b| text.extend_from_slice(b)).map(|revision| (revision, text))
+    }
+    fn mark(&mut self) -> Option<Mark> { mark_of(&self.storing.answer(&mut self.tree, MARK)) }
+    /// Both services start again over the same files, and get a line to the first one.
+    fn again(&mut self, birth: u64, mark: Mark) -> u64 {
+        self.storing = Storing::default();
+        self.desk = Desk::with_saving(birth, mark);
+        self.top = self.desk.top(0).unwrap();
+        self.tree.did.clear();
+        self.app("1").0
     }
     fn begin(&mut self, line: u64, length: usize) -> Result<Draft, Problem> {
         self.ask(line, Question::Begin { base: 9, edits: 1, length }).map(|a| Draft::decode(&a).unwrap())
@@ -127,7 +155,7 @@ fn nobody_saves_without_the_right_to() {
     s.desk.end(account);
     for line in [a, copy, less] { assert_eq!(s.save(line, 10, b"y"), refused(Problem::NotAllowed)) }
     // A desk that wasn't told its birth saves nothing.
-    s.desk = Desk::with_saving(0);
+    s.desk = Desk::with_saving(0, Mark::Clean);
     s.top = s.desk.top(0).unwrap();
     let (a, _) = s.app("1");
     assert_eq!(s.save(a, 10, b"y"), refused(Problem::CantChange));
@@ -222,11 +250,14 @@ fn lost_messages_never_lead_to_a_false_answer() {
 fn after_a_write_that_failed_nothing_is_saved() {
     let mut s = Service::new();
     let ((a, _), (b, _)) = (s.app("1"), s.app("2"));
-    s.tree.fails = true;
+    s.tree.fails = Fails::Publish;
     assert_eq!(s.save(a, 9, b"new"), Outcome::Told(Row::Doubt));
-    s.tree.fails = false;
+    s.tree.fails = Fails::Never;
     for line in [a, b] { assert_eq!(s.save(line, 9, b"x"), refused(Problem::Doubt)) }
-    assert!(s.load(a).is_ok());
+    // Whoever opens it to change it learns that before typing, and reading goes on.
+    assert_eq!(s.load(a), Err(Problem::Doubt));
+    assert!(s.ask(a, Question::Read { offset: 0, length: 9 }).is_ok());
+    assert_eq!(s.mark(), Some(Mark::Doubt));
 }
 
 /// A new desk can't take over from one whose saves it knows nothing of.
@@ -235,12 +266,71 @@ fn a_new_desk_needs_a_new_reader() {
     let mut s = Service::new();
     let (a, _) = s.app("1");
     assert_eq!(s.save(a, 9, b"new"), Outcome::Told(Row::Saved(10)));
-    s.desk = Desk::with_saving(2);
+    s.desk = Desk::with_saving(3, Mark::Clean);
     s.top = s.desk.top(0).unwrap();
     let (a, _) = s.app("1");
     assert_eq!(s.save(a, 10, b"x"), refused(Problem::Doubt));
     s.storing = Storing::default();
     assert_eq!(s.save(a, 10, b"x"), Outcome::Told(Row::Saved(11)));
+}
+
+/// Where files last, nothing is written before the barrier, and that comes once for each desk.
+#[test]
+fn where_files_last_the_barrier_comes_first() {
+    let mut s = Service::new();
+    s.tree.lasts = Ok(true);
+    for (birth, mark) in [(2, Mark::Clean), (3, Mark::Clean), (9, Mark::Outstanding)] {
+        let a = s.again(birth, mark);
+        let (revision, _) = s.load(a).unwrap();
+        // Reading alone is no reason to write anything, and says nothing about earlier saves.
+        assert!(s.tree.did.is_empty() && s.mark().is_none());
+        for i in 1..3 { assert_eq!(s.save(a, revision + i - 1, b"new"), Outcome::Told(Row::Saved(revision + i))) }
+        assert_eq!(s.tree.did, ["recover", "room", "prepare", "publish", "room", "prepare", "publish"]);
+        assert_eq!(s.mark(), Some(Mark::Clean));
+    }
+    let a = s.again(10, Mark::Doubt);
+    assert_eq!((s.load(a), s.save(a, 15, b"x")), (Err(Problem::Doubt), refused(Problem::Doubt)));
+    assert!(s.tree.did.is_empty());
+}
+
+#[test]
+fn what_goes_wrong_is_said_as_it_is() {
+    use Fails::*;
+    for (fails, told, mark, later) in [
+        // It couldn't be written, so nothing is saved any more.
+        (Recover(Problem::Doubt), refused(Problem::Doubt), Mark::Doubt, refused(Problem::Doubt)),
+        (Room(Problem::Doubt), refused(Problem::Doubt), Mark::Doubt, refused(Problem::Doubt)),
+        (Prepare(Problem::Doubt), Outcome::Told(Row::Doubt), Mark::Doubt, refused(Problem::Doubt)),
+        (Publish, Outcome::Told(Row::Doubt), Mark::Doubt, refused(Problem::Doubt)),
+        // The barrier wasn't passed. The next service may try again.
+        (Recover(Problem::Drive), refused(Problem::Drive), Mark::Outstanding, refused(Problem::Doubt)),
+        // Nothing was written.
+        (Room(Problem::TooLarge), refused(Problem::TooLarge), Mark::Clean, Outcome::Told(Row::Saved(10))),
+        (Prepare(Problem::NoRoom), Outcome::Told(Row::NotSaved(Reason::NoSpace)), Mark::Clean, Outcome::Told(Row::Saved(10))),
+    ] {
+        let mut s = Service::new();
+        s.tree.lasts = Ok(true);
+        let a = s.again(2, Mark::Clean);
+        s.tree.fails = fails;
+        assert_eq!((s.save(a, 9, b"new"), s.mark()), (told, Some(mark)), "{fails:?}");
+        assert_eq!((s.tree.files[1].clone(), s.storing.held()), ((b"one".to_vec(), 9), 0));
+        s.tree.fails = Never;
+        assert_eq!(s.save(a, 9, b"new"), later, "{fails:?}");
+        // Another service saves again, unless there is doubt.
+        let (a, revision) = (s.again(3, mark), s.tree.files[1].1);
+        let is = s.save(a, revision, b"again");
+        assert_eq!(is, if mark == Mark::Doubt { refused(Problem::Doubt) } else { Outcome::Told(Row::Saved(revision + 1)) });
+    }
+    let mut s = Service::new();
+    s.tree.lasts = Ok(true);
+    let a = s.again(2, Mark::Clean);
+    s.tree.room = false;
+    assert_eq!(s.save(a, 9, b"new"), refused(Problem::NoRoom));
+    // A disk that isn't sound isn't written at all.
+    s.tree.lasts = Err(Problem::Unsound);
+    let a = s.again(3, Mark::Clean);
+    for _ in 0..2 { assert_eq!(s.save(a, 9, b"new"), refused(Problem::Unsound)) }
+    assert!(s.tree.did.is_empty() && s.mark().is_none());
 }
 
 /// An app can't send what only the desk may, nor anything else that leads somewhere.
@@ -275,7 +365,7 @@ fn a_tree_that_can_not_be_changed_says_so() {
         fn find(&mut self, _: u64, _: &str) -> Result<u64, Problem> { Ok(1) }
         fn read(&mut self, _: u64, _: u64, _: &mut [u8]) -> Result<usize, Problem> { Ok(1) }
     }
-    let (mut desk, mut storing) = (Desk::with_saving(1), Storing::default());
+    let (mut desk, mut storing) = (Desk::with_saving(2, Mark::Clean), Storing::default());
     desk.top(0).unwrap();
     let mut ask = |line: u64, q: Question| desk.ask(&mut |q| storing.answer(&mut Old, q), line, &q.write());
     let Reply::Line(_, file) = ask(1, Question::Open("a")) else { panic!() };

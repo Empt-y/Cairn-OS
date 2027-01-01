@@ -3,6 +3,7 @@
 use crate::{messages::is_name, rights::{CHANGE, READ}, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
 use crate::saving::Saving;
+use finish::Mark;
 use permits::{Act, Permit, Permits, Refusal, Row, FIRST, ROWS};
 
 /// What to do about a question.
@@ -32,9 +33,10 @@ impl Desk {
     pub fn new() -> Desk {
         Desk { rows: Box::new([Row::Free; ROWS]), next_account: FIRST + 1, last: 0, saving: Saving::default() }
     }
-    /// One that also lets files be changed. `birth` is above that of every desk before it.
-    pub fn with_saving(birth: u64) -> Desk {
-        Desk { saving: Saving::new(birth), ..Desk::new() }
+    /// One that also lets files be changed. `birth` is above that of every desk before it, and
+    /// above 1. `mark` says how the saves of those ended.
+    pub fn with_saving(birth: u64, mark: Mark) -> Desk {
+        Desk { saving: Saving::new(birth, mark), ..Desk::new() }
     }
     fn permits(&mut self) -> Permits<'_> {
         Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last }
@@ -115,6 +117,10 @@ impl Desk {
             }
         };
         let id = self.permits().may(number, act)?;
+        // Only whoever wants to save asks for the version, and should know before typing.
+        if matches!(what, Question::ReadVersion { .. }) && self.saving.in_doubt() {
+            return Err(Problem::Doubt);
+        }
         // Nothing has such a name, whatever the disk says.
         if matches!(what, Question::Open(name) if !is_name(name)) {
             return Err(Problem::NotFound);

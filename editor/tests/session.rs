@@ -133,6 +133,7 @@ struct OneFile {
     bytes: Vec<u8>,
     revision: u64,
     fails: bool,
+    next: Vec<u8>,
 }
 use filing::{About, Kind, Problem, Question, Reply, Seen, Tree};
 impl Tree for OneFile {
@@ -161,20 +162,24 @@ impl Tree for OneFile {
     fn revision(&mut self, _: u64) -> Result<u64, Problem> {
         Ok(self.revision)
     }
-    fn replace(&mut self, _: u64, bytes: Vec<u8>) -> Result<u64, Problem> {
+    fn prepare(&mut self, _: u64, bytes: Vec<u8>) -> Result<(), Problem> {
+        self.next = bytes;
+        Ok(())
+    }
+    fn publish(&mut self, _: u64) -> Result<u64, Problem> {
         if self.fails {
             return Err(Problem::Drive);
         }
         self.revision += 1;
-        self.bytes = bytes;
+        self.bytes = std::mem::take(&mut self.next);
         Ok(self.revision)
     }
 }
 impl Files {
     fn new(bytes: &[u8]) -> Service {
-        let mut desk = filing::Desk::with_saving(1);
+        let mut desk = filing::Desk::with_saving(2, filing::Mark::Clean);
         let top = desk.top(0).unwrap();
-        let tree = OneFile { bytes: bytes.to_vec(), revision: 5, fails: false };
+        let tree = OneFile { bytes: bytes.to_vec(), revision: 5, fails: false, next: Vec::new() };
         std::rc::Rc::new(RefCell::new(Files {
             desk,
             storing: filing::Storing::default(),
@@ -451,7 +456,13 @@ fn a_save_that_fails_says_so_and_keeps_the_text() {
     files.borrow_mut().tree.fails = true;
     after(&files, "It is not certain that this was saved.");
     files.borrow_mut().tree.fails = false;
-    after(&files, "Not saved. An earlier save went wrong.");
+    // Whoever comes later learns it before typing.
+    let d = edit(&files, &[]);
+    assert_eq!(d.output, "I can't open it: saving went wrong earlier, so nothing more is saved.\n");
+    let files = Files::new(b"one");
+    files.borrow_mut().tree.fails = true;
+    let d = edit(&files, &[b'X', SAVE, SAVE, QUIT, b'y']);
+    assert!(d.messages.iter().any(|m| m.trim_end() == "Not saved. An earlier save went wrong."), "{:?}", d.messages);
     assert_eq!(files.borrow().tree.bytes, b"one");
     let files = Files::new(b"one");
     files.borrow_mut().ends_at_finish = true;

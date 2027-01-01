@@ -105,6 +105,15 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | GitHub runs the build, `tests/run.py` and `tests/no_c.py` on every push, on Ubuntu 26.04 with KVM | A mistake shows before it is merged. The QEMU 8.2 of Ubuntu 24.04 can't imitate x2APIC, and two checks failed with it |
 | 2027-01-01 | The tests crash a service from outside, by spoiling its code through QEMU's debugger | No app can crash `notebook`, and a way to do so shouldn't be built into Cairn only for a test |
 | 2027-01-01 | A driver gets memory that it shares with a device back only with the answer, and what is in it only as one copy | The old interface copied too, but a driver could read before the answer, or check one copy and use another. Types cost nothing while it runs, and need no new unsafe code |
+| 2027-01-01 | Owner: LCHFS is to be open, so the documents stop calling it closed | It was agreed on 2026-12-25. Its repository is still private and its licence still reserves all rights, so its code stays out of this one until the owner changes both |
+| 2027-01-01 | Files on a disk can be saved before the right to change them is in `permits` | This replaces the row above that wanted it the other way round. `desk` checks that right and it is tested. The proof is the next step |
+| 2027-01-01 | Only whoever has the files gets a line to the disk that can write | It is one more thing to trust with the disk. `drive` still gets one that can only read |
+| 2027-01-01 | Saving has two steps: the new text is made ready beside the old one, and then it takes its place | Everything that can fail harmlessly, such as a full disk, comes first and can be told as "not saved". Only the second step can leave a doubt |
+| 2027-01-01 | The barrier of `finish` comes before the first save, not when the service starts | Until somebody saves, nothing at all is written. So looking at a disk never changes it |
+| 2027-01-01 | The shell keeps how the saves stood when a service ended, and gives it to the next. If that is in doubt, nothing is saved until Cairn restarts | The shell outlives the services. Nobody else could say what a drive may still do |
+| 2027-01-01 | Nothing is written to a disk that is damaged or that had errors when it was opened | What is left on it shouldn't be put at risk. It can still be read |
+| 2027-01-01 | `edit` refuses to open a file that couldn't be saved | Otherwise people find out after they have typed |
+| 2027-01-01 | `library` gets the clock | A file that was saved has to have the date of that. It is taken as Greenwich time |
 
 ## Third-party crates
 

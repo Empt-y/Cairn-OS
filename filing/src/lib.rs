@@ -19,13 +19,13 @@ mod storing;
 pub mod tree;
 
 pub use desk::{Desk, Reply};
-pub use finish::{Draft, Reason, Row, MAX_BYTES};
+pub use finish::{Draft, Mark, Reason, Row, MAX_BYTES};
 pub use messages::{About, Answer, Entry, Listing, Question, LONGEST, MOST_ENTRIES, PIECE, ROOM};
 pub use names::{clean, is_certain, labels, near, shown, Finder, Found, LONGEST_SHOWN};
 pub use permits::{FOR_APPS, IN_ALL, PER_ACCOUNT};
-pub use plain::{date, size};
+pub use plain::{date, seconds, size};
 pub use state::State;
-pub use storing::Storing;
+pub use storing::{mark_code, mark_from_code, mark_of, Storing, MARK, UNSAVED};
 
 use alloc::{string::String, vec::Vec};
 
@@ -130,6 +130,8 @@ pub enum Problem {
     Busy = 14,
     /// A save went wrong, and nobody knows how far it got. Nothing is saved after that.
     Doubt = 15,
+    /// The disk isn't sound, so nothing is written to it.
+    Unsound = 16,
 }
 impl Problem {
     pub fn from_code(code: u8) -> Problem {
@@ -148,6 +150,7 @@ impl Problem {
             13 => Problem::NoRoom,
             14 => Problem::Busy,
             15 => Problem::Doubt,
+            16 => Problem::Unsound,
             _ => Problem::BadQuestion,
         }
     }
@@ -169,6 +172,7 @@ impl Problem {
             Problem::NoRoom => "there isn't enough room",
             Problem::Busy => "another file is being saved",
             Problem::Doubt => "saving went wrong earlier, so nothing more is saved",
+            Problem::Unsound => "part of your disk is damaged or couldn't be read, so nothing on it is changed",
         }
     }
 }
@@ -209,10 +213,30 @@ pub trait Tree {
     fn revision(&mut self, _file: u64) -> Result<u64, Problem> {
         Err(Problem::CantChange)
     }
-    /// Put this in the place of all that is in a file, and say which version that is. Whoever
-    /// says so has made it safe, as far as anything here is. An error means that nobody knows
-    /// what is there now, and then nothing more is saved.
-    fn replace(&mut self, _file: u64, _bytes: Vec<u8>) -> Result<u64, Problem> {
+    /// Whether what is saved here is still there when this service starts again. The error says
+    /// why nothing can be saved here at all.
+    fn lasts(&self) -> Result<bool, Problem> {
+        Ok(false)
+    }
+    /// Comes once before all that follows, if it lasts. Whoever was here before may have been
+    /// stopped while it was saving. So make safe what it has written, and look at the files anew.
+    /// The error is `Doubt` if something couldn't be written. Until now, nothing may be.
+    fn recover(&mut self) -> Result<(), Problem> {
+        Ok(())
+    }
+    /// Is there room for so many new bytes in this file, beside the old ones? This is the time to
+    /// make some. `Doubt` is as above.
+    fn room(&mut self, _file: u64, _length: usize) -> Result<bool, Problem> {
+        Ok(true)
+    }
+    /// Get ready to put this in the place of all that is in a file. Nothing is written yet, and
+    /// after an error all is as it was.
+    fn prepare(&mut self, _file: u64, _bytes: Vec<u8>) -> Result<(), Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Save what was prepared, and say which version the file is now. Whoever says so has made it
+    /// safe. An error means that nobody knows what is there, and then nothing more is saved.
+    fn publish(&mut self, _file: u64) -> Result<u64, Problem> {
         Err(Problem::CantChange)
     }
     /// Somebody new wants to use the files. Whoever can't serve them any more ends here.

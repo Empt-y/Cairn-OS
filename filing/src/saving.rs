@@ -8,14 +8,19 @@
 //! An answer always reaches the editor, unless that has ended. So no report is kept for later.
 use crate::{storing::Work, Answer, Problem, Question};
 use alloc::{vec, vec::Vec};
-use finish::{Draft, Error, Gate, Order, Report, Save};
+use finish::{Draft, Error, Gate, Mark, Order, Recovery, Report, Save};
 use permits::Permit;
 
 #[derive(Default)]
 pub(crate) struct Saving {
     /// None if nothing can be saved here.
     desk: Option<finish::Desk>,
-    /// Whoever has the files knows the birth of our side.
+    birth: u64,
+    /// What whoever started us knows about earlier saves.
+    mark: Option<Mark>,
+    /// `finish` knows which birth the other side has to answer for.
+    expects: bool,
+    /// Whoever has the files has answered, so both can go on.
     begun: bool,
     /// The lines whose holders may change what they lead to.
     lines: Vec<u64>,
@@ -26,8 +31,14 @@ pub(crate) struct Saving {
 }
 
 impl Saving {
-    pub fn new(birth: u64) -> Saving {
-        Saving { desk: finish::Desk::new(birth).ok(), ..Saving::default() }
+    pub fn new(birth: u64, mark: Mark) -> Saving {
+        // All births before this one are lower.
+        let desk = finish::Desk::replacement(birth.saturating_sub(1), mark == Mark::Doubt).ok();
+        Saving { desk, birth, mark: Some(mark), ..Saving::default() }
+    }
+    /// Something went wrong, and nothing is saved any more.
+    pub fn in_doubt(&self) -> bool {
+        self.desk.as_ref().is_some_and(|desk| desk.gate() == Gate::Doubt)
     }
     pub fn allow(&mut self, line: u64) {
         self.lines.push(line);
@@ -65,7 +76,12 @@ impl Saving {
                     return Err(Problem::TooLarge);
                 }
                 let answer = reader(&Work::Room { file: permit.id, length }.write());
-                let (revision, room) = match Answer::split(&answer)? {
+                let answer = Answer::split(&answer).inspect_err(|problem| {
+                    if *problem == Problem::Doubt {
+                        desk.doubt();
+                    }
+                })?;
+                let (revision, room) = match answer {
                     [revision @ .., room @ 0..=1] => (u64::from_le_bytes(revision.try_into().map_err(|_| Problem::Damaged)?), *room == 1),
                     _ => return Err(Problem::Damaged),
                 };
@@ -109,13 +125,29 @@ impl Saving {
         }
     }
 
-    /// Both sides begin with the same birth.
+    /// Both sides begin with the same birth, and if files last, only after the barrier.
     fn start(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>) -> Result<(), Problem> {
-        let desk = self.desk.as_ref().ok_or(Problem::CantChange)?;
-        if !self.begun {
-            done(&reader(&Work::Start { birth: desk.stream() }.write()))?;
-            self.begun = true;
+        let (Some(desk), Some(mark)) = (self.desk.as_mut(), self.mark) else { return Err(Problem::CantChange) };
+        if self.begun {
+            return Ok(());
         }
+        if !self.expects {
+            desk.expect(self.birth)?;
+            self.expects = true;
+        }
+        let answer = reader(&Work::Start { birth: self.birth, mark }.write());
+        match Answer::split(&answer) {
+            // Nothing there lasts, so there is nothing to go on from.
+            Ok([]) => *desk = finish::Desk::new(self.birth)?,
+            Ok(answer) => drop(desk.reconnect(Recovery::decode(answer)?)?),
+            Err(problem) => {
+                if problem == Problem::Doubt {
+                    desk.doubt();
+                }
+                return Err(problem);
+            }
+        }
+        self.begun = true;
         Ok(())
     }
     /// Ask what became of an order that wasn't answered. Until that is known, nothing else is saved.

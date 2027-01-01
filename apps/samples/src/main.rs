@@ -16,7 +16,8 @@ enum Node { Folder(Vec<(String, u64)>), Text(&'static str), Lines(u64), Bytes(u6
     /// It is found only after so many questions, like something behind damage on a disk.
     Hidden(&'static str, u32) }
 /// The files, and for each that was saved, its version. All others have the first.
-struct Samples(Vec<Node>, BTreeMap<u64, u64>);
+/// The last is the text that is to be saved next.
+struct Samples(Vec<Node>, BTreeMap<u64, u64>, Vec<u8>);
 
 const WELCOME: &str = "Welcome to Cairn!
 
@@ -83,7 +84,7 @@ const LANGUAGES: [(&str, &str); 33] = [
 ];
 
 fn main(_: App) {
-    let mut s = Samples(vec![Node::Folder(Vec::new())], BTreeMap::new());
+    let mut s = Samples(vec![Node::Folder(Vec::new())], BTreeMap::new(), Vec::new());
     s.add(0, "Welcome.txt", Node::Text(WELCOME));
     let letters = s.add(0, "Letters", Node::Folder(Vec::new()));
     s.add(letters, "hello.txt", Node::Text(LETTER));
@@ -220,9 +221,14 @@ impl Tree for Samples {
             _ => Ok(self.1.get(&id).copied().unwrap_or(1)),
         }
     }
-    fn replace(&mut self, id: u64, bytes: Vec<u8>) -> Result<u64, Problem> {
+    fn prepare(&mut self, id: u64, bytes: Vec<u8>) -> Result<(), Problem> {
+        self.revision(id)?;
+        self.2 = bytes;
+        Ok(())
+    }
+    fn publish(&mut self, id: u64) -> Result<u64, Problem> {
         let revision = self.revision(id)? + 1;
-        self.0[id as usize] = Node::Saved(bytes);
+        self.0[id as usize] = Node::Saved(core::mem::take(&mut self.2));
         self.1.insert(id, revision);
         Ok(revision)
     }
