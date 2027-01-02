@@ -49,15 +49,18 @@ everything would meet most of them. The tests are there for that.
 
 - No function can panic or run for ever.
 - Nothing can be read, listed, opened or changed without the right to, nor by a line that was closed.
-  It is the same with making files in a folder.
+  It is the same with making files or folders, renaming and deleting.
 - Whoever passes a line on can give the same rights or fewer, and to the same file only.
 - What was opened in a folder has that folder's rights and account, never others. For an app, these never
-  include the right to change a file or to make one: no folder gives either.
+  include the right to change a file, to make one, to make a folder, to rename or to delete: no folder gives any of them.
 - An app's right to change is for one file only, and is handed over only with the right to read it. Its right to
   make files is for a folder only, and never comes with another. Whoever started the desk can give the
   right to change, and can't use it.
 - Whoever may make files gets a line that is good for saving one new file, and for nothing else. When the file
   is there, that line changes to lead to it, with the same rights, and no other line changes.
+- A line to make a folder, to rename or to delete is for one name in the folder that it came from, and has none of the
+  other rights. It can't be passed on, and nothing can be opened with it. Whoever started the desk can give these rights and
+  can't use them.
 - No number of a line comes twice, also not after it was closed: each new one is above all that
   were given before. It is the same with the numbers of accounts.
 - Ending an account leaves none of its lines.
@@ -66,7 +69,8 @@ Not proved there: how many lines an account may have, that the kernel gives `des
 number with each question, that `desk` asks at every step and passes on only what it may, that
 what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file. Nor that
 a new file has the name that was asked for and replaces nothing, and that the number which `desk` gives for
-it is that of the file just made.
+it is that of the file just made. Nor which name a line is for, that it still leads to the same thing, that a rename
+replaces nothing, or that a deleted folder was empty.
 
 `finish/` proves the crate with the rules for saving a file (`rattle/prove.sh finish`, about
 half a minute and 1 GB). `desk` and `samples` use that crate. For any order of calls, with crashes and

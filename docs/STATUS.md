@@ -35,6 +35,14 @@ name in the same folder. It never replaces what has the name already. Tried in t
 after 136 power cuts while files were made, each was there whole or not at all, and was there once that had been
 confirmed. Also on a full disk, a damaged one, and with a drive that failed. `finish` didn't change for this.
 
+**Folders can be made, and files and folders renamed and deleted**: `newfolder Photos/Summer`, `rename Photos/cat.jpg`,
+`delete Photos/cat.jpg`. Each of the three apps has a right of its own to one name, and the shell asks before
+anything is deleted. A rename stays in the same folder and never replaces anything, and only an empty folder can be
+deleted. Who may do which of these is proved. Tried on LCHFS disks in QEMU, and compared with what Linux finds
+there: with things of all kinds, services that were stopped or crashed in between, a full disk, a damaged one, a
+drive that failed at each step, and 248 power cuts. Each change was there whole or not at all, and was there
+once that had been confirmed. `finish` didn't change for this either.
+
 **507 letters**, in the crate `font/`: Latin for most of Europe, Greek and Cyrillic. The screen, `show`
 and `edit` have them, and `edit` treats them like any other letter. What the font lacks is a `?`, or
 an empty box if an app draws it, and stays protected in `edit`. `samples` has a short letter in 33
@@ -68,7 +76,7 @@ It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
 
 **The rules for messages and for files are proved** with Rattle, from the source that Cairn is
-built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. That includes who may change a file and who may make one. `rattle/README.md` says what that covers and what it doesn't. The
+built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. That includes who may change a file, make one, make a folder, rename and delete. `rattle/README.md` says what that covers and what it doesn't. The
 memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
 Rust ones, without proofs.
 
@@ -84,12 +92,11 @@ tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. Renaming and deleting files, and making folders, with their rights in `permits` from the start.
-2. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. The IOMMU is ready for
+1. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. The IOMMU is ready for
    that as far as QEMU can show. `status` on the PC says whether it works there. It also needs the
    owner's word on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
    `disks` and the disk service, or on the drive's own write protection where it has one.
-3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
+2. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
 
 ## Known gaps
 
@@ -116,11 +123,13 @@ tests. The kernel doesn't make any yet.
 - The date of a saved file comes from the PC's clock, taken as Greenwich time.
 - GitHub's checks don't try any of this, since they don't have LCHFS.
 - That a new file replaces nothing, and that its line then leads to that very file, is up to `desk` and whoever
-  has the files. Both are tested and not proved.
+  has the files. Both are tested and not proved. It is the same with names: that the right thing is renamed or deleted,
+  that nothing is replaced, and that a deleted folder was empty.
+- What was deleted can't be brought back: there is no bin, and no undo.
 - An app that may make files beside the one you named can find out which names are taken there, and fill the
   disk. Only `edit` and the test app `snoop-change` may.
-- `edit` can't save into another folder than that of the file that you named, and there is no way to make a folder,
-  or to rename or delete anything. New names can only have plain letters.
+- `edit` can't save into another folder than that of the file that you named, and nothing can be moved to another
+  folder. Folders can only be deleted one at a time, once they are empty. New names can only have plain letters.
 - A sample that was saved keeps its old date, since `samples` has no clock.
 - If `desk` crashes, the shell ends the reader too, and what was saved in the samples is gone.
 - The rule that a drive has to confirm its reset is untested: QEMU's always does.

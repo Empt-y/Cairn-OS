@@ -43,6 +43,16 @@ pub enum Question<'a> {
     /// save over the version `NOTHING`, and only if nothing has the name by then. The answer is
     /// like that to `Hand`.
     New(&'a str),
+    /// A line to this one name in this folder, good for what `rights` say, which can be `FOLDER`, or
+    /// `RENAME` and `REMOVE`. The answer is like that to `Hand`.
+    Name { rights: u8, name: &'a str },
+    /// Through such a line: make a folder of that name. The answer to this and the next two is a draft
+    /// like that of `Begin`, and nothing has changed before `Finish`, whose `edits` are 0.
+    MakeFolder,
+    /// Give what has the name this one, if nothing else has it.
+    Rename(&'a str),
+    /// Remove what has the name, if that is still the same thing as when the line was made.
+    Remove,
 }
 /// The longest piece. The desk's room for a question is made for names.
 pub const PIECE: usize = 4096;
@@ -89,6 +99,16 @@ impl<'a> Question<'a> {
                 out.push(10);
                 out.extend(name.as_bytes());
             }
+            Question::Name { rights, name } => {
+                out.extend([11, rights]);
+                out.extend(name.as_bytes());
+            }
+            Question::MakeFolder => out.push(12),
+            Question::Rename(name) => {
+                out.push(13);
+                out.extend(name.as_bytes());
+            }
+            Question::Remove => out.push(14),
         }
         out
     }
@@ -100,6 +120,10 @@ impl<'a> Question<'a> {
             (2, [sizes @ 0..=1, after @ ..]) => Question::List { after: u64::from_le_bytes(after.try_into().ok()?), sizes: *sizes == 1 },
             (3, name) => Question::Open(text(name)?),
             (10, name) => Question::New(text(name)?),
+            (11, [rights, name @ ..]) => Question::Name { rights: *rights, name: text(name)? },
+            (12, []) => Question::MakeFolder,
+            (13, name) => Question::Rename(text(name)?),
+            (14, []) => Question::Remove,
             (4 | 6, _) => {
                 let (offset, length) = (number(rest, 0)?, size(rest, 8)?);
                 if rest.len() != 16 {

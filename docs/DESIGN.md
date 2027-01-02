@@ -113,10 +113,17 @@ can't look around: it has the one line that it was given, and no request takes a
 - **Making files is a right of its own,** for one folder. Whoever has only that can't see, open or change
   anything there, but learns whether a name is taken. An app gets it with the file that you name, if its
   listing says so, as that of `edit` does. `apps` says it in words. `permits` decides it too. The names are up to `desk`.
+- **Making a folder, renaming and deleting are three more rights,** and none comes with another. A line with one
+  of them is for one name in one folder and good for that one thing. It can't be passed on, shows nothing of
+  what is there, and no folder gives it. Whoever holds a file, even to change it, can do none of these. `permits` decides that.
+- **Nothing is replaced or removed but what was named.** A rename fails if something has the new name. Only an
+  empty folder can be deleted. If something else has the name by then, nothing happens. Each is a save for `finish`,
+  so it is done once or not at all, and an app says "done" only when that was confirmed.
+- **The shell asks before anything is deleted,** every time, and not the app, which could do without asking.
 - **New names are plain,** so that none can look like another: up to 60 letters of ASCII, without what
   would be shown as something else or means something where names are typed.
 - **The rules for rights are proved** (see `rattle/README.md`). They are in the crate `permits`, which knows
-  neither names nor disks: each line has its rights (read, list, open, change, make files); whoever passes it on can
+  neither names nor disks: each line has its rights (read, list, open, change, make files, make a folder, rename, delete); whoever passes it on can
   give fewer but never more; and all that was opened from what an app was given is one account.
 - **A folder leads down**, never up or across, and links aren't followed. `desk` lets no name
   through that could lead elsewhere, which is tested and not proved. That the reader then gives
