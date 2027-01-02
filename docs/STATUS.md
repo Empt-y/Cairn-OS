@@ -33,7 +33,7 @@ somebody writes in the ordinary way.
 **`edit` makes new files too**, if you name one that isn't there, and with Ctrl+N it saves the text under a new
 name in the same folder. It never replaces what has the name already. Tried in the same way on LCHFS disks:
 after 136 power cuts while files were made, each was there whole or not at all, and was there once that had been
-confirmed. Also on a full disk, a damaged one, and with a drive that failed. `finish` and `permits` didn't change for this.
+confirmed. Also on a full disk, a damaged one, and with a drive that failed. `finish` didn't change for this.
 
 **507 letters**, in the crate `font/`: Latin for most of Europe, Greek and Cyrillic. The screen, `show`
 and `edit` have them, and `edit` treats them like any other letter. What the font lacks is a `?`, or
@@ -63,7 +63,7 @@ It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
 
 **The rules for messages and for files are proved** with Rattle, from the source that Cairn is
-built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. `rattle/README.md` says what that covers and what it doesn't. The
+built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. That includes who may change a file and who may make one. `rattle/README.md` says what that covers and what it doesn't. The
 memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
 Rust ones, without proofs.
 
@@ -79,8 +79,7 @@ tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. The right to change a file should move from `desk` into `permits`, with proof. So should the right to make
-   files. After that, renaming and deleting files, and making folders.
+1. Renaming and deleting files, and making folders, with their rights in `permits` from the start.
 2. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. The IOMMU is ready for
    that as far as QEMU can show. `status` on the PC says whether it works there. It also needs the
    owner's word on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
@@ -111,9 +110,8 @@ tests. The kernel doesn't make any yet.
 - A file in very many small pieces can't be edited, nor one above 1 MB. `edit` says it is too large.
 - The date of a saved file comes from the PC's clock, taken as Greenwich time.
 - GitHub's checks don't try any of this, since they don't have LCHFS.
-- Who may change a file is checked by `desk` and tested, and isn't among the proved rules of `permits`.
-- Who may make a file is checked by `desk` in the same way, and that nothing is replaced is up to `desk` and
-  whoever has the files. Both are tested and not proved.
+- That a new file replaces nothing, and that its line then leads to that very file, is up to `desk` and whoever
+  has the files. Both are tested and not proved.
 - An app that may make files beside the one you named can find out which names are taken there, and fill the
   disk. Only `edit` and the test app `snoop-change` may.
 - `edit` can't save into another folder than that of the file that you named, and there is no way to make a folder,

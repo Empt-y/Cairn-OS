@@ -39,14 +39,14 @@ pub mod rights {
     pub const OPEN: u8 = 4;
     pub const ALL: u8 = READ | LIST | OPEN;
     /// Replace what is in a file. It goes with READ, is for one file only, and never comes from a
-    /// folder. So it isn't in ALL. `Desk` keeps to it, and not `permits`.
+    /// folder. So it isn't in ALL.
     pub const CHANGE: u8 = 8;
     /// Make new files in a folder, and nothing else: whoever has only this can't see what is in it,
     /// and can't change or replace anything. Like CHANGE, no folder gives it by itself.
     pub const MAKE: u8 = 16;
     pub(crate) fn parse(rights: u8) -> Option<permits::Rights> {
         let has = |right| rights & right != 0;
-        (rights & !ALL == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN) })
+        (rights & !(ALL | CHANGE | MAKE) == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN), change: has(CHANGE), make: has(MAKE) })
     }
 }
 

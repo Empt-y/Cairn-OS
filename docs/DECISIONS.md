@@ -133,6 +133,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | A device gets nothing if the firmware says that it needs the memory that Cairn lies in | The firmware is wrong then, and the device could change the kernel |
 | 2027-01-02 | If one IOMMU can't be switched on, the others are, and `status` says that only some devices are held back | It is better than none. A drive is still used only under one that works |
 | 2027-01-02 | The second IOMMU in the tests is a stand-in, a piece of shared memory with a thread behind it | QEMU has only one. What Cairn writes for it can be checked in full, though it stops no device |
+| 2027-01-02 | The rights to change a file and to make files are in `permits`, with proof. `desk` keeps only the names of new files | This replaces the rows of 2027-01-01 that kept them in `desk`. What apps may do stays the same |
+| 2027-01-02 | For `permits`, a file that isn't there yet is a kind of its own, and its line has the right to change and no other | Then one rule says who may save, for old and new files. Before, such a line was one to the folder without rights, and the rest was up to `desk` |
 
 ## Third-party crates
 

@@ -51,6 +51,9 @@ own set-up: **Secure Boot and BitLocker**.
   graphics chip still needs memory, and Cairn cut it off. Switch *VT-d* off in the firmware's settings (also
   called *Intel Virtualization Technology for Directed I/O*), and try again. Cairn then starts without
   holding devices back, and `status` says so. Switch it on again afterwards, since Windows may use it.
+  This is less likely when the screen hangs on a graphics card of its own, such as Nvidia's: the picture should
+  then lie in the card's memory, which the IOMMU doesn't touch. In many laptops with such a card, the built-in screen
+  still hangs on Intel's graphics chip. Neither has been tried.
 - **The PC restarts by itself:** go to the firmware's settings at once, as below, before Windows
   starts.
 

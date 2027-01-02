@@ -1,10 +1,10 @@
 //! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
 //! what is up to the crate `permits`.
-use crate::{messages::is_name, names::may_make, rights::{CHANGE, MAKE, READ}, storing::Work, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, NOTHING, ROOM};
+use crate::{messages::is_name, names::may_make, storing::Work, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, NOTHING, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
 use crate::saving::{Saving, Target};
 use finish::Mark;
-use permits::{Act, Permits, Refusal, Rights, Row, FIRST, ROWS};
+use permits::{Act, Permits, Refusal, Row, FIRST, ROWS};
 
 /// What to do about a question.
 #[derive(PartialEq, Eq, Debug)]
@@ -70,32 +70,13 @@ impl Desk {
         self.try_to(reader, number, question).unwrap_or_else(|problem| Reply::Say(Answer::problem(problem)))
     }
     /// What the holder of this line may save, and its account.
-    fn may_change(&mut self, number: u64) -> Result<(u64, Target), Problem> {
-        let permit = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
-        // For `permits`, a line to a new file is one to its folder that is good for nothing.
-        if let Some(target) = self.saving.new_file(number, permit.id) {
-            return Ok((permit.account, target));
-        }
-        if !self.saving.allows(number) {
-            return Err(Problem::NotAllowed);
-        }
-        Ok((permit.account, Target::File(self.permits().may(number, Act::Read)?)))
-    }
-    /// Another line to this folder that is good for nothing, as far as `permits` knows. Whoever
-    /// started us may have it, and whoever may make files there.
-    fn may_make(&mut self, number: u64) -> Result<permits::Handed, Problem> {
-        let from = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
-        if from.account != FIRST && !self.saving.makes(number) {
-            return Err(Problem::NotAllowed);
-        }
-        if from.kind != permits::Kind::Folder {
-            return Err(Problem::NotAFolder);
-        }
-        Ok(self.permits().hand(number, Rights { read: false, list: false, open: false })?)
+    fn target(&mut self, number: u64) -> Result<(u64, Target), Problem> {
+        let permits = Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last };
+        self.saving.target(&permits, number)
     }
     /// A line to a new file. Nothing is made before it is saved.
     fn new_file(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, name: &str) -> Result<permits::Handed, Problem> {
-        let new = self.may_make(number)?;
+        let new = self.permits().make(number)?;
         let result = match self.permits().permit(new.line) {
             _ if self.saving.in_doubt() => Err(Problem::Doubt),
             _ if !may_make(name) => Err(Problem::BadName),
@@ -126,40 +107,17 @@ impl Desk {
             Question::Open(_) => Act::Open,
             Question::Read { .. } | Question::ReadVersion { .. } => Act::Read,
             Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } => {
-                let (owner, target) = self.may_change(number)?;
-                return self.saving.ask(reader, owner, &target, number, &what).map(Reply::Say);
+                let mut permits = Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last };
+                return self.saving.ask(reader, &mut permits, number, &what).map(Reply::Say);
             }
             Question::New(name) => return self.new_file(reader, number, name).map(handed),
-            Question::Hand { rights: MAKE } => {
-                let new = self.may_make(number)?;
-                self.saving.allow_making(new.line);
-                return Ok(handed(new));
-            }
             Question::Hand { rights } => {
-                let change = rights & CHANGE != 0;
-                if change {
-                    // Whoever started us has every right, and others only what they were given.
-                    let from = self.permits().permit(number).ok_or(Problem::NotAllowed)?;
-                    if from.account != FIRST && !self.saving.allows(number) {
-                        return Err(Problem::NotAllowed);
-                    }
-                    if rights & READ == 0 {
-                        return Err(Problem::NotAllowed);
-                    }
-                    if from.kind != permits::Kind::File {
-                        return Err(Problem::NotAFile);
-                    }
-                }
-                let rights = crate::rights::parse(rights & !CHANGE).ok_or(Problem::NotAllowed)?;
-                let new = self.permits().hand(number, rights)?;
-                if change {
-                    self.saving.allow(new.line);
-                }
-                return Ok(handed(new));
+                let rights = crate::rights::parse(rights).ok_or(Problem::NotAllowed)?;
+                return Ok(handed(self.permits().hand(number, rights)?));
             }
         };
         // A file that isn't there yet is empty. Once it is, this line is for saving it only.
-        if matches!(what, Question::ReadVersion { .. }) && matches!(self.may_change(number), Ok((_, Target::New { .. }))) {
+        if matches!(what, Question::ReadVersion { .. }) && matches!(self.target(number), Ok((_, Target::New { .. }))) {
             return if self.saving.in_doubt() { Err(Problem::Doubt) } else { Ok(Reply::Say([&[0][..], &NOTHING.to_le_bytes(), &[0; 8]].concat())) };
         }
         let id = self.permits().may(number, act)?;
