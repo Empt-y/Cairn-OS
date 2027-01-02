@@ -99,6 +99,47 @@ caller has to pass orders, answers and recoveries on unchanged; what the header 
 `finish/src/lib.rs` asks of the caller; that messages mean the same after packing and unpacking; how
 much memory drafts may take; and that "published" or "confirmed" is true of the drive.
 
+`blocks/` proves the crate with the rules of the memory allocator (`rattle/prove.sh blocks`, 5
+seconds). The kernel and every app use it. For any requests, in any order:
+
+- No function can panic or run for ever.
+- What is given out was free in all its bytes, and no longer is. So nobody gets memory that
+  somebody else still has.
+- It is as long as was asked for, rounded up to 16 bytes, and at a multiple of what was asked for.
+- Nothing else changes: all other free memory stays free, and no memory is lost.
+- It refuses only if there is no place for it, and otherwise takes the first one.
+- What is given back is free again, and becomes one block with free neighbours. The count of free
+  bytes is always right.
+- The list of free blocks is only ever read and written in free memory, or in what is just being
+  given back.
+
+Not proved there: `heap/`, the few lines that do the reading and writing with `unsafe`. The
+proof takes from them that what is read at an address is what was last written there. Nor what
+`heap` asks of its users: that memory given to it is real and unused, and that each piece is given
+back once, with the size that it was asked for, and not used any more. In the kernel and the apps,
+safe Rust sees to the latter. Nor that alignments are powers of two, which Rust's `Layout` sees to.
+
+`elf/` proves the crate that loads apps (`rattle/prove.sh elf`, 3 seconds). For any file, also one
+made to do harm:
+
+- No function can panic or run for ever.
+- Loading only reaches addresses within 1 GB from the app's start.
+- Every page that it adds has a part of the file's own list, with exactly the access that the file gives that
+  part. A part that wants to be writable and executable is refused, and no page is ever both.
+- If loading succeeds, the app starts inside a part that the file marks as executable, and all pages of
+  that part are there and are executable.
+
+Not proved there: that the right bytes get into the pages, that the pointers in the app are moved
+rightly, and that a good file is accepted. Every app that starts tests these, and so do the crate's
+own tests. Nor that the kernel's pages do what the proof takes from them: that a page is only added where
+none was, with the access that was asked for, and that copying changes no access.
+`kernel/src/elf.rs` connects the two, and `hal` checks every address once more.
+
+For both, the numbers are those of a 64-bit processor. Cairn has no other.
+
+The proofs were tried with mistakes put in on purpose: 25 in `blocks` and 47 in `elf`. Each was
+noticed. Two more changes to `elf` did no harm, and passed.
+
 Not proved for `lines`, and so still to be trusted or tested:
 
 - That a family has at most 16 containers.
@@ -116,7 +157,7 @@ Not proved for `lines`, and so still to be trusted or tested:
   starter holds, ask only for somebody who isn't waiting, and wake whoever has a closed
   question after each cut and each end. It does all of this, by reading and by the tests.
 - Whose turn it is, copying the messages, time limits, and waiting for an app to end.
-- rustc, which makes the program that runs, and Rattle itself.
+- rustc, which makes the program that runs, and Rattle itself. This goes for every proof here.
 
 `prove.sh` needs the full compiler, set up in `/root/rattle-prebuilt`, with its library
 proofs and lists in `/root/rp`. Setting those up isn't automated yet.
@@ -127,15 +168,15 @@ proofs and lists in `/root/rp`. Setting those up isn't automated yet.
 
 | Part | Twin of | What is compared |
 |---|---|---|
-| `heap/` | `heap/src/lib.rs` | The address given for each of 20,000 random steps of allocating and freeing |
+| `heap/` | `blocks/`, through `heap/` | The address given for each of 20,000 random steps of allocating and freeing |
 | `zstd/` | `zstd/src` | The length and hash of the output, or the error, for each stream in `zstd/tests`: whole, with too little room, and after 60 random changes |
 
-Nothing is proved about these yet. `compare.sh` uses the first-stage compiler, which skips
+Nothing is proved about these. `compare.sh` uses the first-stage compiler, which skips
 proofs and doesn't check borrows.
 
 The heap twin keeps free blocks in a table of 128, where the Rust one keeps them
 inside the free memory. Safe Rattle can't do that, and raw pointers need long proofs
-by hand. The choices that it makes are the same.
+by hand. The choices that it makes are the same. It is older than the proof of `blocks`, which says more.
 
 ## Setting up `compare.sh`
 

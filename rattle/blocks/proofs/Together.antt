@@ -1,0 +1,49 @@
+-- What the claims about `allocate` and `release` come to for whoever uses them: memory that was given out is nobody else's.
+-- Nothing in `blocks/src/lib.rs` keeps a list of what was given out. So these are facts about the words of the claims.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Lists use free_back, free_front, free_split
+from Rattle.blocks.specs use Allocates, Block, Free, In, Ready, Releases, rounded
+from Rattle.blocks.types use Blocks, Node
+from RattleGenerated.Prelude use Some, ⊤
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- No two of these share an address.
+abbrev pub Separate : List Block → Type 0
+Separate [] = ⊤
+Separate (block ∷ rest) = ((u : ℕ) → In block u → Free rest u → ⊥) × Separate rest
+-- Nor is any address of theirs free. (`Free given u` says that `u` lies in one of `given`.)
+abbrev pub Apart : List Block → List Block → Type 0
+Apart given free = Separate given × ((u : ℕ) → Free given u → Free free u → ⊥)
+
+-- A heap starts with nothing free and nothing given out.
+pub ready_at_first : (holds : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) → list.first ≡ 0 → list.free ≡ 0 → Ready holds mine list [] × Apart [] []
+ready_at_first holds mine list first free = (record { leads = first; good = tt; counted = free; owns = λ u _ none. absurd none }, (tt, λ u none _. none))
+
+-- It stays so when more is given out, whatever is asked for,
+pub apart_taken : (given old new : List Block) (bytes align at : ℕ) → Apart given old → Allocates old new bytes align (Some at)
+    → Apart (record { start = at; size = rounded bytes } ∷ given) new
+apart_taken given old new bytes align at apart taken =
+    ((λ u it other. apart.1 u other (taken.2 u it).0, apart.0), λ u one free. elim one [
+      | inl it ↦ (taken.2 u it).1 free
+      | inr other ↦ apart.1 u other (taken.4 u free)
+    ])
+-- and when any of it comes back.
+pub apart_back : (before after old new : List Block) (block : Block) → Apart (before ++ (block ∷ after)) old → Releases old new block.start block.size
+    → Apart (before ++ after) new
+apart_back before after old new block apart released =
+    (fewer before apart.0, λ u given free. elim (released.2 u free) [
+      | inl was ↦ apart.1 u (wider u given) was
+      | inr it ↦ alone before u apart.0 given it
+    ])
+  where
+  wider : (u : ℕ) → Free (before ++ after) u → Free (before ++ (block ∷ after)) u
+  wider u it = elim (free_split before after u it) [ inl a ↦ free_front before _ u a | inr b ↦ free_back before _ u (inr b) ]
+  fewer : (xs : List Block) → Separate (xs ++ (block ∷ after)) → Separate (xs ++ after)
+  fewer [] all = all.1
+  fewer (x ∷ xs) all = (λ u it other. all.0 u it (elim (free_split xs after u other) [ inl a ↦ free_front xs _ u a | inr b ↦ free_back xs _ u (inr b) ]), fewer xs all.1)
+  alone : (xs : List Block) (u : ℕ) → Separate (xs ++ (block ∷ after)) → Free (xs ++ after) u → In block u → ⊥
+  alone [] u all other it = all.0 u it other
+  alone (x ∷ xs) u all (inl here) it = all.0 u here (free_back xs _ u (inl it))
+  alone (x ∷ xs) u all (inr other) it = alone xs u all.1 other it

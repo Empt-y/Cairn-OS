@@ -1,0 +1,258 @@
+-- `add`, `insert` and `attach`.
+from RattleGenerated.Prelude use ThisTarget
+mod Returning ⦃this_target : ThisTarget⦄ where
+use Rattle.blocks.crate.needs as needs
+from Prim.Native.Nat use zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Cutting use head, pass, rises
+from Rattle.blocks.crate.proofs.Joining use one_block, same_behind, same_self
+from Rattle.blocks.crate.proofs.Lists use
+    Starts, ending_append, free_above, free_back, free_front, free_split, good_join, good_lower, good_split, grows, last_end, last_node,
+    leads_join, leads_same, leads_split, relead, starts_above, starts_below, starts_free, total_append, total_below
+from Rattle.blocks.crate.proofs.Progress use Between, Walked
+from Rattle.blocks.crate.proofs.Small use last_mine
+from Rattle.blocks.crate.proofs.Taking use ap_back, last_below
+from Rattle.blocks.specs use
+    Adds, Attaches, Block, Free, Good, In, Inserts, IsBlock, Joins, Last, Leads, Links, Owns, Ready, Releases, Same, Unused, ending, total
+from Rattle.blocks.types use Blocks, Node
+from RattleGenerated.Prelude use None, Some
+from native.Decide use dec_lt
+from std.List use List, append_assoc, append-nil, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The block in the list that `insert` stands at.
+pub record Stands (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) (before here start size : ℕ) : Type 0 where
+  pub front : List Block
+  pub b : Block
+  pub back : List Block
+  pub is : blocks ≡ front ++ (b ∷ back)
+  pub at : here ≡ b.start
+  pub next : Leads h (h here).next back 0
+  pub between : Between h list.first blocks front (b ∷ back) before here
+  pub all : Good 0 (front ++ (b ∷ back))
+  pub good : Good (ending 0 front) (b ∷ back)
+  pub ends : ending 0 front ≤ start
+  pub mine_here : (here % 16 ≡ 0) × mine here
+  -- It is free, and what is to be added isn't.
+  pub apart : (b.start + b.size ≤ start) ⊎ (start + size ≤ b.start)
+pub stands : (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) (before here start size : ℕ) → Inserts h mine list blocks start size
+    → Walked h list.first blocks before here start → here ≢ 0 → Stands h mine list blocks before here start size
+stands h mine list blocks before here start size asked (front, back, between, ends) some =
+    let it = head h here back some between.2 in
+    let is : blocks ≡ front ++ (it.0 ∷ it.1) = rw (sym it.2) between.0 in
+    let all : Good 0 (front ++ (it.0 ∷ it.1)) = rw (sym is) asked.0.good in
+    let good = (good_split 0 front (it.0 ∷ it.1) all).1 in
+    let free : (u : ℕ) → In it.0 u → Free blocks u = λ u here. rw is (free_back front _ u (inl here)) in
+    record {
+      front = front; b = it.0; back = it.1; is = is; at = it.3; next = it.5; all = all; good = good; ends = ends;
+      between = (is, between.1, ap_back (λ xs. Leads h here xs 0) it.2 between.2, between.3);
+      mine_here = let even : here % 16 ≡ 0 = rw it.3 good.1 in (even, asked.0.owns here even (free here (omega only (it.3), omega only (it.3, good.3))));
+      apart = elim (dec_lt start (it.0.start + it.0.size)) [
+        | no not ↦ inl (omega only (not))
+        | yes under ↦ elim (dec_lt it.0.start (start + size)) [
+          | no not ↦ inr (omega only (not))
+          | yes over ↦ elim (dec_lt it.0.start start) [
+            | yes low ↦ absurd ((asked.2.2 start (omega, omega only (asked.1.3))).0 (free start (omega only (low), under)))
+            | no not ↦ absurd ((asked.2.2 it.0.start (omega only (not), over)).0 (free it.0.start (omega, omega only (good.3))))
+          ]
+        ]
+      ];
+    }
+
+pub impl-Blocks-insert-read-after-requires {𝓁} : needs.impl-Blocks-insert-read-after-requires-goal {𝓁}
+impl-Blocks-insert-read-after-requires g known = let (blocks, asked) = known.requires in
+    (stands _ _ _ _ _ _ _ _ asked (known.loop-after.invariant blocks asked) known.if-after-ne0.is).mine_here
+pub impl-Blocks-insert-loop-after-preserved {𝓁} : needs.impl-Blocks-insert-loop-after-preserved-goal {𝓁}
+impl-Blocks-insert-loop-after-preserved g known blocks asked =
+    let it = stands _ _ _ _ _ _ _ _ asked (known.loop-after.invariant blocks asked) known.if-after-ne0.is in
+    (it.front ++ [ it.b ], it.back, rw (known.read-after.ensures.value) (pass _ _ _ it.front it.b it.back _ _ it.between),
+     rw (last_end 0 it.front it.b) (elim it.apart [ inl low ↦ low | inr high ↦ absurd (omega only (high, it.at, known.if-after-start.is, asked.1.3)) ]))
+pub impl-Blocks-insert-loop-after-smaller {𝓁} : needs.impl-Blocks-insert-loop-after-smaller-goal {𝓁}
+impl-Blocks-insert-loop-after-smaller g known = let (blocks, asked) = known.requires in
+    let it = stands _ _ _ _ _ _ _ _ asked (known.loop-after.invariant blocks asked) known.if-after-ne0.is in
+    rises _ it.front it.b it.back _ _ it.all it.at (ap_back (λ n. Leads (g.M-Memory.holds known.args.memory.old) n.next it.back 0) (sym known.read-after.ensures.value) it.next)
+      (omega only (it.at, it.good.4)) known.if-after-ne0.is
+
+-- After the loop, the new block comes before all that is left.
+pub joins : (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) (before here start size : ℕ) → (asked : Inserts h mine list blocks start size)
+    → (here ≡ 0) ⊎ ((here ≢ 0) × (start ≤ here)) → (walked : Walked h list.first blocks before here start) → Joins h mine start size here walked.1
+joins h mine list blocks before here start size asked over walked =
+    let good = good_split 0 walked.0 walked.1 (rw (sym walked.2.0) asked.0.good) in
+    (walked.2.2, elim over [
+      | inl none ↦ ends walked.1 good.1 (ap_back (λ n. Leads h n walked.1 0) none walked.2.2)
+      | inr some ↦ let it = stands h mine list blocks before here start size asked walked some.0 in
+          behind walked.1 good.1 walked.2.2 some.0 (elim it.apart [ inl low ↦ absurd (omega only (low, it.at, some.1, it.good.3)) | inr high ↦ rw it.at high ])
+    ], asked.1, λ u even free. asked.0.owns u even (rw walked.2.0 (free_back walked.0 walked.1 u free)))
+  where
+  ends : (back : List Block) → Good (ending 0 walked.0) back → Leads h 0 back 0 → Good (start + size - 1) back
+  ends [] _ _ = tt
+  ends (b ∷ back) good leads = absurd (omega only (good.0, leads.0))
+  behind : (back : List Block) → Good (ending 0 walked.0) back → Leads h here back 0 → here ≢ 0 → start + size ≤ here → Good (start + size - 1) back
+  behind [] _ _ _ _ = tt
+  behind (b ∷ back) good leads some high = (omega only (leads.0, high, asked.1.3), good.1, good.2, good.3, good.4, good.5)
+pub over {𝓁} : (g : _) (known : needs.impl-Blocks-insert-at-join-node-requires {𝓁} g) → (known.loop-after.after ≡ 0) ⊎ ((known.loop-after.after ≢ 0) × (known.args.start ≤ known.loop-after.after))
+over g known = elim known.not-then-after-ne0.branch [ inl way ↦ inl way.if-after-ne0.is | inr way ↦ inr (way.if-after-ne0.is, way.if-after-start.is) ]
+pub impl-Blocks-insert-join-node-requires {𝓁} : needs.impl-Blocks-insert-join-node-requires-goal {𝓁}
+impl-Blocks-insert-join-node-requires g known = let (blocks, asked) = known.requires in let walked = known.loop-after.invariant blocks asked in
+    (walked.1, joins _ _ _ blocks _ _ _ _ asked (over g known) walked)
+
+-- What `attach` is asked, and what the blocks that it makes come to.
+pub plan {𝓁} : (g : _) (known : needs.impl-Blocks-insert-at-attach-requires {𝓁} g) (blocks : List Block)
+    → Inserts (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old) known.args.self.old blocks known.args.start known.args.size
+    → (front : List Block) × (rest : List Block) × (back : List Block)
+      × Attaches (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old) known.args.self.old.first front rest known.loop-after.after
+        known.loop-after.before known.args.start known.join-node.result
+      × (blocks ≡ front ++ back)
+      × Same (record { start = known.args.start; size = known.join-node.result.size } ∷ rest) (record { start = known.args.start; size = known.args.size } ∷ back)
+plan g known blocks asked =
+    let walked = known.loop-after.invariant blocks asked in
+    let (front, back, between, ends) = walked in
+    let node = known.join-node.ensures.value back (joins _ _ _ blocks _ _ _ _ asked (over g known.at-join-node-requires) walked) in
+    let good = good_split 0 front back (rw (sym between.0) asked.0.good) in
+    (front, node.0, back, ((between.1, good.0, between.3, λ u even free. asked.0.owns u even (rw between.0 (free_front front back u free))),
+       ends, node.2, node.1, node.3, (asked.2.2 known.args.start (omega, omega only (asked.1.3))).1), between.0, node.4)
+pub impl-Blocks-insert-attach-requires {𝓁} : needs.impl-Blocks-insert-attach-requires-goal {𝓁}
+impl-Blocks-insert-attach-requires g known = let (blocks, asked) = known.requires in let it = plan g known blocks asked in (it.0, it.1, known.loop-after.after, it.3)
+-- What is free in the end.
+releases : (blocks front rest back after : List Block) (start size more : ℕ) → blocks ≡ front ++ back
+    → Same (record { start = start; size = more } ∷ rest) (record { start = start; size = size } ∷ back)
+    → Same after (front ++ (record { start = start; size = more } ∷ rest)) → Releases blocks after start size
+releases blocks front rest back after start size more is joined made =
+    let new : Block = record { start = start; size = size } in
+    let whole = same_behind front _ _ joined in
+    (λ u free. made.1 u (whole.1 u (elim (free_split front back u (rw (sym is) free)) [ inl a ↦ free_front front _ u a | inr b ↦ free_back front _ u (inr b) ])),
+     λ u it. made.1 u (whole.1 u (free_back front _ u (inl it))),
+     λ u free. elim (free_split front (new ∷ back) u (whole.0 u (made.0 u free))) [
+       | inl a ↦ inl (rw is (free_front front back u a))
+       | inr (inl it) ↦ inr it
+       | inr (inr b) ↦ inl (rw is (free_back front back u b))
+     ],
+     rw is (omega only (made.2, whole.2, total_append front back, total_append front (new ∷ back))))
+pub impl-Blocks-insert-add-free-allowed {𝓁} : needs.impl-Blocks-insert-add-free-allowed-goal {𝓁}
+impl-Blocks-insert-add-free-allowed g known = λ over. let (blocks, asked) = known.requires in
+    let it = plan g known.at-attach-requires blocks asked in
+    let (after, leads, good, same) = known.attach.ensures.blocks it.0 it.1 _ it.3 in
+    let freed = releases blocks it.0 it.1 it.2 after _ _ _ it.4 it.5 same in
+    let most = total_below 0 after good (omega) in
+    absurd (omega only (over, known.wide_words.address_space, freed.3, most.0, most.1, known.attach.ensures.free, asked.0.counted))
+pub impl-Blocks-insert-returns {𝓁} : needs.impl-Blocks-insert-returns-goal {𝓁}
+impl-Blocks-insert-returns g known blocks asked =
+    let it = plan g known.at-attach-requires blocks asked in
+    let (after, leads, good, same) = known.attach.ensures.blocks it.0 it.1 _ it.3 in
+    let freed = releases blocks it.0 it.1 it.2 after _ _ _ it.4 it.5 same in
+    (after, record {
+      leads = ap_back (λ n. Leads (g.M-Memory.holds known.args.memory.new) n after 0) (sym (ap (λ l. l.first) known.end-self)) leads;
+      good = good;
+      counted = ap (λ l. l.free) known.end-self ∙ omega only (freed.3, known.attach.ensures.free, asked.0.counted);
+      owns = λ u even free. known.attach.ensures.mine u (elim (freed.2 u free) [ inl old ↦ asked.0.owns u even old | inr new ↦ (asked.2.2 u new).1 ]);
+    }, freed)
+
+-- `attach`.
+pub impl-Blocks-attach-read-other-requires {𝓁} : needs.impl-Blocks-attach-read-other-requires-goal {𝓁}
+impl-Blocks-attach-read-other-requires g known = let (front, rest, old, it) = known.requires in
+    last_mine front known.args.before _ it.0.1 it.0.2 it.0.3 known.if-before-ne0.is
+pub impl-Blocks-attach-write-requires {𝓁} : needs.impl-Blocks-attach-write-requires-goal {𝓁}
+impl-Blocks-attach-write-requires g known = let (front, rest, old, it) = known.requires in
+    last_mine front known.args.before _ it.0.1 it.0.2 it.0.3 known.if-before-ne0.is
+-- The last block of `front`.
+pub record Ends (h : ℕ → Node) (first : ℕ) (front : List Block) (old before : ℕ) : Type 0 where
+  pub init : List Block
+  pub b : Block
+  pub is : front ≡ init ++ [ b ]
+  pub at : b.start ≡ before
+  pub size : (h before).size ≡ b.size
+  pub good : Good 0 (init ++ [ b ])
+  pub block : Good (ending 0 init) [ b ]
+  pub leads : Leads h first (init ++ [ b ]) old
+pub last_one : (h : ℕ → Node) (first : ℕ) (front : List Block) (old before : ℕ) → Leads h first front old → Good 0 front → Last front before → before ≢ 0
+    → Ends h first front old before
+last_one h first front old before leads good (inl none) some = absurd (some none.1)
+last_one h first front old before leads good (inr (init, b, is, at)) some =
+    let all : Good 0 (init ++ [ b ]) = rw (sym is) good in
+    let chain : Leads h first (init ++ [ b ]) old = rw (sym is) leads in
+    record { init = init; b = b; is = is; at = at; good = all; leads = chain; block = (good_split 0 init [ b ] all).1;
+      size = rw (sym at) (last_node h first init b old chain).0 }
+pub impl-Blocks-attach-add-allowed {𝓁} : needs.impl-Blocks-attach-add-allowed-goal {𝓁}
+impl-Blocks-attach-add-allowed g known = λ over. let (front, rest, old, it) = known.requires in
+    let last = last_one _ _ front old _ it.0.0 it.0.1 it.0.2 known.if-before-ne0.is in
+    absurd (omega only (over, known.wide_words.address_space, ap (λ n. n.size) known.read-other.ensures.value, last.size, last.at, last.block.4))
+pub impl-Blocks-attach-returns-then-add-start-clause-blocks {𝓁} : needs.impl-Blocks-attach-returns-then-add-start-clause-blocks-goal {𝓁}
+impl-Blocks-attach-returns-then-add-start-clause-blocks g known front rest old it =
+    let last = last_one _ _ front old _ it.0.0 it.0.1 it.0.2 known.if-before-ne0.is in
+    let size : known.read-other.result.size ≡ last.b.size = ap (λ n. n.size) known.read-other.ensures.value ∙ last.size in
+    let both = last.b.size + known.args.node.size in
+    let one : Block = record { start = last.b.start; size = both } in
+    let new : Block = record { start = known.args.start; size = known.args.node.size } in
+    let touch : last.b.start + last.b.size ≡ known.args.start = omega only (last.at, size, known.if-add-start.is) in
+    let good_init = (good_split 0 last.init [ last.b ] last.good).0 in
+    let all : Good 0 (last.init ++ (one ∷ rest)) = good_join 0 last.init _ good_init
+        (last.block.0, last.block.1, omega only (last.block.2, it.2.2), omega only (last.block.3), omega only (touch, it.2.4),
+          ap_back (λ n. Good n rest) (omega only (touch)) it.4) in
+    let front_chain = relead _ (g.M-Memory.holds known.args.memory.new) _ last.init last.b old both known.args.node.next last.good last.leads
+        (λ u even other. known.write.ensures.others u even (λ same. other (same ∙ sym last.at)))
+        (rw (last.at, sym size) known.write.ensures.there) in
+    let rest_chain = leads_same _ (g.M-Memory.holds known.args.memory.new) _ rest 0 (λ u start. known.write.ensures.others u (starts_free _ rest u it.4 start).1
+        (λ same. omega only (same, starts_above _ rest u it.4 start, last.at, touch))) it.3 in
+    (last.init ++ (one ∷ rest),
+     rw known.end-self (ap_back (λ xs. Leads (g.M-Memory.holds known.args.memory.new) known.args.self.old.first xs 0) (append_assoc last.init [ one ] rest)
+       (leads_join _ _ (last.init ++ [ one ]) rest known.args.node.next 0 front_chain rest_chain)),
+     all,
+     ap_back (λ xs. Same (last.init ++ (one ∷ rest)) xs) (sym (append_assoc last.init [ last.b ] (new ∷ rest)) ∙ ap (λ xs. xs ++ (new ∷ rest)) (sym last.is))
+       (same_behind last.init _ _ (one_block last.b.start last.b.size known.args.node.size new rest touch refl)))
+
+-- Otherwise it is a block of its own.
+pub links_kept {𝓁} : (g : _) (known : needs.impl-Blocks-attach-at-link-requires {𝓁} g) (front rest : List Block) (old : ℕ)
+    → Attaches (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old) known.args.self.old.first front rest old known.args.before known.args.start known.args.node
+    → Links (g.M-Memory.holds known.borrow-write-2.new) (g.M-Memory.mine known.borrow-write-2.new) known.args.self.old.first front old known.args.before
+links_kept g known front rest old it = (leads_same _ _ _ front old (λ u start. known.write-2.ensures.others u (starts_free 0 front u it.0.1 start).1
+      (λ same. omega only (same, starts_below 0 front u it.0.1 start, it.1))) it.0.0,
+    it.0.1, it.0.2, λ u even free. known.write-2.ensures.mine u (it.0.3 u even free))
+pub impl-Blocks-attach-link-requires {𝓁} : needs.impl-Blocks-attach-link-requires-goal {𝓁}
+impl-Blocks-attach-link-requires g known = let (front, rest, old, it) = known.requires in (front, old, links_kept g known front rest old it)
+pub impl-Blocks-attach-returns-clause-blocks {𝓁} : needs.impl-Blocks-attach-returns-clause-blocks-goal {𝓁}
+impl-Blocks-attach-returns-clause-blocks g known front rest old it =
+    let links = links_kept g known.at-link-requires front rest old it in
+    let new : Block = record { start = known.args.start; size = known.args.node.size } in
+    let apart : ending 0 front < known.args.start = elim known.if-before-ne0.branch [
+      | inr way ↦ elim it.0.2 [
+        | inl none ↦ rw none.0 it.2.0
+        | inr (init, b, is, at) ↦ let all : Good 0 (init ++ [ b ]) = rw (sym is) it.0.1 in
+            absurd (omega only ((good_split 0 init [ b ] all).1.0, at, way.if-before-ne0.is))
+      ]
+      | inl way ↦ let last = last_one _ _ front old _ it.0.0 it.0.1 it.0.2 way.if-before-ne0.is in
+          let end : ending 0 front ≡ last.b.start + last.b.size = rw last.is (last_end 0 last.init last.b) in
+          omega only (end, it.1, way.if-add-start.is, ap (λ n. n.size) way.read-other.ensures.value, last.size, last.at)
+    ] in
+    let chain = grows _ (g.M-Memory.holds known.borrow-write-2.new) rest known.args.start known.args.node.size known.args.node.next
+        known.write-2.ensures.others known.write-2.ensures.there (good_lower known.args.start (known.args.start + known.args.node.size) rest (omega) it.4) it.3 in
+    let good : Good (ending 0 front) (new ∷ rest) = (apart, it.2.1, it.2.2, it.2.3, it.2.4, it.4) in
+    (front ++ (new ∷ rest),
+     leads_join _ _ front (new ∷ rest) known.args.start 0 (known.link.ensures.front front old links)
+       (leads_same _ _ _ (new ∷ rest) 0 (λ u start. known.link.ensures.others u (starts_free _ (new ∷ rest) u good start).1
+         (λ same. omega only (same, starts_above _ (new ∷ rest) u good start, last_below front known.args.before it.0.1 it.0.2))) chain),
+     good_join 0 front (new ∷ rest) it.0.1 good, same_self _)
+
+-- `add`.
+pub impl-Blocks-add-returns-else-round_up {𝓁} : needs.impl-Blocks-add-returns-else-round_up-goal {𝓁}
+impl-Blocks-add-returns-else-round_up g ghosts known = (ghosts.blocks, rw (known.end-memory, known.end-self) known.requires.ready,
+    (λ u it. it, λ u it. inl it, λ u low high. let none = known.round_up-first.ensures.none known.in-None.is ((known.args.start + 15) / 16 * 16) (omega) (omega) in
+      absurd (omega only (none, low, high, known.requires.unused.1))))
+pub impl-Blocks-add-returns-then-size-skipped {𝓁} : needs.impl-Blocks-add-returns-then-size-skipped-goal {𝓁}
+impl-Blocks-add-returns-then-size-skipped g ghosts known = (ghosts.blocks, rw (known.end-memory, known.end-self) known.requires.ready,
+    (λ u it. it, λ u it. inl it, λ u low high. let least = (known.round_up-first.ensures.up _ known.in-Some.is).2 ((known.args.start + 15) / 16 * 16) (omega) (omega) in
+      absurd (omega only (least, low, high, known.if-size-skipped.is, known.skipped.is))))
+pub impl-Blocks-add-returns-then-whole-eq0 {𝓁} : needs.impl-Blocks-add-returns-then-whole-eq0-goal {𝓁}
+impl-Blocks-add-returns-then-whole-eq0 g ghosts known = (ghosts.blocks, rw (known.end-memory, known.end-self) known.requires.ready,
+    (λ u it. it, λ u it. inl it, λ u low high. let least = (known.round_up-first.ensures.up _ known.in-Some.is).2 ((known.args.start + 15) / 16 * 16) (omega) (omega) in
+      absurd (omega only (least, low, high, known.if-whole-eq0.is, known.whole.is, known.if-size-skipped.is, known.skipped.is))))
+pub impl-Blocks-add-returns {𝓁} : needs.impl-Blocks-add-returns-goal {𝓁}
+impl-Blocks-add-returns g ghosts known =
+    let up = known.round_up-first.ensures.up _ known.in-Some.is in
+    let least = up.2 ((known.args.start + 15) / 16 * 16) (omega) (omega) in
+    let unused = known.requires.unused in
+    let ends : known.in-Some.field-0 + known.whole.result ≤ known.args.start + known.args.size = omega only (up.0, known.whole.is, known.skipped.is, known.if-size-skipped.is) in
+    let it = known.insert.ensures.value ghosts.blocks (known.requires.ready,
+        (omega only (up.0, unused.0), up.1, omega only (known.whole.is), omega only (known.if-whole-eq0.is), omega only (ends, unused.1)),
+        (omega only (up.0, unused.0), omega only (ends, unused.1), λ u here. unused.2 u (omega only (up.0, here.0), omega only (ends, here.1)))) in
+    (it.0, it.1, (it.2.0, λ u free. elim (it.2.2 u free) [ inl old ↦ inl old | inr new ↦ inr (omega only (up.0, new.0), omega only (ends, new.1)) ],
+     λ u low high. it.2.1 u (omega only (least, low), omega only (up.0, known.whole.is, known.skipped.is, known.if-size-skipped.is, high))))

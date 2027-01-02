@@ -5,9 +5,11 @@
     run.py rogue rules  only these parts, for while you work on one
 
 Each part has a computer of its own, and they run at the same time."""
-import mmap, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
+import atexit, mmap, multiprocessing, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
 from drive import AMD, VM, HERE
-ROOT, PARTS, printing = os.path.dirname(HERE), {}, threading.Lock()
+# A process for each part. Threads of one Python take turns, and then the one that reads what a machine sends comes too late.
+START = multiprocessing.get_context("fork")
+ROOT, PARTS, printing = os.path.dirname(HERE), {}, START.Lock()
 failed = 0
 
 def say(text):
@@ -25,7 +27,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "disks", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "blocks", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "disks", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -38,6 +40,8 @@ def rules():
 def crate(name):
     run = subprocess.run(["cargo", "test", "-q", "-p", name], cwd=ROOT, capture_output=True, text=True)
     check(f"{name} passes its own tests", run.returncode == 0, run.stdout + run.stderr)
+@part
+def elf(): crate("elf")
 @part
 def filing(): crate("filing")
 @part
@@ -303,7 +307,12 @@ def memory():
     own = pages(); check("the kernel runs on a map of its own", len(own) > 100, len(own))
     both = [hex(a) for a, f in own if "W" in f and "X" not in f]
     check("nothing of the kernel is both writable and executable", not both, both[:20])
-    vm.run("start busy"); time.sleep(.5); app = pages(); kernels = [(hex(a), f) for a, f in app if "U" not in f]
+    # The clock interrupts the app now and then, and the kernel's map is the right one then. So look while the app itself runs.
+    vm.run("start busy"); time.sleep(.5); app = []
+    for _ in range(20):
+        vm.command("stop"); running = "CPL=3" in vm.ask("info registers"); app = pages() if running else []; vm.command("cont")
+        if running: break
+    kernels = [(hex(a), f) for a, f in app if "U" not in f]
     check("an app's map has only the way into the kernel", 0 < len(kernels) <= 4 and len(app) > 20, (len(app), kernels[:20]))
     vm.close()
 
@@ -614,7 +623,7 @@ def units():
         for at in range(A, C + MB, 4096): vm.ram[at:at + 4096] = mark
         for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,)).items():
             c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
-            check(f"before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+            check(f"before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), (vm.ram[A + 4096:][:8], hex(c.base), re.findall(r"BAR0:[^\n]*", vm.ask("info pci"))))
         vm.ram[A:A + 8192] = mark * 2; second.start()
         vm.describe([unit(second.place(vm), place((0x1D, 0)), place((0x1E, 0), kind=2)), unit(QEMUS, rest=True),
                      needs(A, MB, place((0x10, 0))), needs(B, 4096, place((0x10, 0)), place((0x1D, 0))), needs(C, MB, place((0x12, 0), (0, 0))),
@@ -709,7 +718,7 @@ def amd_units():
         for at in range(A, D + 4096, 4096): vm.ram[at:at + 4096] = mark
         for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,), bridged=(1, 2)).items():
             c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
-            check(f"AMD: before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+            check(f"AMD: before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), (vm.ram[A + 4096:][:8], hex(c.base), re.findall(r"BAR0:[^\n]*", vm.ask("info pci"))))
         vm.ram[A:A + 8192] = mark * 2; second.start(vm)
         vm.describe([amd_unit(second.place(vm), listed((2, 0xE8, 0), (3, 0xF0, 0), (4, 0xF7, 0))), amd_unit(QEMUS_AMD, rest), amd_unit(QEMUS_AMD, rest, 0x11),
                      amd_needs(A, MB, 0x80), amd_needs(B, 4096, 0x80, flags=8), amd_needs(B, 4096, 0xE8), amd_needs(C, MB, 0x100, 0x107, flags=3), amd_needs(D, 4096, 0x208),
@@ -815,14 +824,20 @@ def stopping():
         check("and nothing goes on after it", after == "<TIMEOUT>" and "HLT=1" in state and not flags >> 9 & 1 and said_so(vm) == dots, (after, state[-300:])); vm.close()
 
 def run(f):
+    global failed; failed = 0
     try: f()
     except Exception: check(f"the part '{f.__name__}' ran to its end", False, traceback.format_exc())
+    atexit._run_exitfuncs() # end its machines, which a process like this one doesn't do by itself
+    sys.stdout.flush(); os._exit(min(failed, 100))
 wanted = sys.argv[1:] or list(PARTS)
 if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
+# The crates come first: beside compilers, the machines are so slow that they miss their time limits.
 # `crowds` measures shares of the processor, which means nothing beside the other machines.
-for together in ([w for w in wanted if w != "crowds"], [w for w in wanted if w == "crowds"]):
-    threads = [threading.Thread(target=run, args=(PARTS[w],)) for w in together]
-    for t in threads: t.start()
-    for t in threads: t.join()
+def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 2 if w == "crowds" else 1
+for now in range(3):
+    together = [w for w in wanted if stage(w) == now]
+    processes = [START.Process(target=run, args=(PARTS[w],)) for w in together]
+    for p in processes: p.start()
+    for p in processes: p.join(); failed += p.exitcode if p.exitcode >= 0 else 1
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(failed > 0)

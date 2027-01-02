@@ -1,0 +1,15 @@
+-- How far the loops of `blocks/src/lib.rs` are. Nothing outside the proofs relies on these.
+from Rattle.blocks.specs use Block, Fits, Last, Leads, ending
+from Rattle.blocks.types use Node
+from RattleGenerated.Prelude use List, cond, eqb, ℕ, ◌++◌, ◌-◌, ◌^◌, ◌≡◌, ◌≤◌
+
+-- All of `front` is behind us, and `here` is where `back` starts.
+abbrev pub Between : (ℕ → Node) → ℕ → List Block → List Block → List Block → ℕ → ℕ → Type 0
+Between holds first blocks front back before here = (blocks ≡ front ++ back) × Leads holds first front here × Leads holds here back 0 × Last front before
+abbrev pub Searched : (ℕ → Node) → ℕ → List Block → ℕ → ℕ → ℕ → ℕ → Type 0
+Searched holds first blocks before here size align = (front : List Block) × (back : List Block) × Between holds first blocks front back before here × ((p : ℕ) → Fits front size align p → ⊥)
+abbrev pub Walked : (ℕ → Node) → ℕ → List Block → ℕ → ℕ → ℕ → Type 0
+Walked holds first blocks before here start = (front : List Block) × (back : List Block) × Between holds first blocks front back before here × (ending 0 front ≤ start)
+-- Addresses only rise, and 0 is the end.
+abbrev pub left : ℕ → ℕ
+left here = cond (eqb here 0) 0 (2 ^ 64 - here)

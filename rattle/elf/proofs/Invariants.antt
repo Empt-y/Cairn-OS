@@ -1,0 +1,36 @@
+-- What holds on every turn of each loop of `elf/src/lib.rs`, and what shrinks, so that it is known to end.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.elf.crate.given use find_moves-given, load-given, map_pages-given, move_pointers-given
+from Rattle.elf.specs use HasPart, IsPart, Kept, OnlyParts, Single, Touches, eight, two
+from Rattle.elf.types use Access
+from RattleGenerated.Prelude use ⊤, ◌≡◌, ◌⊎◌
+
+abbrev pub load {𝓁} : (g : _) → load-given {𝓁, _} g
+load g = record {
+  loop-i = λ now. OnlyParts now.file.now (g.M-Memory.pages now.args.memory.old) (g.M-Memory.pages now.memory.old)
+      × (Single (g.M-Memory.pages now.args.memory.old) → Single (g.M-Memory.pages now.memory.old))
+      × ((now.code.0 < now.code.1) → IsPart now.file.now now.code.0 (now.code.1 - now.code.0) Access.Execute
+        × HasPart (g.M-Memory.pages now.memory.old) now.code.0 (now.code.1 - now.code.0) Access.Execute)
+      × (now.i ≤ now.count);
+  loop-i-measure = λ now. now.count - now.i;
+}
+abbrev pub map_pages {𝓁} : (g : _) → map_pages-given {𝓁, _} g
+map_pages g = record {
+  loop-page = λ now. ((p : ℕ) (a : Access) → g.M-Memory.pages now.memory.old p a → g.M-Memory.pages now.args.memory.old p a ⊎ ((a ≡ now.access) × Touches p now.at (now.end - now.at)))
+      × (Single (g.M-Memory.pages now.args.memory.old) → Single (g.M-Memory.pages now.memory.old))
+      × Kept (g.M-Memory.pages now.args.memory.old) (g.M-Memory.pages now.memory.old)
+      × ((p : ℕ) → Touches p now.at (now.end - now.at) → p < now.page * 4096 → g.M-Memory.pages now.memory.old p now.access)
+      × (now.at / 4096 ≤ now.page) × (now.page ≤ 262144);
+  loop-page-measure = λ now. 262144 - now.page;
+}
+abbrev pub find_moves {𝓁} : (g : _) → find_moves-given {𝓁, _} g
+find_moves g = record { loop-i = λ now. now.i ≤ now.size / 16; loop-i-measure = λ now. now.size / 16 - now.i }
+abbrev pub move_pointers {𝓁} : (g : _) → move_pointers-given {𝓁, _} g
+move_pointers g = record {
+  loop-i = λ now. Kept (g.M-Memory.pages now.args.memory.old) (g.M-Memory.pages now.memory.old)
+      × Kept (g.M-Memory.pages now.memory.old) (g.M-Memory.pages now.args.memory.old) × (now.i ≤ now.bytes / 24);
+  loop-i-measure = λ now. now.bytes / 24 - now.i;
+}

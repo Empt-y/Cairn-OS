@@ -1,0 +1,146 @@
+-- Taking memory out of a block, and the search for that block. Nothing here names a function of `blocks/src/lib.rs`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Lists use
+    IsStep, Starts, free_above, free_back, free_below, free_front, free_split, good_join, good_lower, good_split, grows,
+    leads_same, piece_none, piece_some, starts_above, starts_free, step_gives, step_takes, total_append
+from Rattle.blocks.crate.proofs.Progress use Between, left
+from Rattle.blocks.specs use
+    Allocates, Block, Fits, Free, Good, In, Last, Leads, Least, ending, piece, pieces, rounded, total
+from Rattle.blocks.types use Node
+from RattleGenerated.Prelude use None, Some
+from native.Decide use dec_lt
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The block that a chain starts with, if it isn't at its end.
+pub head : (h : ℕ → Node) (here : ℕ) (back : List Block) → here ≢ 0 → Leads h here back 0
+    → (b : Block) × (bs : List Block) × (back ≡ b ∷ bs) × (here ≡ b.start) × ((h here).size ≡ b.size) × Leads h (h here).next bs 0
+head h here [] some leads = absurd (some leads)
+head h here (b ∷ bs) some leads = (b, bs, refl, leads.0, leads.1, leads.2)
+-- One more block is behind us.
+pub pass : (h : ℕ → Node) (first : ℕ) (blocks front : List Block) (b : Block) (bs : List Block) (before here : ℕ)
+    → Between h first blocks front (b ∷ bs) before here → Between h first blocks (front ++ [ b ]) bs here (h here).next
+pass h first blocks front b bs before here it =
+    (it.0 ∙ sym (append_assoc front [ b ] bs), leads_end front first it.1, it.2.2, inr (front, b, refl, sym it.2.0))
+  where
+  leads_end : (xs : List Block) (from : ℕ) → Leads h from xs here → Leads h from (xs ++ [ b ]) (h here).next
+  leads_end [] from leads = rw leads (it.2.0, it.2.1, refl)
+  leads_end (x ∷ xs) from leads = (leads.0, leads.1, leads_end xs _ leads.2)
+-- Addresses rise.
+pub rises : (h : ℕ → Node) (front : List Block) (b : Block) (bs : List Block) (here next : ℕ) → Good 0 (front ++ (b ∷ bs)) → here ≡ b.start
+    → Leads h next bs 0 → here < 2 ^ 64 → here ≢ 0 → left next < left here
+rises h front b [] here next good at leads below some = rw leads (grind)
+rises h front b (c ∷ bs) here next good at leads below some =
+    let it = (good_split 0 front (b ∷ c ∷ bs) good).1 in
+    let (x, y, z) : (b.start + b.size < c.start) × (c.start + c.size < 2 ^ 64) × (0 < b.size) = (it.5.0, it.5.4, it.3) in
+    let up : here < next = omega only (at, leads.0, x, z) in
+    let top : next < 2 ^ 64 = omega only (leads.0, y) in
+    grind only (up, top, some, below)
+
+pub fits_split : (xs ys : List Block) (size align p : ℕ) → Fits (xs ++ ys) size align p → Fits xs size align p ⊎ Fits ys size align p
+fits_split [] ys size align p fits = inr fits
+fits_split (x ∷ xs) ys size align p (inl here) = inl (inl here)
+fits_split (x ∷ xs) ys size align p (inr there) = elim (fits_split xs ys size align p there) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+pub fits_back : (xs ys : List Block) (size align p : ℕ) → Fits ys size align p → Fits (xs ++ ys) size align p
+fits_back [] ys size align p fits = fits
+fits_back (x ∷ xs) ys size align p fits = inr (fits_back xs ys size align p fits)
+pub fits_above : (low : ℕ) (xs : List Block) (size align p : ℕ) → Good low xs → Fits xs size align p → low < p
+fits_above low [] size align p _ none = absurd none
+fits_above low (x ∷ xs) size align p good (inl here) = let a = good.0 in let b = here.0 in omega only (a, b)
+fits_above low (x ∷ xs) size align p good (inr there) =
+    let it = fits_above (x.start + x.size) xs size align p good.5 there in let a = good.0 in omega only (it, a)
+
+-- One step of writing what is left: the bytes from `a` to `e` get a node, if there are any, and come before `xs`.
+abbrev pub Wrote : (ℕ → Node) → (ℕ → Node) → ℕ → ℕ → ℕ → ℕ → Type 0
+Wrote h k a e next after = ((a < e) × ((u : ℕ) → u % 16 ≡ 0 → u ≢ a → k u ≡ h u) × (k a ≡ record { size = e - a; next = next }) × (after ≡ a))
+    ⊎ ((e ≤ a) × ((u : ℕ) → k u ≡ h u) × (after ≡ next))
+pub piece_grows : (h k : ℕ → Node) (xs : List Block) (a e next after : ℕ) → Wrote h k a e next after → Good e xs → Leads h next xs 0
+    → Leads k after (piece a e ++ xs) 0
+piece_grows h k xs a e next after (inl some) good leads =
+    rw (piece_some a e some.0, some.3) (grows h k xs a (e - a) next some.1 some.2 (good_lower a e xs (omega (some.0)) good) leads)
+piece_grows h k xs a e next after (inr none) good leads =
+    rw (piece_none a e none.0, none.2) (leads_same h k next xs 0 (λ u _. none.1 u) leads)
+pub piece_good : (low a e : ℕ) (xs : List Block) → low < a → low ≤ e → a % 16 ≡ 0 → e % 16 ≡ 0 → e < 2 ^ 64 → Good e xs → Good low (piece a e ++ xs)
+piece_good low a e xs above over one two below good = elim (dec_lt a e) [
+  | yes some ↦ rw (piece_some a e some) (above, one, omega only (one, two, some), omega only (some), omega only (some, below),
+      good_lower (a + (e - a)) e xs (omega only (some)) good)
+  | no none ↦ rw (piece_none a e (omega only (none))) (good_lower low e xs over good)
+]
+pub piece_free : (a e u : ℕ) → (Free (piece a e) u → (a ≤ u) × (u < e)) × ((a ≤ u) → (u < e) → Free (piece a e) u)
+piece_free a e u = elim (dec_lt a e) [
+  | yes some ↦ rw (piece_some a e some) (λ free. elim free [ inl it ↦ (it.0, omega only (it.1, some)) | inr none ↦ absurd none ],
+      λ from to. inl (from, omega only (to, some)))
+  | no none ↦ rw (piece_none a e (omega only (none))) (λ it. absurd it, λ from to. absurd (omega only (none, from, to)))
+]
+pub piece_total : (a e : ℕ) → total (piece a e) ≡ e - a
+piece_total a e = elim (dec_lt a e) [
+  | yes some ↦ rw (piece_some a e some) (omega)
+  | no none ↦ rw (piece_none a e (omega only (none))) (omega only (none))
+]
+
+-- A good list with a block in it, and a place inside of that.
+pub record Cut (front : List Block) (b : Block) (back : List Block) (at size : ℕ) : Type 0 where
+  pub good : Good 0 (front ++ (b ∷ back))
+  pub from : b.start ≤ at
+  pub even : at % 16 ≡ 0
+  pub evens : size % 16 ≡ 0
+  pub some : 0 < size
+  pub to : at + size ≤ b.start + b.size
+abbrev pub after_cut : List Block → Block → List Block → ℕ → ℕ → List Block
+after_cut front b back at size = front ++ (pieces b at size ++ back)
+
+mod _ (front : List Block) (b : Block) (back : List Block) (at size : ℕ) (cut : Cut front b back at size) where
+  both : Good 0 front × Good (ending 0 front) (b ∷ back)
+  both = good_split 0 front (b ∷ back) cut.good
+  pub tail_good : Good at (piece (at + size) (b.start + b.size) ++ back)
+  tail_good = 
+      piece_good at (at + size) (b.start + b.size) back (omega only (cut.some)) (omega only (cut.to)) (omega only (cut.even, cut.evens)) (omega only (both.1.1, both.1.2)) both.1.4 both.1.5
+  pub cut_good : Good 0 (after_cut front b back at size)
+  cut_good = good_join 0 front _ both.0 (rw (append_assoc (piece b.start at) _ back)
+      (piece_good _ b.start at _ both.1.0 (omega (cut.from, both.1.0)) both.1.1 cut.even (omega (cut.to, both.1.4, cut.some)) tail_good))
+  pub cut_total : total (front ++ (b ∷ back)) ≡ total (after_cut front b back at size) + size
+  cut_total = rw (total_append front (b ∷ back), total_append front (pieces b at size ++ back), total_append (pieces b at size) back,
+      total_append (piece b.start at) (piece (at + size) (b.start + b.size)), piece_total b.start at, piece_total (at + size) (b.start + b.size))
+      (omega only (cut.from, cut.to))
+  pub cut_fewer : (u : ℕ) → Free (after_cut front b back at size) u → Free (front ++ (b ∷ back)) u × (In (record { start = at; size = size }) u → ⊥)
+  cut_fewer u free = elim (free_split front _ u free) [
+    | inl a ↦ (free_front front _ u a, λ it. let low = free_below 0 front u both.0 a in omega only (low, both.1.0, cut.from, it.0))
+    | inr rest ↦ elim (free_split (pieces b at size) back u rest) [
+      | inr c ↦ (free_back front _ u (inr c), λ it. let high = free_above _ back u both.1.5 c in omega only (high, cut.to, it.1))
+      | inl p ↦ elim (free_split (piece b.start at) _ u p) [
+        | inl q ↦ let r = (piece_free b.start at u).0 q in
+            (free_back front _ u (inl (r.0, omega only (r.1, cut.to, cut.some))), λ it. omega only (r.1, it.0))
+        | inr q ↦ let r = (piece_free (at + size) (b.start + b.size) u).0 q in
+            (free_back front _ u (inl (omega only (r.0, cut.from, cut.some), r.1)), λ it. omega only (r.0, it.1))
+      ]
+    ]
+  ]
+  pub cut_rest : (u : ℕ) → Free (front ++ (b ∷ back)) u → Free (after_cut front b back at size) u ⊎ In (record { start = at; size = size }) u
+  cut_rest u free = elim (free_split front _ u free) [
+    | inl a ↦ inl (free_front front _ u a)
+    | inr (inr c) ↦ inl (free_back front _ u (free_back (pieces b at size) back u c))
+    | inr (inl it) ↦ elim (dec_lt u at) [
+      | yes low ↦ inl (free_back front _ u (free_front (pieces b at size) back u (free_front (piece b.start at) _ u ((piece_free b.start at u).1 it.0 low))))
+      | no not ↦ elim (dec_lt u (at + size)) [
+        | yes in_it ↦ inr (omega only (not), in_it)
+        | no over ↦ inl (free_back front _ u (free_front (pieces b at size) back u (free_back (piece b.start at) _ u
+            ((piece_free (at + size) (b.start + b.size) u).1 (omega only (over)) it.1))))
+      ]
+    ]
+  ]
+
+  pub taken : (bytes align step : ℕ) → size ≡ rounded bytes → (0 < align) × ((16 % align ≡ 0) ⊎ (align % 16 ≡ 0)) → IsStep align step
+      → at % step ≡ 0 → Least b.start step at → ((p : ℕ) → Fits front size align p → ⊥)
+      → Allocates (front ++ (b ∷ back)) (after_cut front b back at size) bytes align (Some at)
+  taken bytes align step is aligned known good_at least none = rw (sym is) (
+      fits_back front _ size align at (inl (cut.from, cut.to, cut.even, (step_gives align step at aligned known good_at).1)),
+      λ p fits. elim (fits_split front _ size align p fits) [
+        | inl early ↦ absurd (none p early)
+        | inr (inl it) ↦ least p it.0 (step_takes align step p known it.2 it.3)
+        | inr (inr late) ↦ let it = fits_above _ back size align p both.1.5 late in omega only (it, cut.to, cut.some)
+      ],
+      λ u it. (free_back front _ u (inl (omega (it.0, cut.from), omega (it.1, cut.to))), λ free. (cut_fewer u free).1 it),
+      cut_rest,
+      λ u free. (cut_fewer u free).0,
+      cut_total)

@@ -99,7 +99,9 @@ drives that QEMU emulates. Those of a real PC stay out of its reach.
 | `disks/` | The disk driver's workings, for virtio and NVMe drives. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
 | `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |
-| `heap/` | The memory allocator that the kernel and apps share |
+| `blocks/` | The rules of the memory allocator: what is given out, and what is free. Safe Rust, proved with Rattle |
+| `heap/` | The memory allocator that the kernel and apps share. Reads and writes for `blocks` |
+| `elf/` | The rules for loading an app. Safe Rust, proved with Rattle |
 | `rt/` | The library that apps are written with |
 | `apps/` | The apps. `hello` is the shortest example, and `notebook` shows a service |
 

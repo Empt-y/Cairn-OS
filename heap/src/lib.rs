@@ -1,109 +1,65 @@
 //! A small memory allocator, used by the kernel and by every app.
 //!
-//! Free blocks form a list sorted by address, and neighbours are merged when
-//! a block is freed. All sizes and addresses are multiples of 16 bytes.
+//! Which memory is given out, and how the free blocks are kept in order, is up to the crate
+//! `blocks`, which has no unsafe code and is proved with Rattle. What is left here is what Rattle
+//! can't do in Cairn yet: reading and writing the free memory in which the list is kept.
 #![cfg_attr(not(test), no_std)]
 
+use blocks::{Blocks, Memory, Node};
 use core::{alloc::Layout, ptr};
 
-const UNIT: usize = 16;
+/// The free memory of one `Heap`. Only `Blocks` uses it. It is proved that it asks for nothing but
+/// multiples of 16 at which the 16 bytes are free, or are just being given back.
+struct Free;
 
-struct Free {
-    size: usize,
-    next: *mut Free,
+// What `blocks` counts with, and what the proof goes by.
+const _: () = assert!(size_of::<Node>() == blocks::UNIT && align_of::<Node>() <= blocks::UNIT);
+
+impl Memory for Free {
+    #[inline]
+    fn read(&self, at: usize) -> Node {
+        // SAFETY: free memory, which the `Heap` owns, and a node was written there before.
+        unsafe { (at as *const Node).read() }
+    }
+    #[inline]
+    fn write(&mut self, at: usize, node: Node) {
+        // SAFETY: free memory, which the `Heap` owns. It is 16 bytes at a multiple of 16.
+        unsafe { (at as *mut Node).write(node) }
+    }
 }
 
 pub struct Heap {
-    first: *mut Free,
-    free_bytes: usize,
-}
-// SAFETY: a Heap owns the memory its list describes.
-unsafe impl Send for Heap {}
-
-fn size_of(layout: Layout) -> Option<usize> {
-    layout.size().max(1).checked_next_multiple_of(UNIT)
+    blocks: Blocks,
+    memory: Free,
 }
 
 impl Heap {
     pub const fn new() -> Self {
-        Self { first: ptr::null_mut(), free_bytes: 0 }
+        Self { blocks: Blocks::new(), memory: Free }
     }
     pub fn free_bytes(&self) -> usize {
-        self.free_bytes
+        self.blocks.free
     }
 
     /// Give the heap more memory.
     /// # Safety
     /// The range must be valid, unused, and never touched again by the caller.
     pub unsafe fn add(&mut self, start: usize, size: usize) {
-        let aligned = start.next_multiple_of(UNIT);
-        let size = size.saturating_sub(aligned - start) / UNIT * UNIT;
-        if size >= UNIT {
-            self.insert(aligned, size);
-        }
+        self.blocks.add(&mut self.memory, start, size);
     }
 
     pub fn allocate(&mut self, layout: Layout) -> *mut u8 {
-        let Some(size) = size_of(layout) else { return ptr::null_mut() };
-        let align = layout.align().max(UNIT);
-        let mut link: *mut *mut Free = &mut self.first;
-        // SAFETY: every node in the list is a free block that we own.
-        unsafe {
-            while !(*link).is_null() {
-                let block = *link;
-                let (start, end) = (block as usize, block as usize + (*block).size);
-                let at = start.next_multiple_of(align);
-                if at.checked_add(size).is_some_and(|stop| stop <= end) {
-                    let after = at + size;
-                    let mut rest = (*block).next;
-                    if after < end {
-                        rest = write(after, end - after, rest);
-                    }
-                    *link = if at > start { write(start, at - start, rest) } else { rest };
-                    self.free_bytes -= size;
-                    return at as *mut u8;
-                }
-                link = &mut (*block).next;
-            }
+        match self.blocks.allocate(&mut self.memory, layout.size(), layout.align()) {
+            Some(at) => at as *mut u8,
+            None => ptr::null_mut(),
         }
-        ptr::null_mut()
     }
 
     /// # Safety
     /// `at` must come from `allocate` with the same layout, and be freed once.
     pub unsafe fn free(&mut self, at: *mut u8, layout: Layout) {
-        if let Some(size) = size_of(layout) {
-            self.insert(at as usize, size);
-        }
+        self.blocks.release(&mut self.memory, at as usize, layout.size());
     }
-
-    unsafe fn insert(&mut self, start: usize, size: usize) {
-        self.free_bytes += size;
-        let mut before: *mut Free = ptr::null_mut();
-        let mut after = self.first;
-        while !after.is_null() && (after as usize) < start {
-            before = after;
-            after = (*after).next;
-        }
-        let mut block = write(start, size, after);
-        if !after.is_null() && start + size == after as usize {
-            block = write(start, size + (*after).size, (*after).next);
-        }
-        if before.is_null() {
-            self.first = block;
-        } else if before as usize + (*before).size == start {
-            (*before).size += (*block).size;
-            (*before).next = (*block).next;
-        } else {
-            (*before).next = block;
-        }
-    }
-}
-
-unsafe fn write(at: usize, size: usize, next: *mut Free) -> *mut Free {
-    let node = at as *mut Free;
-    node.write(Free { size, next });
-    node
 }
 
 #[cfg(test)]
@@ -147,7 +103,7 @@ mod tests {
             unsafe { heap.free(at, layout) };
         }
         assert_eq!(heap.free_bytes(), SIZE);
-        unsafe { assert!((*heap.first).size == SIZE && (*heap.first).next.is_null()) };
+        assert_eq!(heap.memory.read(heap.blocks.first), Node { size: SIZE, next: 0 });
     }
 
     /// The requests that the Rattle version replays, in rattle/heap/src/main.rt.
