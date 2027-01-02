@@ -47,6 +47,90 @@ fn mark(step: usize, color: u32) {
         screen.flush();
     }
 }
+/// What was chosen at the start, for when the last one went wrong. Every choice is made with the firmware's own
+/// keyboard, and holds until the computer starts again. So nobody has to change the firmware's settings for it.
+#[derive(Clone, Copy)]
+pub struct Choices {
+    /// The graphics chips may reach all memory, as before the start.
+    pub graphics: bool,
+    /// USB stays with the firmware.
+    pub usb: bool,
+    /// The IOMMU stays as it is.
+    pub iommu: bool,
+}
+static CHOICES: Global<Choices> = Global::new(Choices { graphics: false, usb: false, iommu: false });
+pub fn choices() -> Choices {
+    CHOICES.with(|c| *c)
+}
+const QUESTION: &str = "\r\n\r\nCairn is about to start. If something went wrong the last time, press a key now:\r\n\r\n\
+    \x20 P  if the picture went dark\r\n\
+    \x20 K  if typing did nothing\r\n\
+    \x20 V  if it stopped before the sixth block\r\n\r\n\
+    Otherwise just wait, or press Space to start at once.\r\n";
+/// How many times 20 ms the question stays, counted from the last key.
+const PATIENCE: usize = 200;
+
+/// Show plain text through the firmware.
+/// # Safety
+/// `system` must be the firmware's table, and the firmware still there.
+unsafe fn print(system: *const c_void, text: &str) {
+    type Print = unsafe extern "efiapi" fn(*const c_void, *const u16) -> usize;
+    // SAFETY: by our contract. Each piece ends with a zero.
+    unsafe {
+        let out: *const c_void = field(system, 64);
+        if out.is_null() {
+            return;
+        }
+        for piece in text.as_bytes().chunks(63) {
+            let mut wide = [0; 64];
+            wide.iter_mut().zip(piece).for_each(|(to, from)| *to = *from as u16);
+            field::<Print>(out, 8)(out, wide.as_ptr());
+        }
+    }
+}
+/// Ask what to do differently this time. It has to come before anything that could go wrong, and while the
+/// firmware's clock still runs, without which it wouldn't look at a keyboard on USB.
+/// # Safety
+/// As for `print`. `stall` is the firmware's.
+unsafe fn ask(system: *const c_void, stall: unsafe extern "efiapi" fn(usize) -> usize) {
+    type Read = unsafe extern "efiapi" fn(*const c_void, *mut [u16; 2]) -> usize;
+    // SAFETY: by our contract.
+    unsafe {
+        let keys: *const c_void = field(system, 48);
+        if keys.is_null() {
+            return;
+        }
+        let read = || {
+            let mut key = [0; 2];
+            (field::<Read>(keys, 8)(keys, &mut key) == 0).then_some(key[1])
+        };
+        // Whatever was pressed in the firmware's menu isn't an answer.
+        for _ in 0..100 {
+            if read().is_none() { break }
+        }
+        print(system, QUESTION);
+        let mut left = PATIENCE;
+        while left > 0 {
+            let Some(key) = read() else {
+                stall(20_000);
+                left -= 1;
+                continue;
+            };
+            let said = CHOICES.with(|c| match u8::try_from(key).unwrap_or(0).to_ascii_uppercase() {
+                b'P' => { c.graphics = true; "P: the graphics chip may use all memory this time.\r\n" }
+                b'K' => { c.usb = true; "K: the firmware keeps the keyboard this time.\r\n" }
+                b'V' => { c.iommu = true; "V: devices aren't held back this time.\r\n" }
+                b' ' => { left = 0; "" }
+                _ => "",
+            });
+            if !said.is_empty() {
+                left = PATIENCE;
+                print(system, said);
+            }
+        }
+    }
+}
+
 const REACHED: u32 = 0xF2C46D;
 const FAILED: u32 = 0xE05050;
 
@@ -77,7 +161,7 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
     type Watchdog = unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> usize;
     type Handles = unsafe extern "efiapi" fn(u32, *const [u8; 16], *const c_void, *mut usize, *mut *const *const c_void) -> usize;
     type Protocol = unsafe extern "efiapi" fn(*const c_void, *const [u8; 16], *mut *const c_void) -> usize;
-    type Print = unsafe extern "efiapi" fn(*const c_void, *const u16) -> usize;
+    type Clear = unsafe extern "efiapi" fn(*const c_void) -> usize;
 
     // SAFETY: the firmware passes valid tables, laid out as the specification says.
     unsafe {
@@ -116,15 +200,15 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
                 to.store(n, Relaxed);
             }
         }
-        if screens().next().is_none() {
-            let text = "Cairn can't draw on this screen, and goes on without it.\r\n";
-            let mut wide = [0; 80];
-            wide.iter_mut().zip(text.bytes()).for_each(|(to, from)| *to = from as u16);
-            let out: *const c_void = field(system, 64);
-            if !out.is_null() {
-                field::<Print>(out, 8)(out, wide.as_ptr());
-            }
+        let out: *const c_void = field(system, 64);
+        if !out.is_null() {
+            field::<Clear>(out, 48)(out);
         }
+        if screens().next().is_none() {
+            print(system, "Cairn can't draw on this screen, and goes on without it.\r\n");
+        }
+        let stall: Stall = field(boot, 248);
+        ask(system, stall);
         cpu::check();
         mark(0, REACHED);
         // 8868e871-e4f1-11d3-bc22-0080c73c8881: the ACPI tables
@@ -136,7 +220,6 @@ unsafe extern "efiapi" fn efi_main(image: *const c_void, system: *const c_void) 
                 TABLES.with(|t| *t = field(list, i * 24 + 16));
             }
         }
-        let stall: Stall = field(boot, 248);
         let apic = cpu::measure_timer(|| {
             stall(10_000);
         });
@@ -275,8 +358,10 @@ pub(crate) fn wake_firmware() {
 extern "sysv64" fn enter_kernel() -> ! {
     // From here on, no device can touch memory, but for what the firmware says it still needs. If
     // it forgot the chip that shows the picture, that goes dark now, just after the last mark.
+    let chosen = choices();
+    let found = IOMMU.with(|i| i.take()).filter(|_| !chosen.iommu);
     // SAFETY: mapped as device memory above, and `take` makes it happen once.
-    let held = IOMMU.with(|i| i.take()).map_or(Held::None, |found| unsafe { iommu::init(found) });
+    let held = found.map_or(Held::None, |found| unsafe { iommu::init(found, chosen.graphics) });
     mark(5, REACHED);
     // The firmware's own memory is unused now: we left its stack and tables. But it should have
     // stopped all of its devices, and not every firmware does. So while they can still reach

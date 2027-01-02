@@ -216,16 +216,18 @@ fn clean(table: Frame) -> Frame {
 }
 
 /// Block every device from memory, but for what the firmware says it still needs, and from
-/// raising interrupts.
+/// raising interrupts. With `spare`, graphics chips can go on using all memory, for when the firmware
+/// forgot to say which the picture needs.
 /// # Safety
 /// `found.registers()` must be the units' registers, mapped as device memory. Call once.
-pub(crate) unsafe fn init(found: Found) -> Held {
+pub(crate) unsafe fn init(found: Found, spare: bool) -> Held {
     let Found { maker, places, kept, whole } = found;
+    let spared = if spare { crate::pci::graphics() } else { Vec::new() };
     // SAFETY: by our contract.
-    let units = unsafe { match maker { Maker::Intel => intel::start(&places, &kept), Maker::Amd => amd::start(&places, &kept) } };
+    let units = unsafe { match maker { Maker::Intel => intel::start(&places, &kept, &spared), Maker::Amd => amd::start(&places, &kept, &spared) } };
     let held = match units.iter().flatten().count() {
         0 => Held::None,
-        n if whole && n == places.len() => Held::All,
+        n if whole && spared.is_empty() && n == places.len() => Held::All,
         _ => Held::Some,
     };
     UNITS.with(|u| *u = places.into_iter().zip(units).collect());

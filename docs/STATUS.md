@@ -79,6 +79,10 @@ controller needs some memory. Since QEMU's controllers are simple, `usb/tests/dr
 specification and can do more: larger tables, memory of the controller's own, firmware that has to let go or never
 does, slow keyboards behind fast hubs, refusals, faults on the way, and devices that say anything at all. Never tried on real hardware.
 
+**A start that went wrong can be done differently the next time.** Before anything else, Cairn asks for four seconds: P for a picture that went
+dark, K for a keyboard that did nothing, V if it stopped before the sixth block. `tests/run.py choices` tries them with nothing but a keyboard on
+USB, and with graphics that have an IOMMU of their own. `amd_choices` does P for AMD's. `docs/REAL_PC.md` says when to press what.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -115,7 +119,7 @@ tests. The kernel doesn't make any yet.
 - Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off.
 - **The USB driver has only met QEMU's controllers and our own imitation.** Untested: every real controller, hub and keyboard, whether the
   firmware lets go, and how long all of it takes. If the driver takes the controller over and then fails, a keyboard that
-  the firmware imitated is gone too. Switching VT-d off leaves USB to the firmware.
+  the firmware imitated is gone too. K at the next start leaves USB to the firmware.
 - USB is used only where the IOMMU works, and only through xHCI. PCs from before about 2015 can have keyboards at an older controller beside it, and
   some with Intel processors need a switch to be set for that, which Cairn doesn't do.
 - Of keyboards on USB, only those that know the simple form for firmware work, which nearly all do. The lamp for Caps Lock stays off. Of a
@@ -162,8 +166,10 @@ tests. The kernel doesn't make any yet.
 - QEMU's AMD IOMMU only holds devices back with `dma-remap=on`. Without that Cairn can't tell, and `status` is wrong.
 - If an AMD PC's firmware says that all devices need some memory, no drive is used there.
 - **Untested, since QEMU can't show it:** the IOMMUs of a real PC, and whether its firmware lists all
-  memory that the graphics chip still needs. If not, the picture may go dark
-  (`docs/REAL_PC.md` says what to do).
+  memory that the graphics chip still needs. If not, the picture may go dark, and P at the next start should help.
+  QEMU's graphics chip uses no memory of the PC's, so the tests only see that it could. Some old IOMMUs can't let a device through to all
+  memory. If graphics share such a one with other devices, P changes nothing, and V is left.
+- Cairn can only ask about the last start if the firmware gives it a keyboard. With a quick start set in the firmware, some may not.
 - An IOMMU for a second group of PCI buses (a segment), as some servers have, is left alone, and `status`
   then says that only some devices are held back.
 - A device behind an old PCI bridge doesn't get the memory that the firmware says it needs, since it uses the

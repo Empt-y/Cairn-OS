@@ -8,13 +8,15 @@ AMD = "dma-remap" in subprocess.run(["qemu-system-x86_64", "-device", "amd-iommu
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None, firmware=None):
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None, firmware=None, choose=""):
         """`disk` is an image file for a virtio drive, or for an NVMe one if `nvme` holds options for that,
         which can be empty. `iommu` holds the options of Intel's, is "amd" for AMD's, or None to leave it out.
         `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
         `stick` starts it from a USB stick instead of a disk.
         `firmware` is called while the firmware waits, before it starts Cairn. It can change `self.ram`
         and the table about IOMMUs in it, with `describe`.
+        `choose` has the keys to press when Cairn asks whether something went wrong the last time, or is a function that
+        does something else then.
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", "amd-iommu,intremap=on,dma-remap=on" if iommu == "amd" else f"intel-iommu,intremap=on,{iommu}"]
         self.iommus = b"IVRS" if iommu == "amd" else b"DMAR" # the firmware's table about them
@@ -40,6 +42,7 @@ class VM:
         self.arrived = queue.Queue(); threading.Thread(target=self._listen, daemon=True).start()
         if syscall: self._switch_on_syscall()
         if firmware: self._wait_for_tables(); firmware(self); self._go_on()
+        out = self.until(r"start at once\.", limit=60); choose(self) if callable(choose) else self.send(choose + " ")
         self.banner = self.until(ready, limit=60)
     def _connect(self, name):
         for _ in range(200):

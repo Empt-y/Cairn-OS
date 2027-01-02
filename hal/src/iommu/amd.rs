@@ -206,6 +206,12 @@ impl DeviceTable {
         self.write(device, 2, 1 | 1 << 5);
         self.write(device, 1, 1 << 34);
     }
+    /// All memory, and no interrupts: it may read and write, and no levels of tables say where.
+    fn spare(&self, device: u16, domain: u64) {
+        self.write(device, 1, domain | 1 << 34);
+        self.write(device, 2, 1 | 1 << 5);
+        self.write(device, 0, 3 | (READ | WRITE) << 61);
+    }
     /// What its tables say, and no interrupts. `quiet`: what else it tries isn't written down.
     fn allow(&self, device: u16, domain: u64, tables: &Tables, quiet: bool) {
         self.write(device, 1, domain | (quiet as u64) << 34);
@@ -214,16 +220,20 @@ impl DeviceTable {
     }
 }
 
-/// Switch on each unit that can block devices.
+/// Switch on each unit that can block devices, but not for the `spared` ones.
 /// # Safety
 /// As for `init`.
-pub(super) unsafe fn start(places: &[Place], kept: &[Kept]) -> Vec<Option<super::Unit>> {
+pub(super) unsafe fn start(places: &[Place], kept: &[Kept], spared: &[Device]) -> Vec<Option<super::Unit>> {
     // Everything is in the table before a unit looks at it, so that no device is without its
     // memory for a moment longer than it takes to switch over.
-    let Some((table, numbers)) = DeviceTable::new().and_then(|t| Some((t, allow_kept(&t, kept)?))) else {
+    let Some((table, mut numbers)) = DeviceTable::new().and_then(|t| Some((t, allow_kept(&t, kept)?))) else {
         return places.iter().map(|_| None).collect();
     };
-    let devices: Vec<(u16, u16)> = kept.iter().flat_map(|k| k.devices.iter().copied()).collect();
+    for device in spared {
+        numbers += 1;
+        table.spare(device.0, DEVICES - numbers);
+    }
+    let devices: Vec<(u16, u16)> = kept.iter().flat_map(|k| k.devices.iter().copied()).chain(spared.iter().map(|d| (d.0, d.0))).collect();
     places.iter().map(|place| {
         // SAFETY: by our contract.
         let unit = unsafe { Unit::start(place, table) }?;
