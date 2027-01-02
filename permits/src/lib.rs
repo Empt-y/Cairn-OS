@@ -402,7 +402,7 @@ fn may_do(permit: Permit, act: Act) -> Result<u64, Refusal>
         Act::Read => permit.rights.read,
         Act::Make => permit.rights.make,
         // Whoever started the desk can give these rights to an app, and changes nothing itself.
-        Act::Change => permit.rights.change && permit.account != FIRST,
+        Act::Change => permit.rights.change,
         Act::Folder => permit.rights.folder && permit.account != FIRST,
         Act::Rename => permit.rights.rename && permit.account != FIRST,
         Act::Remove => permit.rights.remove && permit.account != FIRST,
