@@ -25,23 +25,36 @@ Allows Act.About _ = ⊤
 Allows Act.List permit = (permit.rights.list ≡ true) × (permit.kind ≡ Kind.Folder)
 Allows Act.Open permit = (permit.rights.«open» ≡ true) × (permit.kind ≡ Kind.Folder)
 Allows Act.Read permit = (permit.rights.read ≡ true) × (permit.kind ≡ Kind.File)
--- Whoever started the desk, whose account is 0, can give this right but not use it.
+-- Whoever started the desk, whose account is 0, can give this right but not use it. It is the same with the last three.
 Allows Act.Change permit = (permit.rights.change ≡ true) × ((permit.kind ≡ Kind.File) ⊎ (permit.kind ≡ Kind.New)) × (permit.account ≢ 0)
 Allows Act.Make permit = (permit.rights.make ≡ true) × (permit.kind ≡ Kind.Folder)
+-- These three are for one name in a folder, and only a line to a name is good for them.
+Allows Act.Folder permit = (permit.rights.folder ≡ true) × (permit.kind ≡ Kind.Name) × (permit.account ≢ 0)
+Allows Act.Rename permit = (permit.rights.rename ≡ true) × (permit.kind ≡ Kind.Name) × (permit.account ≢ 0)
+Allows Act.Remove permit = (permit.rights.remove ≡ true) × (permit.kind ≡ Kind.Name) × (permit.account ≢ 0)
 
 -- The first has nothing that the second hasn't.
 abbrev pub Within : Rights → Rights → Type 0
 Within some all = (some.read ≡ true → all.read ≡ true) × (some.list ≡ true → all.list ≡ true)
     × (some.«open» ≡ true → all.«open» ≡ true) × (some.change ≡ true → all.change ≡ true) × (some.make ≡ true → all.make ≡ true)
+    × (some.folder ≡ true → all.folder ≡ true) × (some.rename ≡ true → all.rename ≡ true) × (some.remove ≡ true → all.remove ≡ true)
+
+-- None of the three rights to a name.
+abbrev pub NoNames : Rights → Type 0
+NoNames rights = (rights.folder ≡ false) × (rights.rename ≡ false) × (rights.remove ≡ false)
+-- None but those.
+abbrev pub OnlyNames : Rights → Type 0
+OnlyNames rights = (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.change ≡ false) × (rights.make ≡ false)
 
 -- What an app may have for a thing of this kind: the right to change only for a file, there or not yet, and the
--- right to make files only for a folder, and then no other right.
+-- right to make files only for a folder, and then no other right. The rights to a name only for a name, which has no others.
 abbrev pub Fits : Kind → Rights → Type 0
 Fits kind rights = (rights.change ≡ true → (kind ≡ Kind.File) ⊎ (kind ≡ Kind.New))
     × (rights.make ≡ true → (kind ≡ Kind.Folder) × (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.change ≡ false))
+    × ((kind ≡ Kind.Name) → OnlyNames rights) × ((kind ≢ Kind.Name) → NoNames rights)
 -- The right to change, and no other.
 abbrev pub OnlyChange : Rights → Type 0
-OnlyChange rights = (rights.change ≡ true) × (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.make ≡ false)
+OnlyChange rights = NoNames rights × (rights.change ≡ true) × (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.make ≡ false)
 
 -- One line was added, in one row that was free, with a number that none has. All others are what they were.
 abbrev pub Adds : Rows → Rows → ℕ → Permit → Type 0

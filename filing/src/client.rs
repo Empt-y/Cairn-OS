@@ -53,6 +53,16 @@ pub fn save<'a, E: From<Problem>>(mut ask: impl FnMut(Question) -> Result<Vec<u8
         Ok(draft) => draft,
         Err(why) => return Outcome::NotSaved(why),
     };
+    finish(ask, draft, edits)
+}
+/// Make a folder, rename or remove. `what` is one of the questions for that.
+pub fn change<E: From<Problem>>(mut ask: impl FnMut(Question) -> Result<Vec<u8>, E>, what: Question) -> Outcome<E> {
+    match ask(what).and_then(|answer| Ok(Draft::decode(&answer).map_err(Problem::from)?)) {
+        Ok(draft) => finish(ask, draft, 0),
+        Err(why) => Outcome::NotSaved(why),
+    }
+}
+fn finish<E: From<Problem>>(mut ask: impl FnMut(Question) -> Result<Vec<u8>, E>, draft: Draft, edits: u64) -> Outcome<E> {
     match ask(Question::Finish { draft, edits }) {
         // A report about something else would say nothing about this text.
         Ok(answer) => match Report::decode(&answer).ok().filter(|r| r.draft() == draft && r.save().edits == edits) {

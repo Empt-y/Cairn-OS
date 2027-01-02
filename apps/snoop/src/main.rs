@@ -3,7 +3,7 @@
 #![no_main]
 
 use rt::alloc::{format, string::String, vec, vec::Vec};
-use rt::{files::{rights, Kind, Place, Problem, Question, Trouble, BESIDE, NOTHING, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
+use rt::{files::{client::Outcome, rights, Kind, Place, Problem, Question, Trouble, BESIDE, NOTHING, PER_ACCOUNT}, say, text::{BAD, GOOD, PLAIN}, App, Ask};
 rt::app!(main);
 
 fn main(mut app: App) {
@@ -16,7 +16,8 @@ fn main(mut app: App) {
     check("it isn't given all files, though it asks for them", app.line("files").is_none() && app.line("tree").is_none());
     let refused = |r: Result<(), Trouble>, why| r == Err(Trouble::Problem(why));
     // With less than a folder: only what goes with that.
-    for (what, mine) in [("names", rights::LIST), ("file", rights::READ), ("change", rights::READ | rights::CHANGE), ("about", 0)] {
+    for (what, mine) in [("names", rights::LIST), ("file", rights::READ), ("change", rights::READ | rights::CHANGE), ("about", 0),
+        ("newfolder", rights::FOLDER), ("rename", rights::RENAME), ("delete", rights::REMOVE)] {
         let Some(place) = app.line(what).map(Place::from) else { continue };
         let no = |r| refused(r, Problem::NotAllowed);
         check("what it is can be seen", place.about().is_ok());
@@ -50,6 +51,19 @@ fn main(mut app: App) {
                 Err(_) => check("it can make a file", false),
             }
         }
+        // A line to one name is good for one thing, and nobody else can do any of these.
+        for (right, question, what) in [(rights::FOLDER, Question::MakeFolder, "make a folder"), (rights::RENAME, Question::Rename("snoop was here"), "rename it"), (rights::REMOVE, Question::Remove, "delete it")] {
+            // Without the last question, nothing comes of it.
+            let begun = place.line().ask(&question.write()).map(|a| a.first().copied());
+            check(&format!("only who was given that can {what}"), begun == Ok(Some(if mine & right != 0 { 0 } else { Problem::NotAllowed as u8 })));
+            check(&format!("nor can the right to {what} be passed on"), no(place.hand(right).map(|_| ())));
+            check(&format!("nor one to {what} by another name"), matches!(place.name("Welcome.txt", right), Err(Trouble::Problem(Problem::NotAllowed | Problem::NotAFolder))));
+        }
+        if mine & rights::RENAME != 0 {
+            for name in ["", "..", "../x", "Letters/x", "x ", "x?", "caf\u{e9}"] {
+                check(&format!("{name:?} can't be its new name"), place.rename(name) == Outcome::NotSaved(Trouble::Problem(Problem::BadName)));
+            }
+        }
         check("nobody else can make files", can || no(place.new_file("x").map(|_| ())));
         check("it can't be listed", mine == rights::LIST || no(place.list(false, |_| true).map(|_| ())));
         let mut first = String::from("x");
@@ -67,9 +81,17 @@ fn main(mut app: App) {
         check(&format!("{:?} leads nowhere", name), refused(folder.open(name).map(|_| ()), Problem::NotFound));
     }
     // More than was given.
-    for more in [0x08, 0x10, 0x80, 0xFF, rights::ALL | 0x40] {
+    for more in [0x08, 0x10, 0x20, 0x40, 0x80, 0xFF, rights::ALL | 0x40] {
         check("nobody gets rights that they don't have", refused(folder.hand(more).map(|_| ()), Problem::NotAllowed));
     }
+    // A folder is no right to change a name in it, nor the folder itself.
+    let mut first = String::from("x");
+    let _ = folder.list(false, |e| { first = e.name; false });
+    for right in [rights::FOLDER, rights::RENAME, rights::REMOVE, rights::RENAME | rights::REMOVE] {
+        check("nobody gets a line to a name from a folder", ["new", &first].iter().all(|name| folder.name(name, right).is_err()));
+    }
+    let refused_to = |o| o == Outcome::NotSaved(Trouble::Problem(Problem::NotAllowed));
+    check("who may read a folder can't change it", refused_to(folder.make_folder()) && refused_to(folder.rename("mine")) && refused_to(folder.remove()));
     // Only the shell takes files back.
     for account in [0, 1, 2, u64::MAX] {
         check("an app can't end what others have open", matches!(folder.line().ask(&rt::end(account)), Ok(a) if a == [Problem::BadQuestion as u8]));

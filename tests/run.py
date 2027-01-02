@@ -163,6 +163,42 @@ def saving():
     check("the file is as it was, and there is no new one", "Welcome to Cairn!" in vm.run("show Welcome.txt") and "snoop" not in vm.run("files")); vm.close()
 
 @part
+def naming():
+    "Folders are made, and files and folders get other names or are deleted: the one that was named, and nothing else."
+    vm = VM()
+    def has(folder): return re.findall(r"^ *(?:folder|link|\d\S* \w+)  (.*)$", re.sub(r"\x1b?[\x10-\x14]", "", vm.run(f"files {folder}")).replace("\r", ""), re.M)
+    def said(name, command, pattern, answer="", folder=None, holds=None):
+        out = vm.run(command, answer); check(name, re.search(pattern, out), out)
+        if holds is not None: got = has(folder); check("and the folder is as it should be", got == holds, got)
+    photos = ["best", "cat.jpg", "my dog.jpg"]; check("the examples are there", has("Photos") == photos, has("Photos"))
+    said("a folder is made", "newfolder Photos/Summer", "folder .*Photos/Summer.* is there now", "", "Photos", ["Summer"] + photos)
+    said("but not twice", "newfolder Photos/Summer", "something called .*Photos/Summer.* already", "", "Photos", ["Summer"] + photos)
+    vm.send("edit Photos/Summer/plan.txt\r"); vm.shows("^This file is new"); vm.send("Swim\x13"); check("a file can be made in it", *vm.shows(r"^Saved\.$")); vm.send("\x11"); vm.until()
+    for folder in ("Photos", "Photos/Summer", "Photos/Summer/"): said(f"a folder with something in it isn't deleted ({folder})", f"delete {folder}", "only an empty folder can be deleted")
+    said("a file gets another name", "rename Photos/Summer/plan.txt", "is called .*lake.txt.* now", "lake.txt\r", "Photos/Summer", ["lake.txt"])
+    said("so does a folder with all that is in it", "rename Photos/Summer", "is called .*July.* now", "July\r", "Photos/July", ["lake.txt"])
+    out = vm.run("show Photos/July/lake.txt"); check("and the text is the same", "Swim" in out, out)
+    said("a name that can't be had gets another question", "rename Photos/my dog.jpg", r"called .*cat.jpg.* already[\s\S]*can't move[\s\S]*can't have that name[\s\S]*is called .*our dog.jpg.* now", "cat.jpg\ra/b\rw?\rour dog.jpg\r", "Photos", ["July", "best", "cat.jpg", "our dog.jpg"])
+    said("Enter alone changes nothing", "rename Photos/cat.jpg", "Nothing was changed", "\r", "Photos", ["July", "best", "cat.jpg", "our dog.jpg"])
+    said("nothing is deleted without a yes", "delete Photos/cat.jpg", "can't be brought back", "n", "Photos", ["July", "best", "cat.jpg", "our dog.jpg"])
+    said("a file is deleted after one", "delete Photos/cat.jpg", "Photos/cat.jpg is deleted", "y", "Photos", ["July", "best", "our dog.jpg"])
+    said("a link goes, and not what it leads to", "delete Photos/best", "what it leads to stays[\\s\\S]*is deleted", "y", "Photos", ["July", "our dog.jpg"])
+    said("what was deleted is gone", "show Photos/cat.jpg", "There is no cat.jpg")
+    vm.run("delete Photos/July/lake.txt", "y"); said("a folder can go once it is empty", "delete Photos/July", "It is an empty folder[\\s\\S]*is deleted", "y", "Photos", ["our dog.jpg"])
+    for command, pattern in {"newfolder": "what the folder is to be called", "newfolder /": "what the folder is to be called", "rename": "which file or folder", "rename /": "which file or folder", "delete": "which file or folder", "delete /": "which file or folder", "delete nothing": "There is no .*nothing",
+                             "newfolder a?b": "a new folder can't have that name", "newfolder Phot/x": "There is no .*Phot", "newfolder Odd/torn/x": "can't be read", "start rename Welcome.txt": "needs the keyboard", "newfolder ../x": "whole path from the top"}.items():
+        said(f"'{command}' is explained", command, pattern)
+    said("a name that is nearly another gets a question", "newfolder Photo", "but there is .*Photos.*Make a new folder called .*Photo", "n"); before = has("")
+    for name, path, answer in (("newfolder", "Zed", ""), ("rename", "Welcome.txt", ""), ("delete", "Welcome.txt", "y"), ("delete", "Photos/our dog.jpg", "y")):
+        out = vm.run(f"snoop-{name} {path}", answer); check(f"an app that takes '{name}' can do no more with {path}", "no more than I was given" in out and "failed" not in out, out)
+    rounds = []
+    for _ in range(3):
+        for _ in range(4): vm.run("snoop-newfolder Zed"); vm.run("snoop-rename Welcome.txt"); vm.run("snoop-delete Welcome.txt", "y")
+        rounds.append(numbers(vm))
+    check("they leave nothing behind", rounds[1] and rounds[1] == rounds[2] and has("") == before and "Zed" not in before, (rounds, before))
+    vm.run("newfolder Later"); vm.crash("desk"); out = vm.run("newfolder Later"); check("after a crash of the desk, it can be done again", "is there now" in out, out); vm.close()
+
+@part
 def services():
     vm = VM()
     out = vm.run("note", "n"); check("a service can be refused", "wasn't allowed" in out and "notebook" not in vm.run("status"), out)

@@ -278,7 +278,7 @@ fn any_bytes_are_dealt_with() {
     for _ in 0..200_000 {
         let length = (random() % 24) as usize;
         let mut q: Vec<u8> = (0..length).map(|_| random() as u8).collect();
-        if let Some(first) = q.first_mut() { *first %= 8 }
+        if let Some(first) = q.first_mut() { *first %= 16 }
         if random() % 3 == 0 { q = [&[3][..], ["cat", "Secret", "..", "plan", "link"][(random() % 5) as usize].as_bytes()].concat() }
         // Lines of the app only: they never lead to anything outside of Photos.
         let lines: Vec<u64> = (0..=s.next).filter(|n| *n > photos).collect();

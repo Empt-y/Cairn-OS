@@ -1,6 +1,6 @@
 //! The desk: it gets the questions of apps, and asks for them what they may know. Who may do
 //! what is up to the crate `permits`.
-use crate::{messages::is_name, names::may_make, storing::Work, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, NOTHING, ROOM};
+use crate::{messages::is_name, names::may_make, rights, storing::Work, tree, About, Answer, Kind, Listing, Problem, Question, MOST_ENTRIES, NOTHING, ROOM};
 use alloc::{boxed::Box, vec, vec::Vec};
 use crate::saving::{Saving, Target};
 use finish::Mark;
@@ -77,22 +77,53 @@ impl Desk {
     /// A line to a new file. Nothing is made before it is saved.
     fn new_file(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, name: &str) -> Result<permits::Handed, Problem> {
         let new = self.permits().make(number)?;
-        let result = match self.permits().permit(new.line) {
-            _ if self.saving.in_doubt() => Err(Problem::Doubt),
-            _ if !may_make(name) => Err(Problem::BadName),
-            Some(permit) => match Answer::split(&reader(&Work::Vacant { folder: permit.id, name }.write())) {
-                Ok([1]) => Ok(()),
-                Ok([0]) => Err(Problem::Exists),
-                Ok(_) => Err(Problem::Damaged),
-                Err(problem) => Err(problem),
-            },
-            None => Err(Problem::NotAllowed),
-        };
+        let result = self.look(reader, new.line, name, true);
+        self.allow(new, name, result)
+    }
+    /// A line to one name in a folder. Nothing is changed by that.
+    fn name(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, number: u64, rights: u8, name: &str) -> Result<permits::Handed, Problem> {
+        // What is there can't be made, and the others are for what is there.
+        let is_new = rights & rights::FOLDER != 0;
+        if is_new && rights != rights::FOLDER {
+            return Err(Problem::BadQuestion);
+        }
+        let new = self.permits().name(number, rights::parse(rights))?;
+        let result = self.look(reader, new.line, name, is_new);
+        self.allow(new, name, result)
+    }
+    /// Keep the name that a new line is for, or forget the line.
+    fn allow(&mut self, new: permits::Handed, name: &str, result: Result<u64, Problem>) -> Result<permits::Handed, Problem> {
         match result {
-            Ok(()) => self.saving.allow_new(new.line, name),
+            Ok(id) => self.saving.allow(new.line, name, id),
             Err(_) => self.permits().close(new.line),
         }
-        result.map(|()| new)
+        result.map(|_| new)
+    }
+    /// What has this name in the folder that a new line is for. If `is_new`, nothing may have it, and then
+    /// this is 0.
+    fn look(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, line: u64, name: &str, is_new: bool) -> Result<u64, Problem> {
+        let folder = self.permits().permit(line).ok_or(Problem::NotAllowed)?.id;
+        if self.saving.in_doubt() {
+            return Err(Problem::Doubt);
+        }
+        if is_new && !may_make(name) {
+            return Err(Problem::BadName);
+        }
+        if !is_name(name) {
+            return Err(Problem::NotFound);
+        }
+        // This also says so if nothing can be changed here.
+        match (Answer::split(&reader(&Work::Vacant { folder, name }.write()))?, is_new) {
+            ([1], true) => return Ok(0),
+            ([0], true) => return Err(Problem::Exists),
+            ([1], false) => return Err(Problem::NotFound),
+            ([0], false) => {}
+            _ => return Err(Problem::Damaged),
+        }
+        let answer = reader(&tree::about(folder, &Question::Open(name)));
+        let (id, about) = Answer::split(&answer)?.split_first_chunk().ok_or(Problem::Damaged)?;
+        About::parse(about).ok_or(Problem::Damaged)?;
+        Ok(u64::from_le_bytes(*id))
     }
     /// Saves that came to nothing may still have their text at the reader, which can forget it.
     /// To be called after each `dropped` and `end`.
@@ -106,15 +137,13 @@ impl Desk {
             Question::List { .. } => Act::List,
             Question::Open(_) => Act::Open,
             Question::Read { .. } | Question::ReadVersion { .. } => Act::Read,
-            Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } => {
+            Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } | Question::MakeFolder | Question::Rename(_) | Question::Remove => {
                 let mut permits = Permits { rows: &mut self.rows, next: &mut self.next_account, last: &mut self.last };
                 return self.saving.ask(reader, &mut permits, number, &what).map(Reply::Say);
             }
             Question::New(name) => return self.new_file(reader, number, name).map(handed),
-            Question::Hand { rights } => {
-                let rights = crate::rights::parse(rights).ok_or(Problem::NotAllowed)?;
-                return Ok(handed(self.permits().hand(number, rights)?));
-            }
+            Question::Name { rights, name } => return self.name(reader, number, rights, name).map(handed),
+            Question::Hand { rights } => return Ok(handed(self.permits().hand(number, rights::parse(rights))?)),
         };
         // A file that isn't there yet is empty. Once it is, this line is for saving it only.
         if matches!(what, Question::ReadVersion { .. }) && matches!(self.target(number), Ok((_, Target::New { .. }))) {

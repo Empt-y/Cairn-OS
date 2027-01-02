@@ -128,6 +128,25 @@ impl Place {
     pub fn new_file(&self, name: &str) -> Result<(Place, u64), Trouble> {
         self.handed(Question::New(name))
     }
+    /// A line to this one name in this folder, good for what `rights` say, and its account.
+    pub fn name(&self, name: &str, rights: u8) -> Result<(Place, u64), Trouble> {
+        self.handed(Question::Name { rights, name })
+    }
+    /// Through a line to a name: make a folder that is called that.
+    pub fn make_folder(&self) -> client::Outcome<Trouble> {
+        self.change(Question::MakeFolder)
+    }
+    /// Give what has the name another one in the same folder. The line then goes with the new one.
+    pub fn rename(&self, to: &str) -> client::Outcome<Trouble> {
+        self.change(Question::Rename(to))
+    }
+    /// Remove what has the name. A folder has to be empty.
+    pub fn remove(&self) -> client::Outcome<Trouble> {
+        self.change(Question::Remove)
+    }
+    fn change(&self, what: Question) -> client::Outcome<Trouble> {
+        client::change(|question| self.ask(question, 256).map(|a| a.0), what)
+    }
     /// Another line to the same, with these rights, and its account.
     pub fn hand(&self, rights: u8) -> Result<(Place, u64), Trouble> {
         self.handed(Question::Hand { rights })
