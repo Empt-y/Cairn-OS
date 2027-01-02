@@ -1,12 +1,22 @@
 #!/bin/bash
-# prove.sh CRATE [SECONDS]: proves a crate of Cairn's with Rattle, from the same source that
+# prove.sh [CRATE [SECONDS]]: proves a crate of Cairn's with Rattle, from the same source that
 # rustc compiles. That no function of it can panic or run for ever is always claimed. What
 # else is claimed stands in the source, as `//@ ` comments, in the words of CRATE/specs.
-# Prints ALL PROVED, or the open goals. Needs the full compiler: see README.md.
+# Prints ALL PROVED, or the open goals. Without a CRATE it proves them all. Needs setup.sh first, and root.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd); crate=$1
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ $# = 0 ]]; then
+  # A crate that claims something and has no proofs counts as well, and fails. Three at a time need about 4 GB.
+  cd "$here/.."
+  { ls -d rattle/*/proofs | cut -d/ -f2; grep -lE '^ *//@ ' */src/*.rs | cut -d/ -f1; } | sort -u |
+    xargs -P 3 -n 1 bash -c 'r=0; said=$("$0" "$1" 2>&1) || r=1; echo "$1: $said"; [[ $r = 0 ]] || { echo "$1: NOT PROVED"; exit 1; }' "$here/prove.sh" ||
+    { echo "error: not every crate is proved"; exit 1; }
+  echo "EVERY CRATE IS PROVED"; exit
+fi
+crate=$1
 P=${PROOFS:-/root/rp}; L=$P/$crate; O=$L/out; R=${PREBUILT:-/root/rattle-prebuilt}
 if [[ ${3:-} != inside ]]; then
+  [[ -d $here/$crate/proofs ]] || { echo "error: there are no proofs for $crate in rattle/"; exit 1; }
   # Whatever stands in a `//@` comment is part of what is proved, but not of what rustc compiles. So nothing but claims may.
   [[ -z $(find $here/../$crate/src -mindepth 1 -type d) ]] || { echo "error: a folder in $crate/src, which isn't covered"; exit 1; }
   if grep -HnE '//[[:space:]]*@' "$here/../$crate/src"/*.rs | grep -vE '^[^:]*:[0-9]+: *//@ ((ensures|requires)( [a-z_]+)? \{ .* \}|ghost [a-z_]+: \{ .* \};?)$'; then
@@ -21,12 +31,8 @@ if [[ ${3:-} != inside ]]; then
   perl -0pi -e 's/#\[cfg\(test\)\]\n#\[path = [^\n]*\nmod \w+;\n//g' $L/src/lib.rt
   rm $L/src/lib.rs
   for f in $L/src/*.rs; do [[ ! -e $f ]] || { sed -e 's#^\( *\)//@ #\1#' -e '/^#\[cfg_attr(test, .*)\]$/d' $f > ${f%.rs}.rt; rm $f; }; done
-  systemctl reset-failed rattle-proof 2>/dev/null || true; : > $L/log; r=0
-  systemd-run --unit=rattle-proof --wait --collect --quiet -p MemoryMax=14G -p MemorySwapMax=1G -p CPUQuota=800% -p Nice=15 \
-    -p IOSchedulingClass=idle -p RuntimeMaxSec=${2:-600} -p PrivateNetwork=yes -p NoNewPrivileges=yes -p PrivateTmp=yes \
-    -p PrivateDevices=yes -p ProtectSystem=strict -p ReadWritePaths=$P -p CapabilityBoundingSet= -p InaccessiblePaths=-/mnt \
-    -E PROOFS=$P -E PREBUILT=$R ${RATTLE:+-E RATTLE=$RATTLE} -p StandardOutput=append:$L/log -p StandardError=append:$L/log bash $L/prove.sh $crate 0 inside || r=$?
-  cat $L/log; exit $r
+  "$here/alone.sh" $P ${2:-600} env PROOFS=$P PREBUILT=$R ${RATTLE:+RATTLE=$RATTLE} bash $L/prove.sh $crate 0 inside
+  exit
 fi
 export LC_ALL=C TMPDIR=$P/tmp GLIBC_TUNABLES=glibc.malloc.top_pad=67108864:glibc.malloc.hugetlb=1:glibc.malloc.tcache_count=1000
 cd ${RATTLE:-/root/rattle}/rattle; std="core os access heap global alloc std"
@@ -43,4 +49,5 @@ src="$(outs interface --interface core alloc std) $(outs codegen-interface --cod
 step interface $src; step codegen-interface $src; step contracts "${logic[@]}" $src $con $(antt specs)
 step theorem "${logic[@]}" $src $con --contracts $O/$crate.contracts $(antt proofs)
 step typing "${logic[@]}" $con $O/$crate.theorem; echo "ALL PROVED"
-echo "peak $(($(cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak) / 1048576)) MB"
+peak=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.peak
+[[ ! -r $peak ]] || echo "peak $(($(cat $peak) / 1048576)) MB"

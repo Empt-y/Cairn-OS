@@ -156,6 +156,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | The prompt waits up to 8 seconds for the first look at USB. Mostly it takes less than one | Then what it found can be said before the prompt, and the first thing that is typed isn't lost |
 | 2027-01-02 | Hubs are included, and everything else on USB is left alone | Many PCs have hubs inside, and so do many screens and keyboards |
 | 2027-01-02 | The driver is also tested on an imitation of a controller, in `usb/tests` | QEMU's have no larger tables, no firmware that holds on, and no slow keyboards behind fast hubs. Real PCs do |
+| 2027-01-02 | GitHub runs the Rattle proofs on every change, with the prebuilt compiler. Its checksum is fixed, and it runs without network | Run by hand, a proof that no longer holds could go unnoticed |
+| 2027-01-02 | Rattle's library is checked anew each time, and not kept between runs | It takes two minutes, no longer than the tests beside it, and nothing stale or changed by others can get in |
 
 ## Third-party crates
 

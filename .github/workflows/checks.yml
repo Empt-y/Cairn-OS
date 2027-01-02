@@ -1,5 +1,4 @@
-# The checks that CLAUDE.md asks for. The Rattle proofs aren't here: their setup isn't
-# automated (rattle/README.md).
+# The checks that CLAUDE.md asks for, and the Rattle proofs (rattle/README.md).
 name: Checks
 on: [push, pull_request]
 permissions:
@@ -43,3 +42,16 @@ jobs:
       - name: Install the Rust of rust-toolchain.toml
         run: rustup toolchain install
       - run: python3 tests/no_c.py
+
+  proofs:
+    name: Rattle proofs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # This job runs a compiler that others built, so nothing of ours lies around for it.
+          persist-credentials: false
+      - name: Set up Rattle, and check its logic and library
+        run: sudo rattle/setup.sh
+      - run: sudo rattle/prove.sh

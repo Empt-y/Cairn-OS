@@ -9,8 +9,8 @@ memory limits, app loading at random addresses, lines between containers,
 services that start when needed, devices confined by the IOMMU, a driver for
 virtio and NVMe disks, files and folders that are handed to apps one at a time, a shell, power off.
 `tests/run.py` passes in QEMU. Cairn also runs in Hyper-V (`tests/hyperv.ps1`, tried by hand). `tests/no_c.py` finds no C in Cairn.
-GitHub runs `build.sh` and both of these on every push and pull request (`.github/workflows/checks.yml`),
-but not the Rattle proofs, LCHFS or Hyper-V. Without KVM, `machines` in `tests/run.py` can't pass.
+GitHub runs `build.sh`, both of these and all Rattle proofs on every push and pull request (`.github/workflows/checks.yml`),
+but not LCHFS or Hyper-V. Without KVM, `machines` in `tests/run.py` can't pass.
 
 **Cairn reads LCHFS disks**, with the file service from that project: `LCHFS=folder ./build.sh` includes it.
 A disk made on Linux with 14,987 files, folders and links reads the same in Cairn as on Linux.

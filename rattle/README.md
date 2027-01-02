@@ -159,8 +159,24 @@ Not proved for `lines`, and so still to be trusted or tested:
 - Whose turn it is, copying the messages, time limits, and waiting for an app to end.
 - rustc, which makes the program that runs, and Rattle itself. This goes for every proof here.
 
-`prove.sh` needs the full compiler, set up in `/root/rattle-prebuilt`, with its library
-proofs and lists in `/root/rp`. Setting those up isn't automated yet.
+### Running them
+
+GitHub proves every crate on each push and pull request (`.github/workflows/checks.yml`). By hand, as
+root on Linux with 8 GB of memory:
+
+    rattle/setup.sh             # once, about two minutes: fetches Rattle, and checks its logic and library
+    rattle/prove.sh             # every crate, under a minute
+    rattle/prove.sh permits     # or only one
+
+`setup.sh` gets the compiler that others built (see `docs/DECISIONS.md`) and stops if it isn't the very file
+that was checked before. The rest is Rattle's own source, at one fixed commit. All of it goes to `/root/rattle`,
+`/root/rattle-prebuilt` and `/root/rp`, unless `RATTLE`, `PREBUILT` and `PROOFS` name other folders. The
+compiler only ever runs through `alone.sh`, without network and with one folder to write to. Of Rattle's library,
+the contracts are checked. That its code keeps to them is for Rattle's own proofs, which don't run here.
+
+A new crate is included as soon as it has a folder here with `proofs/`. One that has `//@` claims and no
+such folder fails. What no check can notice is a claim that was taken out or made weaker, here or in
+`specs/`. So look at those lines in every change.
 
 ## Twins
 
