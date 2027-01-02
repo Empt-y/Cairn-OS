@@ -17,7 +17,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
 - **Safety limits today:**
-  - Devices are held back from memory only on PCs with an Intel IOMMU (the hardware that restricts device memory access), not with AMD's. `status` says whether they are. Under QEMU 8.2, a rogue driver can still reset the machine.
+  - Devices are held back from memory only on PCs with an IOMMU, the hardware that restricts device memory access, from Intel or AMD. This was only tried in QEMU. `status` says whether they are. Under QEMU 8.2, a rogue driver can still reset the machine.
   - Any app that can write to the screen can imitate Cairn's own messages, or keep writing after being started in the background.
   - A serious bug in the kernel could switch off memory protection (a small guard beneath the kernel is planned, not built yet). There is no defence against processor side channels such as Meltdown or Spectre.
   - When a background app ends (or when the file service is busy), its file permissions are taken back at your next command, not at once. An app given a folder can keep what it already read.
@@ -44,6 +44,8 @@ qemu-system-x86_64 -machine q35 -cpu max -m 256 -bios /usr/share/ovmf/OVMF.fd \
 ```
 
 The folder `esp` in the last line is made by `./build.sh`, so run both commands in Cairn's own folder. Install Rust with `rustup`, which also fetches the extra parts that Cairn needs. `OVMF.fd` is in this place on Debian and Ubuntu; other systems keep it elsewhere.
+
+To imitate a PC with AMD's IOMMU instead, use `-device amd-iommu,intremap=on,dma-remap=on`. It needs QEMU 10.2 or newer. Don't leave out `dma-remap=on`: devices aren't held back without it, and Cairn can't tell.
 
 You can also attach a copy of a raw disk image (`copy.img`). Type a space and `\` at the end of the last line of the command above, then add these two lines. With the public build, only the app `drive` looks at this disk: `files` and `show` still use the built-in sample files.
 

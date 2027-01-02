@@ -141,6 +141,10 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | The shell asks before something is deleted, every time. There is no bin | An app could leave the question out. A bin needs room and a way to empty it, so it is a step of its own |
 | 2027-01-02 | Only an empty folder can be deleted, and a rename stays in its folder and never replaces anything | A wrong name then costs one file at most. Moving needs a right to two folders, which comes later |
 | 2027-01-02 | `rename` asks for the new name itself, instead of taking both in one line | Names can have spaces, so two in one line need quotes. The app then also needs to know only one path |
+| 2027-01-02 | Owner: AMD's IOMMU now rather than later. What both makers have in common is in `hal/src/iommu.rs`, and the rest in a file for each | The rules are the same whoever made the PC, and are written once |
+| 2027-01-02 | AMD's table of devices has an entry for every device that there could be, and all units share it. It takes 2 MB | A device without an entry, or with an empty one, could do anything. So one that nobody knows of, or that is plugged in later, is refused too |
+| 2027-01-02 | What a device without a driver tries in vain isn't written down on AMD | Otherwise it could fill the list, and a driver's device wouldn't be caught |
+| 2027-01-02 | The tests for AMD need QEMU 10.2, and are left out with a note on older ones | QEMU 8.2 never tells whom its AMD IOMMU caught, so a rogue driver would be held back but not stopped |
 
 ## Third-party crates
 

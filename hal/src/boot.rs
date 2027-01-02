@@ -229,8 +229,8 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     tables.protect(apic, apic + 4096, KernelAccess::Device);
     // Devices only get what was set apart above.
     let iommu = devices.and_then(|d| d.find(|start, end| kept.iter().any(|k| k.0 <= start && end <= k.1)));
-    for base in iommu.iter().flat_map(|found| found.registers()) {
-        tables.protect(base, base + 4096, KernelAccess::Device);
+    for (start, end) in iommu.iter().flat_map(|found| found.registers()) {
+        tables.protect(start, end, KernelAccess::Device);
     }
     IOMMU.with(|i| *i = iommu);
     tables.protect(0, 4096, KernelAccess::None); // null pointers fault

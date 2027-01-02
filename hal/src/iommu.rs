@@ -4,28 +4,33 @@
 //! controls a device controls everything. We switch it on with nothing allowed, but
 //! for the memory that the firmware says some of its own devices still need.
 //! Then a driver's device gets the pages that the driver shares with it.
-//! Register and table layouts are from Intel's VT-d specification, chapters 8 to 11.
+//!
+//! Intel and AMD each have a kind of their own. What they have in common is here, and the rest in `intel`
+//! and `amd`: how the firmware describes them, their registers, and what their tables look like.
 extern crate alloc;
-use crate::{memory::{Frame, PAGE}, pci::{self, Device, Resting}, space::{KernelAccess, KernelMap}, Global};
+mod amd;
+mod intel;
+use crate::{memory::{Frame, PAGE}, pci::{Device, Resting}, Global};
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::ffi::c_void;
+use core::ops::Range;
 use core::sync::atomic::{fence, Ordering::SeqCst};
 
 /// One IOMMU. A PC can have several, each for devices of its own.
 struct Unit {
-    base: u64, levels: u32, root: Frame, buses: Vec<(u8, Frame)>, _interrupts: Frame,
-    /// The devices in use, each with the number of its domain. The unit remembers what a device
-    /// may reach under this number, so no two may share one, wherever they are.
+    hardware: Hardware,
+    /// The devices that have a driver, each with the number of its domain. The unit remembers what a
+    /// device may reach under this number, so no two may share one, wherever they are.
     busy: Vec<(Device, u64)>,
     /// Devices that were reset after their last driver, and not used since.
     resting: Vec<Resting>,
-    /// How many numbers the unit can tell apart.
-    domains: u64,
-    /// Devices that the firmware still needs, with the memory that it says they need. No driver
-    /// gets one of these.
-    kept: Vec<(Device, Tables)>,
+    /// The numbers that are left for devices with a driver.
+    domains: Range<u64>,
+    /// Devices that the firmware still needs, as first and last. No driver gets one of these.
+    kept: Vec<(u16, u16)>,
 }
+enum Hardware { Intel(intel::Unit), Amd(amd::Unit) }
 /// Every unit's place, and the unit if it could be switched on.
 static UNITS: Global<Vec<(Place, Option<Unit>)>> = Global::new(Vec::new());
 static HELD: Global<Held> = Global::new(Held::None);
@@ -40,26 +45,40 @@ pub fn devices_held() -> Held {
     HELD.with(|h| *h)
 }
 
-/// Where a unit is and which devices it is in charge of: those on its list, or all that no
-/// other unit lists.
-struct Place { base: u64, all: bool, listed: Vec<(u16, u16)> }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maker { Intel, Amd }
+/// Where a unit is and which devices it is in charge of: those on its list, as first and last, or
+/// all that no other unit lists. `flags` are the firmware's wishes, for AMD's.
+struct Place { base: u64, all: bool, listed: Vec<(u16, u16)>, flags: u8 }
 /// Memory that devices still need, by what the firmware says.
-struct Kept { start: u64, end: u64, devices: Vec<Device> }
+struct Kept { start: u64, end: u64, rights: u64, devices: Vec<(u16, u16)> }
+// What a device may do with a page.
+const READ: u64 = 1;
+const WRITE: u64 = 2;
+
 pub(crate) struct Found {
+    maker: Maker,
     places: Vec<Place>,
     kept: Vec<Kept>,
     /// Whether every device has a unit in charge of it.
     whole: bool,
 }
 impl Found {
-    /// The first page of each unit's registers.
-    pub fn registers(&self) -> impl Iterator<Item = u64> + '_ {
-        self.places.iter().map(|p| p.base)
+    fn new(maker: Maker) -> Self {
+        Found { maker, places: Vec::new(), kept: Vec::new(), whole: true }
     }
+    /// Where each unit's registers start and end. Intel's may have more, which the first tell.
+    pub fn registers(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let size = match self.maker { Maker::Intel => PAGE as u64, Maker::Amd => amd::REGISTERS };
+        self.places.iter().map(move |p| (p.base, p.base + size))
+    }
+}
+fn among(list: &[(u16, u16)], device: Device) -> bool {
+    list.iter().any(|r| (r.0..=r.1).contains(&device.0))
 }
 /// Which unit is in charge of a device.
 fn in_charge<'a>(places: impl Iterator<Item = &'a Place> + Clone, device: Device) -> Option<usize> {
-    places.clone().position(|p| p.listed.iter().any(|r| (r.0..=r.1).contains(&device.0))).or_else(|| places.clone().position(|p| p.all))
+    places.clone().position(|p| among(&p.listed, device)).or_else(|| places.clone().position(|p| p.all))
 }
 fn with_unit<R>(device: Device, f: impl FnOnce(&mut Unit) -> R) -> Option<R> {
     UNITS.with(|u| {
@@ -71,15 +90,18 @@ fn with_unit<R>(device: Device, f: impl FnOnce(&mut Unit) -> R) -> Option<R> {
 /// The firmware's table about IOMMUs, checked to hold together. It can only be read while the
 /// firmware's tables are mapped.
 #[derive(Clone, Copy)]
-pub(crate) struct Description { at: u64, end: u64 }
-/// A part of it: a unit, or memory that devices still need. Of its devices, each has a place
-/// in `scopes..end`.
+pub(crate) struct Description { maker: Maker, at: u64, end: u64 }
+/// A part of it: a unit, or memory that devices still need, and others that we don't use.
 #[derive(Clone, Copy)]
-struct Part { kind: u32, at: u64, scopes: u64, end: u64 }
+struct Part { at: u64, end: u64 }
 
 fn get8(at: u64) -> u8 {
     // SAFETY: callers stay inside tables whose lengths they state themselves, by `open`'s contract.
     unsafe { (at as *const u8).read() }
+}
+fn get16(at: u64) -> u16 {
+    // SAFETY: as above.
+    unsafe { (at as *const u16).read_unaligned() }
 }
 fn get32(at: u64) -> u32 {
     // SAFETY: as above.
@@ -103,120 +125,52 @@ impl Description {
             return None;
         }
         let mut tables = (36..(get32(list + 4) as u64).saturating_sub(7)).step_by(8).map(|at| get64(list + at)).filter(|t| *t != 0);
-        let dmar = tables.find(|t| get32(*t) == u32::from_le_bytes(*b"DMAR"))?;
-        if get32(dmar + 4) < 48 {
+        let (maker, table) = tables.find_map(|t| match &get32(t).to_le_bytes() {
+            b"DMAR" => Some((Maker::Intel, t)),
+            b"IVRS" => Some((Maker::Amd, t)),
+            _ => None,
+        })?;
+        // Both makers' tables have 48 bytes before the first part, and a part's length at its third byte.
+        if get32(table + 4) < 48 {
             return None;
         }
-        // Bits 0 and 1 together: the firmware asks for the older interrupt mode to stay.
-        if get8(dmar + 37) & 3 == 3 {
-            crate::cpu::keep_apic_mode();
+        if maker == Maker::Intel {
+            intel::heed(table);
         }
-        let (mut at, end) = (dmar + 48, dmar + get32(dmar + 4) as u64);
-        while at + 4 <= end {
-            let (kind, length) = (get32(at) & 0xFFFF, (get32(at) >> 16) as u64);
-            if length < 4 || at + length > end {
+        let found = Description { maker, at: table + 48, end: table + get32(table + 4) as u64 };
+        let mut at = found.at;
+        while at + 4 <= found.end {
+            let length = get16(at + 2) as u64;
+            if length < 4 || at + length > found.end {
                 return None;
             }
-            if let Some(head) = head(kind) {
-                let mut scope = at + head;
-                while scope + 6 <= at + length {
-                    let size = get8(scope + 1) as u64;
-                    if size < 6 || scope + size > at + length {
-                        return None;
-                    }
-                    scope += size;
-                }
-                if length < head {
-                    return None;
-                }
+            let part = Part { at, end: at + length };
+            if !match maker { Maker::Intel => intel::holds(part), Maker::Amd => amd::holds(part) } {
+                return None;
             }
             at += length;
         }
-        Some(Description { at: dmar + 48, end })
+        Some(found)
     }
     fn parts(self) -> impl Iterator<Item = Part> + Clone {
-        let length = |at: u64| (get32(at) >> 16) as u64;
-        let starts = core::iter::successors(Some(self.at), move |at| Some(at + length(*at)).filter(|n| n + 4 <= self.end)).take_while(move |at| at + 4 <= self.end);
-        starts.filter_map(move |at| {
-            let kind = get32(at) & 0xFFFF;
-            Some(Part { kind, at, scopes: at + head(kind)?, end: at + length(at) })
-        })
+        let first = Some(self.at).filter(|at| at + 4 <= self.end);
+        let starts = core::iter::successors(first, move |at| Some(at + get16(at + 2) as u64).filter(|n| n + 4 <= self.end));
+        starts.map(|at| Part { at, end: at + get16(at + 2) as u64 })
     }
     /// The memory that devices still need, in whole pages. Nobody else may have it.
     pub fn kept(self) -> impl Iterator<Item = (u64, u64)> + Clone {
-        self.parts().filter(|p| p.kind == MEMORY).filter_map(|p| p.memory())
+        self.parts().filter_map(move |p| match self.maker { Maker::Intel => intel::memory(p), Maker::Amd => amd::memory(p) })
     }
     /// What it says about units and devices. `apart` tells whether some memory was set
     /// apart for devices. They don't get what wasn't, whatever the firmware says.
     pub fn find(self, apart: impl Fn(u64, u64) -> bool) -> Option<Found> {
-        let mut found = Found { places: Vec::new(), kept: Vec::new(), whole: true };
-        // The upper half of the second number is a PCI segment. We know of devices in the first only.
-        for p in self.parts().filter(|p| p.kind == UNIT) {
-            let base = get64(p.at + 8);
-            if base == 0 || base % PAGE as u64 != 0 {
-                return None;
-            }
-            if get32(p.at + 4) >> 16 != 0 || found.registers().any(|b| b == base) {
-                found.whole = false;
-                continue;
-            }
-            let mut listed = Vec::new();
-            for (what, device) in p.devices() {
-                listed.push((device.0, device.0));
-                if what == BRIDGE {
-                    let behind = device.config(0x18);
-                    listed.push(((behind >> 8 & 0xFF) as u16 * 256, (behind >> 16 & 0xFF) as u16 * 256 + 255));
-                }
-            }
-            found.places.push(Place { base, all: get32(p.at + 4) & 1 == 1, listed });
-        }
-        // One for all others also has those that are plugged in later.
-        found.whole &= found.places.iter().any(|p| p.all) || pci::devices().all(|d| in_charge(found.places.iter(), d).is_some());
-        for p in self.parts().filter(|p| p.kind == MEMORY && get32(p.at + 4) >> 16 == 0) {
-            if let Some((start, end)) = p.memory().filter(|m| apart(m.0, m.1)) {
-                found.kept.push(Kept { start, end, devices: p.devices().map(|d| d.1).collect() });
-            }
-        }
+        let found = match self.maker { Maker::Intel => intel::find(self.parts(), apart), Maker::Amd => amd::find(self.parts(), apart) }?;
         (!found.places.is_empty()).then_some(found)
     }
 }
-// Kinds of parts, and of places in them.
-const UNIT: u32 = 0;
-const MEMORY: u32 = 1;
-const BRIDGE: u8 = 2;
-/// How long a part is before its places start, if it is of a kind that we use.
-fn head(kind: u32) -> Option<u64> {
-    match kind {
-        UNIT => Some(16),
-        MEMORY => Some(24),
-        _ => None,
-    }
-}
-impl Part {
-    /// The devices that it names. Of a bridge, all that lies behind it is meant as well.
-    fn devices(self) -> impl Iterator<Item = (u8, Device)> {
-        let first = Some(self.scopes).filter(|s| s + 6 <= self.end);
-        let scopes = core::iter::successors(first, move |s| Some(s + get8(s + 1) as u64).filter(|n| n + 6 <= self.end));
-        // 1 is a device. Others, such as interrupt controllers, touch no memory for anybody.
-        scopes.filter(|s| matches!(get8(*s), 1 | BRIDGE) && get8(s + 1) >= 8).map(|scope| {
-            // The path leads through bridges, a device and function at a time.
-            let mut bus = get8(scope + 5) as u16;
-            let mut device = Device(0);
-            for step in (6..get8(scope + 1) as u64 - 1).step_by(2) {
-                if step > 6 {
-                    bus = (device.config(0x18) >> 8 & 0xFF) as u16;
-                }
-                let (d, f) = (get8(scope + step) as u16, get8(scope + step + 1) as u16);
-                device = Device(bus << 8 | (d & 31) << 3 | f & 7);
-            }
-            (get8(scope), device)
-        })
-    }
-    /// The firmware gives the first byte and the last.
-    fn memory(self) -> Option<(u64, u64)> {
-        let (first, last) = (get64(self.at + 8), get64(self.at + 16));
-        (first <= last && last >> 52 == 0).then_some((first & !(PAGE as u64 - 1), (last | (PAGE as u64 - 1)) + 1))
-    }
+/// Whole pages around some memory, by its first and last byte.
+fn pages(first: u64, last: u64) -> Option<(u64, u64)> {
+    (first <= last && last >> 52 == 0).then_some((first & !(PAGE as u64 - 1), (last | (PAGE as u64 - 1)) + 1))
 }
 
 fn read32(base: u64, at: u64) -> u32 {
@@ -242,53 +196,23 @@ fn wait(mut done: impl FnMut() -> bool) -> bool {
     }
     done()
 }
-/// Give the unit a command, and wait until it says that it has done it.
-fn command(base: u64, bit: u32, on: bool) -> bool {
-    let now = read32(base, 0x1C) & 0x96FF_FFFF;
-    let value = if on { now | 1 << bit } else { now & !(1 << bit) };
-    // SAFETY: the command register.
-    unsafe { ((base + 0x18) as *mut u32).write_volatile(value) };
-    wait(|| (read32(base, 0x1C) >> bit & 1 == 1) == on)
-}
-/// Forget everything cached, once transfers under way have finished.
-fn forget(base: u64) -> bool {
-    // Old units need to be told to let out what the processor wrote to the tables.
-    if read64(base, 8) >> 4 & 1 == 1 {
-        let now = read32(base, 0x1C) & 0x96FF_FFFF;
-        // SAFETY: the command register.
-        unsafe { ((base + 0x18) as *mut u32).write_volatile(now | 1 << 27) };
-        if !wait(|| read32(base, 0x1C) >> 27 & 1 == 0) {
-            return false;
-        }
+/// Push some of our memory out of the processor's cache, since not every unit looks there.
+fn push_out(start: u64, bytes: u64) {
+    for line in (start & !63..start + bytes).step_by(64) {
+        // SAFETY: flushes a line of our own memory.
+        unsafe { asm!("clflush [{}]", in(reg) line, options(nostack, preserves_flags)) };
     }
-    write64(base, 0x28, 1 << 63 | 1 << 61);
-    let contexts = wait(|| read64(base, 0x28) >> 63 == 0);
-    let at = (read64(base, 0x10) >> 8 & 0x3FF) * 16 + 8;
-    write64(base, at, 1 << 63 | 1 << 60 | 1 << 49 | 1 << 48);
-    contexts && wait(|| read64(base, at) >> 63 == 0)
+    // All of it has to be out before the unit is told where it is.
+    fence(SeqCst);
 }
-/// Write an entry of a table, and push it out of the processor's cache, since
-/// not every unit looks there.
+/// Write an entry of a table, and push it out.
 fn set(table: &mut Frame, index: usize, value: u64) {
     table.bytes_mut()[index * 8..index * 8 + 8].copy_from_slice(&value.to_le_bytes());
-    // SAFETY: flushes a line of our own memory.
-    unsafe { asm!("clflush [{}]", "mfence", in(reg) table.address() + index as u64 * 8, options(nostack, preserves_flags)) };
+    push_out(table.address() + index as u64 * 8, 8);
 }
 fn clean(table: Frame) -> Frame {
-    for line in (0..PAGE as u64).step_by(64) {
-        // SAFETY: as above.
-        unsafe { asm!("clflush [{}]", in(reg) table.address() + line, options(nostack, preserves_flags)) };
-    }
-    // All of it has to be out before the unit is told where the table is.
-    fence(SeqCst);
+    push_out(table.address(), PAGE as u64);
     table
-}
-
-/// Firmware that uses the unit itself may have left its queue of commands on. While it is, the
-/// unit doesn't take commands in the way that we give them.
-fn stop_queue(base: u64) -> bool {
-    let on = read32(base, 0x1C) >> 26 & 1 == 1;
-    !on || wait(|| read64(base, 0x80) & 0x7_FFF0 == read64(base, 0x88) & 0x7_FFF0) && command(base, 26, false)
 }
 
 /// Block every device from memory, but for what the firmware says it still needs, and from
@@ -296,24 +220,12 @@ fn stop_queue(base: u64) -> bool {
 /// # Safety
 /// `found.registers()` must be the units' registers, mapped as device memory. Call once.
 pub(crate) unsafe fn init(found: Found) -> Held {
-    let Found { places, kept, whole } = found;
-    let mut units: Vec<Option<Unit>> = Vec::new();
-    for (i, place) in places.iter().enumerate() {
-        let mut needs: Vec<(Device, Vec<(u64, u64)>)> = Vec::new();
-        for (device, memory) in kept.iter().flat_map(|k| k.devices.iter().map(move |d| (*d, (k.start, k.end)))) {
-            if in_charge(places.iter(), device) == Some(i) {
-                match needs.iter_mut().find(|n| n.0 == device) {
-                    Some(n) => n.1.push(memory),
-                    None => needs.push((device, [memory].into())),
-                }
-            }
-        }
-        // SAFETY: by our contract.
-        units.push(unsafe { Unit::start(place.base, needs) });
-    }
+    let Found { maker, places, kept, whole } = found;
+    // SAFETY: by our contract.
+    let units = unsafe { match maker { Maker::Intel => intel::start(&places, &kept), Maker::Amd => amd::start(&places, &kept) } };
     let held = match units.iter().flatten().count() {
         0 => Held::None,
-        n if whole && n == units.len() => Held::All,
+        n if whole && n == places.len() => Held::All,
         _ => Held::Some,
     };
     UNITS.with(|u| *u = places.into_iter().zip(units).collect());
@@ -321,139 +233,82 @@ pub(crate) unsafe fn init(found: Found) -> Held {
     held
 }
 impl Unit {
-    /// None if it can't block devices.
-    /// # Safety
-    /// As for `init`, for one unit.
-    unsafe fn start(base: u64, needs: Vec<(Device, Vec<(u64, u64)>)>) -> Option<Unit> {
-        let (can, extra) = (read64(base, 8), read64(base, 0x10));
-        // All ones, or all zeros: nothing is there.
-        if can == u64::MAX || can == 0 {
-            return None;
-        }
-        let levels = match can >> 8 & 0x1F {
-            l if l & 1 << 2 != 0 => 4,
-            l if l & 1 << 1 != 0 => 3,
-            _ => return None,
-        };
-        // It has to handle interrupts: a device sends those by writing to memory.
-        if extra >> 3 & 1 == 0 {
-            return None;
-        }
-        // Some of its registers may lie beyond the page that we mapped.
-        let end = ((extra >> 8 & 0x3FF) * 16 + 16).max(fault_records(base).end);
-        if end > PAGE as u64 {
-            KernelMap::change(|tables| tables.protect(base + PAGE as u64, base + end, KernelAccess::Device));
-        }
-        let (root, interrupts) = (clean(Frame::new()?), clean(Frame::new()?));
-        let mut unit = Unit { base, levels, root, buses: Vec::new(), _interrupts: interrupts, busy: Vec::new(), resting: Vec::new(), domains: 1 << (4 + 2 * (can & 7)), kept: Vec::new() };
-        // All of this is in the tables before the unit looks at them, so that no device is
-        // without its memory for a moment longer than it takes to switch over.
-        for (device, memory) in needs {
-            let mut tables = Tables::new(levels).ok()?;
-            for (start, end) in memory {
-                for page in (start..end).step_by(PAGE) {
-                    tables.map(page, page).ok()?;
-                }
-            }
-            unit.connect(device, &tables).ok()?;
-            unit.kept.push((device, tables));
-        }
-        let started = command(base, 31, false) && command(base, 25, false) && stop_queue(base) && {
-            write64(base, 0x20, unit.root.address());
-            command(base, 30, true) && forget(base)
-        } && command(base, 31, true) && {
-            write64(base, 0xB8, unit._interrupts.address() | 7); // 256 entries, none valid
-            command(base, 24, true)
-        } && command(base, 25, true)
-            // Without this, a device could still raise interrupts in the old format,
-            // which skips the table. QEMU 8.2 lets them through in any case.
-            && command(base, 23, false);
-        if !started {
-            // The unit may still use these pages, so never give them out again.
-            core::mem::forget(unit);
-            return None;
-        }
-        // Firmware may also have closed parts of memory to all devices, for the time before
-        // this. That would get in a driver's way.
-        if can >> 5 & 3 != 0 {
-            // SAFETY: the register for protected memory, which such a unit has.
-            unsafe { ((base + 0x64) as *mut u32).write_volatile(0) };
-            wait(|| read32(base, 0x64) & 1 == 0);
-        }
-        Some(unit)
+    fn new(hardware: Hardware, domains: Range<u64>, kept: Vec<(u16, u16)>) -> Self {
+        Unit { hardware, domains, kept, busy: Vec::new(), resting: Vec::new() }
+    }
+    fn tables(&self) -> Result<Tables, AttachError> {
+        match &self.hardware { Hardware::Intel(u) => Tables::new(Maker::Intel, u.levels), Hardware::Amd(_) => Tables::new(Maker::Amd, amd::LEVELS) }
     }
     /// Let a device use what its tables say, under a number that no other has.
     fn connect(&mut self, device: Device, tables: &Tables) -> Result<(), AttachError> {
-        // 0 means "none" to some units.
-        let domain = (1..self.domains).find(|n| self.busy.iter().all(|b| b.1 != *n)).ok_or(AttachError::NoProtection)?;
-        let bus = (device.0 >> 8) as u8;
-        if !self.buses.iter().any(|b| b.0 == bus) {
-            let table = clean(Frame::new().ok_or(AttachError::NoMemory)?);
-            set(&mut self.root, bus as usize * 2, table.address() | 1);
-            self.buses.push((bus, table));
+        let domain = self.domains.clone().find(|n| self.busy.iter().all(|b| b.1 != *n)).ok_or(AttachError::NoProtection)?;
+        match &mut self.hardware {
+            Hardware::Intel(u) => u.connect(device, domain, tables)?,
+            Hardware::Amd(u) => u.connect(device, domain, tables),
         }
-        let (_, table) = self.buses.iter_mut().find(|b| b.0 == bus).ok_or(AttachError::NoMemory)?;
-        let entry = (device.0 & 0xFF) as usize * 2;
-        set(table, entry + 1, domain << 8 | (self.levels - 2) as u64);
-        set(table, entry, tables.root.address() | 1);
         self.busy.push((device, domain));
         Ok(())
     }
+    /// Make the unit look at a device's tables afresh, once transfers under way have finished.
+    fn forget(&mut self, device: Device) -> bool {
+        let domain = self.busy.iter().find(|b| b.0 == device).map_or(0, |b| b.1);
+        match &mut self.hardware { Hardware::Intel(u) => u.forget(), Hardware::Amd(u) => u.forget(device, domain) }
+    }
 }
 
-/// Offsets of the fault records.
-fn fault_records(base: u64) -> core::ops::Range<u64> {
-    let can = read64(base, 8);
-    let start = (can >> 24 & 0x3FF) * 16;
-    start..start + ((can >> 40 & 0xFF) + 1) * 16
-}
 /// The next device that was caught reaching for memory that it may not use.
 pub fn device_fault() -> Option<Device> {
-    UNITS.with(|u| u.iter().filter_map(|u| u.1.as_ref()).find_map(|u| {
-        let base = u.base;
-        let at = fault_records(base).step_by(16).find(|at| read64(base, at + 8) >> 63 == 1)?;
-        let source = read64(base, at + 8) as u16;
-        // Writing the bits back clears them.
-        write64(base, at + 8, 1 << 63);
-        // SAFETY: the fault status register, likewise.
-        unsafe { ((base + 0x34) as *mut u32).write_volatile(1) };
-        Some(Device(source))
+    UNITS.with(|u| u.iter_mut().filter_map(|u| u.1.as_mut()).find_map(|u| match &mut u.hardware {
+        Hardware::Intel(h) => h.fault(),
+        Hardware::Amd(h) => h.fault(&u.busy),
     }))
 }
 
 /// What one device can reach: page tables, which the unit reads and only we write.
-struct Tables { root: Frame, more: Vec<Frame>, levels: u32 }
+struct Tables { maker: Maker, root: Frame, more: Vec<Frame>, levels: u32 }
 impl Tables {
-    fn new(levels: u32) -> Result<Self, AttachError> {
-        Ok(Tables { root: clean(Frame::new().ok_or(AttachError::NoMemory)?), more: Vec::new(), levels })
+    fn new(maker: Maker, levels: u32) -> Result<Self, AttachError> {
+        Ok(Tables { maker, root: clean(Frame::new().ok_or(AttachError::NoMemory)?), more: Vec::new(), levels })
     }
-    /// Let the device read and write a page, under an address of its own.
-    fn map(&mut self, at: u64, page: u64) -> Result<(), AttachError> {
+    /// Let the device use a page, under an address of its own.
+    fn map(&mut self, at: u64, page: u64, rights: u64) -> Result<(), AttachError> {
         if at >> (12 + 9 * self.levels) != 0 {
             return Err(AttachError::NoMemory);
         }
+        let maker = self.maker;
         // 0 is the root; n is more[n - 1].
         let mut here = 0;
         for level in (1..self.levels).rev() {
+            let onward = |table: &Frame| match maker { Maker::Intel => intel::onward(table.address()), Maker::Amd => amd::onward(table.address(), level) };
             let index = (at >> (12 + 9 * level)) as usize & 511;
             let table = if here == 0 { &self.root } else { &self.more[here - 1] };
             let entry = u64::from_le_bytes(table.bytes()[index * 8..index * 8 + 8].try_into().unwrap_or([0; 8]));
             // Mostly it is the newest.
-            let next = self.more.iter().rposition(|t| t.address() | 3 == entry);
+            let next = self.more.iter().rposition(|t| onward(t) == entry);
             here = match next {
                 Some(n) => n + 1,
                 None => {
                     let new = clean(Frame::new().ok_or(AttachError::NoMemory)?);
                     let table = if here == 0 { &mut self.root } else { &mut self.more[here - 1] };
-                    set(table, index, new.address() | 3);
+                    set(table, index, onward(&new));
                     self.more.push(new);
                     self.more.len()
                 }
             };
         }
         let table = if here == 0 { &mut self.root } else { &mut self.more[here - 1] };
-        set(table, (at >> 12) as usize & 511, page | 3);
+        set(table, (at >> 12) as usize & 511, match maker { Maker::Intel => intel::leaf(page, rights), Maker::Amd => amd::leaf(page, rights) });
         Ok(())
+    }
+    /// Tables for memory that devices still need, which they know by its real addresses.
+    fn for_kept<'a>(maker: Maker, levels: u32, memory: impl Iterator<Item = &'a Kept>) -> Option<Self> {
+        let mut tables = Tables::new(maker, levels).ok()?;
+        for k in memory {
+            for page in (k.start..k.end).step_by(PAGE) {
+                tables.map(page, page, k.rights).ok()?;
+            }
+        }
+        Some(tables)
     }
 }
 
@@ -470,15 +325,15 @@ impl Attached {
     pub fn new(device: Device) -> Result<Self, AttachError> {
         with_unit(device, |u| {
             // The firmware may still use it, and a driver would get in its way.
-            if u.kept.iter().any(|k| k.0 == device) {
+            if among(&u.kept, device) {
                 return Err(AttachError::NoProtection);
             }
             if u.busy.iter().any(|b| b.0 == device) {
                 return Err(AttachError::InUse);
             }
-            let tables = Tables::new(u.levels)?;
+            let tables = u.tables()?;
             u.connect(device, &tables)?;
-            forget(u.base);
+            u.forget(device);
             if let Some(i) = u.resting.iter().position(|r| r.device == device) {
                 u.resting.swap_remove(i).wake();
             }
@@ -496,9 +351,9 @@ impl Attached {
             return Err(AttachError::NoMemory);
         }
         let at = FIRST + self.pages * PAGE as u64;
-        self.tables.map(at, page)?;
+        self.tables.map(at, page, READ | WRITE)?;
         self.pages += 1;
-        with_unit(self.device, |u| forget(u.base));
+        with_unit(self.device, |u| u.forget(self.device));
         Ok(at)
     }
 }
@@ -506,17 +361,18 @@ impl Drop for Attached {
     fn drop(&mut self) {
         self.device.set_active(false);
         with_unit(self.device, |u| {
-            if let Some((_, table)) = u.buses.iter_mut().find(|b| b.0 == (self.device.0 >> 8) as u8) {
-                set(table, (self.device.0 & 0xFF) as usize * 2, 0);
-            }
+            match &mut u.hardware { Hardware::Intel(h) => h.disconnect(self.device), Hardware::Amd(h) => h.disconnect(self.device) }
             // If the unit no longer answers, the device might still hold on to
             // pages that are about to be freed. Then nothing is safe any more.
-            assert!(forget(u.base), "the IOMMU stopped answering");
+            assert!(u.forget(self.device), "the IOMMU stopped answering");
             // The unit now stops all that the device still sends. QEMU's doesn't stop what a drive
             // was asked for earlier and is slow to answer: that would land in memory that is
             // somebody else's by then. So the device has to forget it too, if it can.
             u.resting.extend(self.device.reset());
             u.busy.retain(|b| b.0 != self.device);
+            if let Hardware::Amd(h) = &mut u.hardware {
+                h.settle(&u.busy);
+            }
         });
     }
 }

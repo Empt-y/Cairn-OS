@@ -6,7 +6,7 @@
 
 Each part has a computer of its own, and they run at the same time."""
 import mmap, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
-from drive import VM, HERE
+from drive import AMD, VM, HERE
 ROOT, PARTS, printing = os.path.dirname(HERE), {}, threading.Lock()
 failed = 0
 
@@ -424,12 +424,18 @@ def folders():
     vm.run("stop desk", "y"); out = vm.run("status"); check("whoever stops the desk stops the reader too", "samples" not in out and "desk" not in out, out)
     out = vm.run("apps"); check("nobody is offered all files", "use your files" not in out and "May: show text, read what you type, read the file that you name" in re.sub(r"\x1b?[\x10-\x14]", "", out), out[:900]); vm.close()
 
-def on(nvme):
-    "`check` for a part that runs once for each kind of drive."
-    return check if nvme is None else lambda name, *more: check(f"NVMe: {name}", *more)
+INTEL = "aw-bits=48"
+def on(nvme, iommu=INTEL):
+    "`check` for a part that runs once for each kind of drive, and of IOMMU."
+    about = ("AMD: " if iommu == "amd" else "") + ("" if nvme is None else "NVMe: ")
+    return lambda name, *more: check(about + name, *more)
+def amd(f):
+    "A part that needs QEMU's AMD IOMMU."
+    def run(): f() if AMD else say(f"note  {f.__name__} was left out: it needs QEMU 10.2 or newer")
+    run.__name__ = f.__name__; return part(run)
 @part
-def disk(nvme=None):
-    check = on(nvme); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme)
+def disk(nvme=None, iommu=INTEL):
+    check = on(nvme, iommu); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme, iommu=iommu)
     out = vm.run("drive", "y"); check("finds the disk drive", "holds 2 MB" in out and "something on it" in out, out)
     check("and says each time that it can read all files", "including all your files" in vm.run("drive", "n") and "wasn't allowed" in vm.run("drive", "n"))
     check("only a driver is said to be able to erase the disk", "erase everything" in vm.run("rogue", "n") and "erase" not in vm.run("drive", "n"))
@@ -443,6 +449,10 @@ def disk(nvme=None):
 
 @part
 def nvme_disk(): disk(nvme="")
+@amd
+def amd_disk(): disk(iommu="amd")
+@amd
+def amd_nvme_disk(): disk(nvme="", iommu="amd")
 
 def as_written(now, data):
     "Whether a drive that had `data` has changed as `rogue write` says, and the first blocks that are wrong."
@@ -491,11 +501,11 @@ def nvme_forms():
     first.seek(0); check("NVMe: reading changes nothing", first.read() == data)
 
 @part
-def late(nvme=None):
+def late(nvme=None, iommu=INTEL):
     "A drive that is asked for something, and answers after its driver has ended."
-    check = on(nvme); image, data, _ = disk_image()
+    check = on(nvme, iommu); image, data, _ = disk_image()
     # After the first 14 blocks, this drive does nothing for almost two minutes.
-    vm = VM(disk=image.name + ",throttling.iops-total=1,throttling.iops-size=512", nvme=nvme)
+    vm = VM(disk=image.name + ",throttling.iops-total=1,throttling.iops-size=512", nvme=nvme, iommu=iommu)
     out = vm.run("drive check", "y", limit=40); check("a drive that doesn't answer is given up", "the drive didn't answer" in out, out)
     def places():
         "Where in memory the blocks are that it was asked for last."
@@ -506,13 +516,19 @@ def late(nvme=None):
     out = vm.run("drive check", "y", limit=60); check("and the next driver can use it", "blocks can be read" in out, out); vm.close()
 @part
 def nvme_late(): late(nvme="")
+@amd
+def amd_nvme_late(): late(nvme="", iommu="amd")
 
 @part
 def nvme_rogue(): rogue(nvme="")
+@amd
+def amd_rogue(): rogue(iommu="amd")
+@amd
+def amd_nvme_rogue(): rogue(nvme="", iommu="amd")
 
 @part
-def rogue(nvme=None):
-    check = on(nvme); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme); vm.run("drive", "y")
+def rogue(nvme=None, iommu=INTEL):
+    check = on(nvme, iommu); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme, iommu=iommu); vm.run("drive", "y")
     out = vm.run("rogue", "y"); check("a drive has one driver at a time", "another app is controlling the drive" in out, out)
     vm.run("stop disk", "y"); vm.run("rogue", "y"); before = numbers(vm)
     for attack in ("kernel", "nearby"):
@@ -522,9 +538,10 @@ def rogue(nvme=None):
     out = vm.run("drive check", "y", limit=60); check("the drive works again after it", total in out, out)
     vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("stop disk\ry"); vm.until(limit=5)
     vm.send("rogue interrupt\ry"); vm.until(limit=8); vm.send("hello\r")
-    say(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + "a rogue driver can't fake an interrupt"); vm.close()
-    vm = VM(disk=image.name, iommu="aw-bits=39", nvme=nvme); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
-    vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()
+    say(("ok    " if "Hello!" in vm.until(limit=8) else "note  QEMU's own gap (see docs/STATUS.md): ") + ("AMD: " if iommu == "amd" else "") + "a rogue driver can't fake an interrupt"); vm.close()
+    if iommu == INTEL:
+        vm = VM(disk=image.name, iommu="aw-bits=39", nvme=nvme); out = vm.run("drive", "y"); check("works with a 39-bit IOMMU", "holds 2 MB" in out, out)
+        vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()
     image.seek(0); check("a rogue driver wrote nothing to the drive", image.read() == data)
 
 class Unit:
@@ -631,6 +648,104 @@ def units():
         out = vm.run("status"); check("with one IOMMU that doesn't answer, it says that only some devices are held back", "Only some devices" in out, out); vm.close()
     image.seek(0); check("and nothing was written to the drive", image.read() == data)
 
+class AmdUnit:
+    """The same for AMD's: a piece of shared memory that answers orders as AMD's specification says, but stops
+    no device. It is an old one, which can't forget everything at once, and the firmware left everything on."""
+    CONTROL, STATE, ORDERS, LEFT_OUT = 0x18 // 8, 0x2020 // 8, 0x2000 // 8, 0x20 // 8
+    def __init__(self):
+        self.file = tempfile.NamedTemporaryFile(); self.file.truncate(1 << 20)
+        self.big = memoryview(mmap.mmap(self.file.fileno(), 0)).cast("Q"); self.told = {}
+        self.extra = ["-object", f"memory-backend-file,id=unit,share=on,size=1M,mem-path={self.file.name}", "-device", "ivshmem-plain,memdev=unit,addr=0x1c"]
+    place = Unit.place
+    def start(self, vm):
+        self.ram = vm.ram; self.big[self.CONTROL] = (1 << 64) - 1 & ~(1 << 20); self.big[self.LEFT_OUT] = 0x2000003; self.big[self.LEFT_OUT + 1] = 0x2FFF000
+        self.big[self.ORDERS] = self.big[self.ORDERS + 1] = 0x40; self.big[self.STATE] = 1 << 3 | 1 << 4
+        threading.Thread(target=self._work, daemon=True).start()
+    def _work(self):
+        while True:
+            control, state = self.big[self.CONTROL], self.big[self.STATE]
+            if state & 0x667 == 0x667: state &= ~0x667 # Writing ones clears them.
+            self.big[self.STATE] = state & ~0x18 | (control >> 2 & control & 1) << 3 | (control >> 12 & control & 1) << 4
+            at, end = self.big[self.ORDERS], self.big[self.ORDERS + 1]
+            if control & 1 and control >> 12 & 1 and at != end:
+                start = self.big[1] & 0xF_FFFF_FFFF_F000
+                while at != end:
+                    a, b = struct.unpack_from("<2Q", self.ram, start + at); at = (at + 16) % 4096
+                    if a >> 60 == 1: struct.pack_into("<Q", self.ram, a & 0xF_FFFF_FFFF_FFF8, b)
+                    else: self.told.setdefault(a >> 60, set()).add(a >> 32 & 0xFFFF if a >> 60 == 3 else a & 0xFFFF)
+                self.big[self.ORDERS] = at
+            else: time.sleep(.0005)
+    def reach(self):
+        "What its table lets devices reach: {device: [(address, page, rights)]}, and the devices that aren't refused all else."
+        def pages(at, level, start=0):
+            for i, entry in enumerate(struct.unpack_from("<512Q", self.ram, at & 0xF_FFFF_FFFF_F000)):
+                here = start + (i << 3 + 9 * level)
+                if entry & 1 and entry >> 9 & 7: assert entry >> 9 & 7 == level - 1; yield from pages(entry, level - 1, here)
+                elif entry & 1: yield here, entry & 0xF_FFFF_FFFF_F000, entry >> 61 & 3
+        table, size = self.big[0] & 0xF_FFFF_FFFF_F000, (self.big[0] & 0xFFF) + 1; can, loose, seen = {}, [], {}
+        for device, (a, b, c, d) in enumerate(struct.iter_unpack("<4Q", self.ram[table:table + size * 4096])):
+            if a & 3 != 3 or a >> 9 & 7 != 4 or c & ~(1 << 5) != 1 or d: loose.append(device) # interrupts: a list, and it's empty
+            if a not in seen: seen[a] = list(pages(a, 4))
+            if a >> 61 & 3: can[device] = seen[a]
+            elif seen[a]: loose.append(device)
+        return can, loose, device + 1
+
+def listed(*entries): return b"".join(struct.pack("<BHB", kind, device, 0) + (struct.pack("<I", seen_as << 8) if kind & 0x40 else b"") for kind, device, seen_as in entries)
+def amd_unit(base, devices, kind=0x10): return struct.pack("<BBHHHQHHI", kind, 1, (24 if kind == 0x10 else 40) + len(devices), 2, 0x40, base, 0, 0, 0) + bytes(0 if kind == 0x10 else 16) + devices
+def amd_needs(start, size, first, last=None, flags=7): return struct.pack("<BBHHHQQQ", 0x21 if last is None else 0x22, flags, 32, first, last or 0, 0, start, size)
+QEMUS_AMD = 0xFED80000
+
+@amd
+def amd_units():
+    "As `units`, for AMD's. The firmware's table is another, with its own ways to name devices."
+    image, data, total = disk_image(); second = AmdUnit()
+    def copier(name, place): return ["-device", f"edu,id={name},{place}"]
+    extra = [*second.extra, *copier("owner", "addr=0x10"), *copier("other", "addr=0x11"), "-device", "pcie-root-port,id=way,addr=0x12,chassis=1", *copier("behind", "bus=way,addr=0"),
+             *copier("greedy", "addr=0x13"), "-device", "pcie-pci-bridge,id=old,addr=0x14", *copier("bridged", "bus=old,addr=1")]
+    A, B, C, D, MB = 0x2000000, 0x2100000, 0x2300000, 0x2400000, 1 << 20; mark = bytes(range(256)) * 16; copiers = {}
+    # All but the bridge to the processor, as on real PCs, and what the other unit has. The one behind the old bridge is seen as the bridge.
+    rest = listed((3, 0x08, 0), (4, 0xE7, 0), (3, 0xF8, 0), (4, 0xFFFF, 0), (0x42, 0x208, 0x200))
+    def prepare(vm):
+        for at in range(A, D + 4096, 4096): vm.ram[at:at + 4096] = mark
+        for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,), bridged=(1, 2)).items():
+            c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
+            check(f"AMD: before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+        vm.ram[A:A + 8192] = mark * 2; second.start(vm)
+        vm.describe([amd_unit(second.place(vm), listed((2, 0xE8, 0), (3, 0xF0, 0), (4, 0xF7, 0))), amd_unit(QEMUS_AMD, rest), amd_unit(QEMUS_AMD, rest, 0x11),
+                     amd_needs(A, MB, 0x80), amd_needs(B, 4096, 0x80, flags=8), amd_needs(B, 4096, 0xE8), amd_needs(C, MB, 0x100, 0x107, flags=3), amd_needs(D, 4096, 0x208),
+                     amd_needs(A, MB, 0x88, flags=0), amd_needs(0, vm.memory << 20, 0x98)]) # the last as if the firmware were mad
+    vm = VM(memory=192, disk=image.name, iommu="amd", extra=extra, firmware=prepare)
+    out = vm.run("status"); control = second.big[second.CONTROL]; check("AMD: with two IOMMUs, devices are held back", "Devices can't reach memory" in out, (out, hex(control)))
+    check("AMD: the second is on, as we want it and not as the firmware left it", control & (0x1F | 0xF << 8 | 0x3F << 12 | 1 << 25 | 0x1FF << 28 | 3 << 50) == 0x1407, hex(control))
+    check("AMD: no memory is open to all devices any more", second.big[second.LEFT_OUT] == 0, hex(second.big[second.LEFT_OUT]))
+    check("AMD: it was told to forget everything", all(len(second.told.get(n, ())) == 65536 for n in (2, 3, 5)), {n: len(t) for n, t in second.told.items()})
+    can, loose, count = second.reach(); check("AMD: every device that there could be is refused all but that", count == 65536 and not loose, (count, loose[:5]))
+    def whole(start, size, rights): return [(at, at, rights) for at in range(start, start + size, 4096)]
+    wanted = {0x80: whole(A, MB, 3) + whole(B, 4096, 3), 0xE8: whole(B, 4096, 3), 0x200: whole(D, 4096, 3), 0x208: whole(D, 4096, 3), **{n: whole(C, MB, 1) for n in range(0x100, 0x108)}}
+    check("AMD: only devices that need some memory reach that, and some only read it", can == wanted, {hex(n): (len(p), p[:1]) for n, p in can.items()})
+    out = vm.run("drive check", "y", limit=60); check("AMD: a drive works under the other", total in out, out)
+    second.big[second.STATE] |= 1; time.sleep(.5); check("AMD: when its list of events was full, it is emptied", second.big[second.STATE] & 9 == 8, hex(second.big[second.STATE]))
+    for _ in range(3): vm.run("start busy hoarding")
+    time.sleep(2); vm.run("stop busy")
+    same = [at for at in range(A, D + 4096, 4096) if not B + 4096 <= at < C and vm.ram[at:at + 4096] != mark]
+    check("AMD: nobody else gets memory that devices still need", not same, [hex(a) for a in same[:5]])
+    def tried(name, at):
+        "Whether a device can write there."
+        before = vm.ram[at:at + 64]; copiers[name].put(at); now = vm.ram[at:at + 64]; vm.ram[at:at + 64] = before; return now != before
+    for name, at, can in (("owner", A + 8192, True), ("owner", B, True), ("owner", C, False), ("behind", C + 4096, False), ("behind", A, False), ("bridged", D, True), ("bridged", A, False), ("other", A, False), ("greedy", A, False)):
+        got = tried(name, at); check(f"AMD: the device '{name}' {'can still' if can else 'can not'} write to {at:#x}", got == can, got)
+    check("AMD: and Cairn goes on", "Hello!" in vm.run("hello")); vm.close()
+
+    def drive(vm): return int(re.search(r"Bus +0, device +(\d+), function 0:\s+SCSI controller", vm.ask("info pci"))[1]) << 3
+    for name, needed in (("a drive isn't used if the firmware says that all devices still need some memory", True), ("nor one under an IOMMU that doesn't answer", False)):
+        dead = AmdUnit()
+        def prepare(vm):
+            d = drive(vm); every = bytearray(amd_needs(A, MB, 0)); every[0] = 0x20
+            vm.describe([amd_unit(dead.place(vm), listed((2, 0xE8 if needed else d, 0))), amd_unit(QEMUS_AMD, listed((1, 0, 0))), *([bytes(every)] if needed else [])])
+        vm = VM(memory=192, disk=image.name, iommu="amd", extra=dead.extra, firmware=prepare); out = vm.run("drive", "y"); check(f"AMD: {name}", "so I won't use it" in out, out)
+        out = vm.run("status"); check("AMD: with one IOMMU that doesn't answer, it says that only some devices are held back", "Only some devices" in out, out); vm.close()
+    image.seek(0); check("AMD: and nothing was written to the drive", image.read() == data)
+
 @part
 def machines():
     for memory, cpu in ((96, "qemu64"), (4096, "max")):
@@ -670,6 +785,9 @@ def stick():
     vm.close(); check("and nothing is written to them", all(open(i.name, "rb").read() == d for i, d, _ in drives))
     image, data, _ = disk_image(); vm = VM(disk=image.name, nvme="", extra=extra); out = vm.run("rogue write", "y"); vm.close(); image.seek(0)
     check("beside a drive for Cairn, only that one is written", "All of it came back" in out and as_written(image.read(), data)[0] and all(open(i.name, "rb").read() == d for i, d, _ in drives), out)
+    if AMD:
+        vm = VM(extra=extra, stick=True, memory=3072, iommu="amd"); out = vm.run("status"); check("AMD: without a drive for Cairn, devices are held back too", "Devices can't reach memory" in out, out)
+        out = vm.run("drive", "y"); check("AMD: a PC's own drives aren't found", "no disk drive" in out, out); vm.close()
     vm = VM(disk=drives[0][0].name); state = re.search(r": 0x([0-9a-f]{8})", vm.ask("xp /1wx 0xfed9001c"))
     check("with a drive for Cairn, the IOMMU is on", state and int(state[1], 16) >> 31 == 1, state and state[0]); vm.close()
 
