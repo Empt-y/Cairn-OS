@@ -189,7 +189,7 @@ class VM:
         "Wait until the screen shows this. Returns whether it did, and what it shows."
         end = time.time() + limit
         while True:
-            now = self.letters()
-            if (found := bool(re.search(pattern, "\n".join(now), re.M))) or time.time() > end: return found, "\n".join(now)
+            last = time.time() > end; now = self.letters() # looking can take long itself, so the last look starts after the end
+            if (found := bool(re.search(pattern, "\n".join(now), re.M))) or last: return found, "\n".join(now)
     def close(self):
         self.process.kill(); self.process.wait(); shutil.rmtree(self.dir, ignore_errors=True)

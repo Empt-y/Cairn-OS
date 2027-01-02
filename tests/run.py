@@ -5,9 +5,11 @@
     run.py rogue rules  only these parts, for while you work on one
 
 Each part has a computer of its own, and they run at the same time."""
-import mmap, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
+import atexit, mmap, multiprocessing, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
 from drive import AMD, VM, HERE
-ROOT, PARTS, printing = os.path.dirname(HERE), {}, threading.Lock()
+# A process for each part. Threads of one Python take turns, and then the one that reads what a machine sends comes too late.
+START = multiprocessing.get_context("fork")
+ROOT, PARTS, printing = os.path.dirname(HERE), {}, START.Lock()
 failed = 0
 
 def say(text):
@@ -822,14 +824,20 @@ def stopping():
         check("and nothing goes on after it", after == "<TIMEOUT>" and "HLT=1" in state and not flags >> 9 & 1 and said_so(vm) == dots, (after, state[-300:])); vm.close()
 
 def run(f):
+    global failed; failed = 0
     try: f()
     except Exception: check(f"the part '{f.__name__}' ran to its end", False, traceback.format_exc())
+    atexit._run_exitfuncs() # end its machines, which a process like this one doesn't do by itself
+    sys.stdout.flush(); os._exit(min(failed, 100))
 wanted = sys.argv[1:] or list(PARTS)
 if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
+# The crates come first: beside compilers, the machines are so slow that they miss their time limits.
 # `crowds` measures shares of the processor, which means nothing beside the other machines.
-for together in ([w for w in wanted if w != "crowds"], [w for w in wanted if w == "crowds"]):
-    threads = [threading.Thread(target=run, args=(PARTS[w],)) for w in together]
-    for t in threads: t.start()
-    for t in threads: t.join()
+def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 2 if w == "crowds" else 1
+for now in range(3):
+    together = [w for w in wanted if stage(w) == now]
+    processes = [START.Process(target=run, args=(PARTS[w],)) for w in together]
+    for p in processes: p.start()
+    for p in processes: p.join(); failed += p.exitcode if p.exitcode >= 0 else 1
 print(f"{failed} failed" if failed else "all passed")
 sys.exit(failed > 0)

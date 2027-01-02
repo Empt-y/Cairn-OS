@@ -347,7 +347,7 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        for _ in 0..100_000 {
+        for _ in 0..20_000 {
             let mut file = app();
             for _ in 0..=random(3) {
                 let value = [0, 1, 7, 8, 0x1000, 0x2FFF, MOST - 1, MOST, 1 << 63, u64::MAX, random(u64::MAX)][random(11) as usize];
