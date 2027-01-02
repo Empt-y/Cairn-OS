@@ -452,7 +452,7 @@ USB = dict(extra=["-device", "qemu-xhci,id=usb,addr=0x10"], machine=",i8042=off"
 @part
 def keyboards():
     "Keyboards on USB. This PC has no other, so what is typed can come in no other way."
-    def works(vm, name, limit=5):
+    def works(vm, name, limit=20):
         # It may take a moment until the keyboard is set up, and what was pressed before is lost.
         end = time.time() + limit
         while "Hello!" not in (out := typed(vm, *HELLO)) and time.time() < end: vm.send("\x03"); vm.until()
@@ -816,8 +816,9 @@ def machines():
     for memory, cpu in ((96, "qemu64"), (4096, "max")):
         vm = VM(memory=memory, cpu=cpu)
         check(f"runs with {memory} MB on '{cpu}'", "Hello!" in vm.run("hello") and "isn't its own" in vm.run("breakout read", "y")); vm.close()
-    vm = VM(machine=",i8042=off"); check("says so if there is no keyboard", "no keyboard" in vm.banner and "Hello!" in vm.run("hello"), vm.banner[-200:]); vm.close()
-    vm = VM(extra=["-device", "qemu-xhci", "-device", "usb-kbd"]); check("says what to do if keys do nothing", "on USB" in vm.banner, vm.banner[-200:]); vm.close()
+    vm = VM(machine=",i8042=off"); check("says so if there is no keyboard", "only type through the serial port" in vm.banner and "found no USB controller" in vm.banner and "Hello!" in vm.run("hello"), vm.banner[-200:]); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci"]); check("says what to do if keys do nothing", "If typing does nothing" in vm.banner and "on USB" in vm.banner, vm.banner[-200:]); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci", "-device", "usb-kbd"]); check("and not if there is a keyboard on USB", "typing" not in vm.banner and "USB" not in vm.banner.split("Cairn is ready")[-1], vm.banner[-200:]); vm.close()
     def share(vm):
         "Whether an app runs, and how long two of Cairn's seconds really take. The app can't tell if Cairn's clock is wrong."
         start = time.time(); out = vm.run("breakout share", "y", limit=30); return "I got" in out, time.time() - start
@@ -889,9 +890,10 @@ def run(f):
 wanted = sys.argv[1:] or list(PARTS)
 if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
 # The crates come first: beside compilers, the machines are so slow that they miss their time limits.
+# The keyboards come after the other machines: keys are held for a set time, and only so many machines fit beside each other.
 # `crowds` measures shares of the processor, which means nothing beside the other machines.
-def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 2 if w == "crowds" else 1
-for now in range(3):
+def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 3 if w == "crowds" else 2 if w in ("keyboards", "usb_kept", "amd_usb_kept") else 1
+for now in range(4):
     together = [w for w in wanted if stage(w) == now]
     processes = [START.Process(target=run, args=(PARTS[w],)) for w in together]
     for p in processes: p.start()
