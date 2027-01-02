@@ -48,16 +48,25 @@ everything would meet most of them. The tests are there for that.
 (`rattle/prove.sh permits`, 4 seconds and 0.8 GB):
 
 - No function can panic or run for ever.
-- Nothing can be read, listed or opened without the right to, nor by a line that was closed.
+- Nothing can be read, listed, opened or changed without the right to, nor by a line that was closed.
+  It is the same with making files in a folder.
 - Whoever passes a line on can give the same rights or fewer, and to the same file only.
-- What was opened in a folder has that folder's rights and account, never others.
+- What was opened in a folder has that folder's rights and account, never others. For an app, these never
+  include the right to change a file or to make one: no folder gives either.
+- An app's right to change is for one file only, and is handed over only with the right to read it. Its right to
+  make files is for a folder only, and never comes with another. Whoever started the desk can give the
+  right to change, and can't use it.
+- Whoever may make files gets a line that is good for saving one new file, and for nothing else. When the file
+  is there, that line changes to lead to it, with the same rights, and no other line changes.
 - No number of a line comes twice, also not after it was closed: each new one is above all that
   were given before. It is the same with the numbers of accounts.
 - Ending an account leaves none of its lines.
 
 Not proved there: how many lines an account may have, that the kernel gives `desk` the right
-number with each question, that `desk` asks at every step and passes on only what it may, and that
-what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file.
+number with each question, that `desk` asks at every step and passes on only what it may, that
+what was opened in a folder is really in it: `desk` checks the name, and the reader finds the file. Nor that
+a new file has the name that was asked for and replaces nothing, and that the number which `desk` gives for
+it is that of the file just made.
 
 `finish/` proves the crate with the rules for saving a file (`rattle/prove.sh finish`, about
 half a minute and 1 GB). `desk` and `samples` use that crate. For any order of calls, with crashes and
