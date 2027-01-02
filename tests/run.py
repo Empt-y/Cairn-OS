@@ -891,9 +891,9 @@ wanted = sys.argv[1:] or list(PARTS)
 if unknown := [w for w in wanted if w not in PARTS]: sys.exit(f"no part {unknown[0]}; there are: {', '.join(PARTS)}")
 # The crates come first: beside compilers, the machines are so slow that they miss their time limits.
 # The keyboards come after the other machines: keys are held for a set time, and only so many machines fit beside each other.
-# `crowds` measures shares of the processor, which means nothing beside the other machines.
-def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 3 if w == "crowds" else 2 if w in ("keyboards", "usb_kept", "amd_usb_kept") else 1
-for now in range(4):
+# `turns` and `crowds` measure shares of the processor, which mean nothing beside other machines, so each runs by itself.
+def stage(w): return 0 if os.path.exists(f"{ROOT}/{w}/Cargo.toml") else 4 if w == "crowds" else 3 if w == "turns" else 2 if w in ("keyboards", "usb_kept", "amd_usb_kept") else 1
+for now in range(5):
     together = [w for w in wanted if stage(w) == now]
     processes = [START.Process(target=run, args=(PARTS[w],)) for w in together]
     for p in processes: p.start()
