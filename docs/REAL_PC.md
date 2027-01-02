@@ -49,7 +49,7 @@ own set-up: **Secure Boot and BitLocker**.
   cases a photo helps most.
 - **The picture goes dark after the sixth block**, or soon after: then the firmware may not have said that the
   graphics chip still needs memory, and Cairn cut it off. Switch *VT-d* off in the firmware's settings (also
-  called *Intel Virtualization Technology for Directed I/O*), and try again. Cairn then starts without
+  called *Intel Virtualization Technology for Directed I/O*; on a PC with an AMD processor, *IOMMU* or *AMD-Vi*), and try again. Cairn then starts without
   holding devices back, and `status` says so. Switch it on again afterwards, since Windows may use it.
   This is less likely when the screen hangs on a graphics card of its own, such as Nvidia's: the picture should
   then lie in the card's memory, which the IOMMU doesn't touch. In many laptops with such a card, the built-in screen
@@ -70,7 +70,7 @@ is on, and try again, or type in the key.
 
 - Whether the picture, the keyboard, the clock's speed and switching off work outside of
   emulators.
-- **Whether devices are held back.** On a PC with Intel's VT-d, Cairn lets devices reach only the memory
+- **Whether devices are held back.** On a PC with Intel's VT-d or AMD's IOMMU, Cairn lets devices reach only the memory
   that the firmware says they need. This was only tried in QEMU, with a table like that of a real PC.
-  The last line of `status` says how it went. Please note it down. With AMD's IOMMU, or none, devices aren't held
+  The last line of `status` says how it went. Please note it down. Without an IOMMU, or with it switched off, devices aren't held
   back, so don't plug in any that you don't trust.

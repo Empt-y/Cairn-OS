@@ -58,6 +58,11 @@ QEMU with a changed firmware table: devices that copy memory on command reach wh
 nothing else. QEMU has only one IOMMU, so the second is a stand-in that answers commands and stops nothing. The
 test reads what Cairn wrote for it. Never tried on real hardware. `status` says whether devices are held back.
 
+**AMD's IOMMU works in the same way** (`hal/src/iommu/amd.rs`): several of them, what the firmware says its devices
+still need, and no drive needed. The tests for drives, rogue drivers and late answers also run on a PC that QEMU gives
+AMD's IOMMU, and `tests/run.py amd_units` does what `units` does for Intel's. They need QEMU 10.2 or newer, and are
+left out with a note otherwise. GitHub's has it. Never tried on real hardware, and there is no AMD PC to try it on.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -123,7 +128,10 @@ tests. The kernel doesn't make any yet.
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
   this QEMU ignores the setting. Not yet confirmed on real hardware. QEMU 10.2.1 fails
   the same check.
-- Only Intel's IOMMU is supported, not AMD's. With AMD's, devices aren't held back, and no drive is used.
+- **AMD's IOMMU has only met QEMU's**, which skips much of what a real one checks. Untested: everything on a real AMD PC, and
+  the workarounds that Linux has for mistakes in some older AMD chips, which Cairn doesn't have.
+- QEMU's AMD IOMMU only holds devices back with `dma-remap=on`. Without that Cairn can't tell, and `status` is wrong.
+- If an AMD PC's firmware says that all devices need some memory, no drive is used there.
 - **Untested, since QEMU can't show it:** the IOMMUs of a real PC, and whether its firmware lists all
   memory that the graphics chip and a keyboard on USB still need. If not, the picture may go dark
   (`docs/REAL_PC.md` says what to do).

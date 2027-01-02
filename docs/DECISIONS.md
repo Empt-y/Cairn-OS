@@ -135,6 +135,10 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | The second IOMMU in the tests is a stand-in, a piece of shared memory with a thread behind it | QEMU has only one. What Cairn writes for it can be checked in full, though it stops no device |
 | 2027-01-02 | The rights to change a file and to make files are in `permits`, with proof. `desk` keeps only the names of new files | This replaces the rows of 2027-01-01 that kept them in `desk`. What apps may do stays the same |
 | 2027-01-02 | For `permits`, a file that isn't there yet is a kind of its own, and its line has the right to change and no other | Then one rule says who may save, for old and new files. Before, such a line was one to the folder without rights, and the rest was up to `desk` |
+| 2027-01-02 | Owner: AMD's IOMMU now rather than later. What both makers have in common is in `hal/src/iommu.rs`, and the rest in a file for each | The rules are the same whoever made the PC, and are written once |
+| 2027-01-02 | AMD's table of devices has an entry for every device that there could be, and all units share it. It takes 2 MB | A device without an entry, or with an empty one, could do anything. So one that nobody knows of, or that is plugged in later, is refused too |
+| 2027-01-02 | What a device without a driver tries in vain isn't written down on AMD | Otherwise it could fill the list, and a driver's device wouldn't be caught |
+| 2027-01-02 | The tests for AMD need QEMU 10.2, and are left out with a note on older ones | QEMU 8.2 never tells whom its AMD IOMMU caught, so a rogue driver would be held back but not stopped |
 
 ## Third-party crates
 

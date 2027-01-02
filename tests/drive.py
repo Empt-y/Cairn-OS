@@ -3,18 +3,21 @@ ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
 import atexit, contextlib, mmap, os, queue, re, shutil, socket, struct, subprocess, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
+# QEMU before 10.2 says that it has AMD's IOMMU, but that one never tells whom it caught.
+AMD = "dma-remap" in subprocess.run(["qemu-system-x86_64", "-device", "amd-iommu,help"], capture_output=True, text=True).stdout
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
     def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None, firmware=None):
         """`disk` is an image file for a virtio drive, or for an NVMe one if `nvme` holds options for that,
-        which can be empty. `iommu` holds its options, or is None to leave it out.
+        which can be empty. `iommu` holds the options of Intel's, is "amd" for AMD's, or None to leave it out.
         `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
         `stick` starts it from a USB stick instead of a disk.
         `firmware` is called while the firmware waits, before it starts Cairn. It can change `self.ram`
         and the table about IOMMUs in it, with `describe`.
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
-        if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
+        if iommu is not None: extra = [*extra, "-device", "amd-iommu,intremap=on,dma-remap=on" if iommu == "amd" else f"intel-iommu,intremap=on,{iommu}"]
+        self.iommus = b"IVRS" if iommu == "amd" else b"DMAR" # the firmware's table about them
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device",
                             "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on" if nvme is None else f"nvme,drive=disk,serial=1{nvme and ','}{nvme}"]
         self.dir, self.memory = tempfile.mkdtemp(), memory
@@ -76,7 +79,7 @@ class VM:
                 if not 36 <= size <= 1024 or sum(self.ram[m.start():m.start() + size]) % 256: continue
                 places = struct.unpack_from(f"<{(size - 36) // 8}Q", self.ram, m.start() + 36)
                 self.tables = {self.ram[p:p + 4]: p for p in places if p < len(self.ram)}
-                if {b"DMAR", b"ROOM", b"MCFG"} <= set(self.tables): return
+                if {self.iommus, b"ROOM", b"MCFG"} <= set(self.tables): return
             time.sleep(.1)
         raise RuntimeError("the firmware made no tables")
     def _go_on(self):
@@ -87,7 +90,7 @@ class VM:
         raise RuntimeError("the firmware didn't go on")
     def describe(self, parts):
         "Put these parts into the table about IOMMUs, in place of QEMU's own."
-        old, new = self.tables[b"DMAR"], self.tables[b"ROOM"]; table = self.ram[old:old + 48] + b"".join(parts); assert len(table) <= 1060
+        old, new = self.tables[self.iommus], self.tables[b"ROOM"]; table = self.ram[old:old + 48] + b"".join(parts); assert len(table) <= 1060
         self.ram[new:new + len(table)] = table; struct.pack_into("<I", self.ram, new + 4, len(table)); self.ram[old:old + 4] = b"GONE"
     def poke(self, *writes):
         "Write to registers of devices: pairs of an address and bytes. The computer stands still meanwhile."

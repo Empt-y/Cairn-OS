@@ -53,7 +53,8 @@ impl Frame {
         self.0
     }
     pub fn bytes(&self) -> &[u8; PAGE] {
-        // SAFETY: we own the page. At most the IOMMU looks at it as well, and that only reads.
+        // SAFETY: we own the page. At most the IOMMU looks at it as well, and that only reads. Where
+        // it also writes, in `iommu/amd.rs`, this isn't used.
         unsafe { &*(self.0 as *const _) }
     }
     pub fn bytes_mut(&mut self) -> &mut [u8; PAGE] {
@@ -76,6 +77,19 @@ pub fn free_frames() -> usize {
 }
 pub fn total_frames() -> usize {
     FRAMES.with(|f| f.total)
+}
+
+/// Zeroed pages that follow each other, for the kernel to keep for good. Only early on are there many.
+pub(crate) fn in_one_piece(bytes: u64) -> Option<u64> {
+    let at = FRAMES.with(|f| {
+        let range = f.fresh.iter_mut().find(|r| r.1.saturating_sub(r.0) >= bytes)?;
+        range.0 += bytes;
+        f.free -= (bytes / PAGE as u64) as usize;
+        Some(range.0 - bytes)
+    })?;
+    // SAFETY: these pages are ours alone now, and all RAM is mapped at its own address.
+    unsafe { (at as *mut u8).write_bytes(0, bytes as usize) };
+    Some(at)
 }
 
 /// What is left of some memory without the parts that devices still need. Those must be in
