@@ -36,7 +36,7 @@ class VM:
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
         self.arrived = queue.Queue(); threading.Thread(target=self._listen, daemon=True).start()
         if syscall: self._switch_on_syscall()
-        if firmware: self._wait_for_tables(); firmware(self); self.keys("ret") # on with it
+        if firmware: self._wait_for_tables(); firmware(self); self._go_on()
         self.banner = self.until(ready, limit=60)
     def _connect(self, name):
         for _ in range(200):
@@ -79,6 +79,12 @@ class VM:
                 if {b"DMAR", b"ROOM", b"MCFG"} <= set(self.tables): return
             time.sleep(.1)
         raise RuntimeError("the firmware made no tables")
+    def _go_on(self):
+        "End the firmware's wait. It misses a key that comes before it has started to look for one."
+        for _ in range(40):
+            self.keys("ret")
+            if "<TIMEOUT>" not in self.until(r"BdsDxe: (loading|starting)", limit=1): return
+        raise RuntimeError("the firmware didn't go on")
     def describe(self, parts):
         "Put these parts into the table about IOMMUs, in place of QEMU's own."
         old, new = self.tables[b"DMAR"], self.tables[b"ROOM"]; table = self.ram[old:old + 48] + b"".join(parts); assert len(table) <= 1060
