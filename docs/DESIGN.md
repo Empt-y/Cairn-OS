@@ -213,6 +213,19 @@ that QEMU emulates. Whoever controls a drive can write to it, whatever its drive
 kernel decides this, and not the driver: the drives inside a real PC can't be read or written by
 anything in Cairn. The driver for NVMe would work with other makes, once the owner lets it.
 
+**Keyboards on USB** have a driver in a container too, one for each USB controller. It differs from the one for disks:
+
+- The kernel starts it, before there is a prompt, and starts it again after a crash. Without a keyboard nobody could ask for
+  that. No app can be given a USB controller, and there is no way to start the driver by hand.
+- It can type, as if you did. That adds nothing to what it has: whoever controls the controller could
+  make up what the keyboards say. It gets the controller and the screen, and nothing else.
+- The firmware may still use the controller, to play an older kind of keyboard. Until the driver has asked it to let go, the
+  controller stays as the firmware left it, with the memory that this needs. Then it is reset, and from there on it
+  reaches the driver's pages only. If the driver finds beforehand that it can't use the controller, or if there is no IOMMU, the firmware keeps it.
+- What devices say about themselves isn't trusted. Only keyboards and hubs are set up. A device that isn't honest can
+  still claim to be a keyboard and type, as on any system.
+- It could reach everything else on the same controller, such as a drive on USB. It is written not to, but nothing enforces that.
+
 A driver that takes over a drive first resets it, and gives up if the drive doesn't confirm
 that. Otherwise something that an earlier driver asked for could still be written later.
 

@@ -239,14 +239,19 @@ impl Unit {
     fn tables(&self) -> Result<Tables, AttachError> {
         match &self.hardware { Hardware::Intel(u) => Tables::new(Maker::Intel, u.levels), Hardware::Amd(_) => Tables::new(Maker::Amd, amd::LEVELS) }
     }
-    /// Let a device use what its tables say, under a number that no other has.
-    fn connect(&mut self, device: Device, tables: &Tables) -> Result<(), AttachError> {
+    /// Keep a device for one driver, under a number that no other has. What it can reach stays the same.
+    fn reserve(&mut self, device: Device) -> Result<(), AttachError> {
         let domain = self.domains.clone().find(|n| self.busy.iter().all(|b| b.1 != *n)).ok_or(AttachError::NoProtection)?;
+        self.busy.push((device, domain));
+        Ok(())
+    }
+    /// Let a device that was reserved use what its tables say, and nothing that it could use before.
+    fn connect(&mut self, device: Device, tables: &Tables) -> Result<(), AttachError> {
+        let domain = self.busy.iter().find(|b| b.0 == device).ok_or(AttachError::NoProtection)?.1;
         match &mut self.hardware {
             Hardware::Intel(u) => u.connect(device, domain, tables)?,
             Hardware::Amd(u) => u.connect(device, domain, tables),
         }
-        self.busy.push((device, domain));
         Ok(())
     }
     /// Make the unit look at a device's tables afresh, once transfers under way have finished.
@@ -313,8 +318,8 @@ impl Tables {
 }
 
 /// A device in a driver's hands. Dropping it cuts the device off, and only then
-/// frees the tables.
-pub(crate) struct Attached { pub device: Device, tables: Tables, pages: u64 }
+/// frees the tables. Until it has `started`, the device is as the firmware left it.
+pub(crate) struct Attached { pub device: Device, tables: Tables, pages: u64, pub started: bool }
 
 /// Devices see their pages from here on, one after another. It is below the
 /// addresses that mean interrupts.
@@ -323,22 +328,39 @@ const MOST_PAGES: u64 = 4096;
 
 impl Attached {
     pub fn new(device: Device) -> Result<Self, AttachError> {
-        with_unit(device, |u| {
+        // Only USB has a way to ask the firmware to let go, which its driver uses before it starts the device.
+        let by_request = device.is_usb();
+        let mut attached = with_unit(device, |u| {
             // The firmware may still use it, and a driver would get in its way.
-            if among(&u.kept, device) {
+            if among(&u.kept, device) && !by_request {
                 return Err(AttachError::NoProtection);
             }
             if u.busy.iter().any(|b| b.0 == device) {
                 return Err(AttachError::InUse);
             }
             let tables = u.tables()?;
-            u.connect(device, &tables)?;
-            u.forget(device);
+            u.reserve(device)?;
             if let Some(i) = u.resting.iter().position(|r| r.device == device) {
                 u.resting.swap_remove(i).wake();
             }
-            device.set_active(true);
-            Ok(Attached { device, tables, pages: 0 })
+            Ok(Attached { device, tables, pages: 0, started: false })
+        }).unwrap_or(Err(AttachError::NoProtection))?;
+        if by_request { device.listen() } else { attached.start()? }
+        Ok(attached)
+    }
+    /// From here on, the device can use what is shared with it, and nothing that the firmware had.
+    pub fn start(&mut self) -> Result<(), AttachError> {
+        if self.started {
+            return Ok(());
+        }
+        with_unit(self.device, |u| {
+            // It rests while what it can reach changes.
+            self.device.set_active(false);
+            u.connect(self.device, &self.tables)?;
+            u.forget(self.device);
+            self.device.set_active(true);
+            self.started = true;
+            Ok(())
         }).unwrap_or(Err(AttachError::NoProtection))
     }
     /// Pages that its tables take.
@@ -359,6 +381,11 @@ impl Attached {
 }
 impl Drop for Attached {
     fn drop(&mut self) {
+        if !self.started {
+            // The device knows nothing of this driver's memory, and the firmware may still need it.
+            with_unit(self.device, |u| u.busy.retain(|b| b.0 != self.device));
+            return;
+        }
         self.device.set_active(false);
         with_unit(self.device, |u| {
             match &mut u.hardware { Hardware::Intel(h) => h.disconnect(self.device), Hardware::Amd(h) => h.disconnect(self.device) }

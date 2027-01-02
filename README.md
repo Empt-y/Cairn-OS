@@ -97,6 +97,7 @@ drives that QEMU emulates. Those of a real PC stay out of its reach.
 | `finish/` | When a file counts as saved, also after a crash. Safe Rust, proved with Rattle. `desk` and `samples` keep to it |
 | `filing/` | What apps, `desk` and the reader say to each other, and how names are shown. Safe Rust |
 | `disks/` | The disk driver's workings, for virtio and NVMe drives. Safe Rust |
+| `usb/` | What USB keyboards and controllers say, for the driver in `apps/keyboard`, and its tests. Safe Rust |
 | `zstd/` | Unpacks Zstandard data, which LCHFS stores. Safe Rust |
 | `rattle/` | Proofs, and parts of Cairn in Rattle, compared with the Rust ones |
 | `blocks/` | The rules of the memory allocator: what is given out, and what is free. Safe Rust, proved with Rattle |

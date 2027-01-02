@@ -1,4 +1,4 @@
-//! Key presses, from the keyboard or the serial port, as the bytes in `abi::key`.
+//! Key presses, from the older kind of keyboard, the serial port or a driver, as the bytes in `abi::key`.
 use abi::key;
 use alloc::collections::VecDeque;
 
@@ -6,6 +6,17 @@ use alloc::collections::VecDeque;
 pub struct Input { pub keys: VecDeque<u8>, decoder: terminal::Keys }
 
 impl Input {
+    /// A key was pressed. True if it was Ctrl+C, which also makes the keys before it go.
+    pub fn add(&mut self, key: u8) -> bool {
+        if key == key::INTERRUPT {
+            self.keys.clear();
+            return true;
+        }
+        if self.keys.len() < 256 {
+            self.keys.push_back(key);
+        }
+        false
+    }
     /// Collect what was typed. True if it included Ctrl+C.
     pub fn poll(&mut self) -> bool {
         let mut interrupted = false;
@@ -17,14 +28,7 @@ impl Input {
                     None => break,
                 },
             };
-            match key {
-                Some(key::INTERRUPT) => {
-                    self.keys.clear();
-                    interrupted = true;
-                }
-                Some(k) if self.keys.len() < 256 => self.keys.push_back(k),
-                _ => {}
-            }
+            interrupted |= key.is_some_and(|key| self.add(key));
         }
         interrupted
     }

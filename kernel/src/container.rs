@@ -21,6 +21,7 @@ pub fn kind(thing: Thing) -> Option<Kind> {
         Thing::Monitor => Kind::Monitor,
         Thing::Power => Kind::Power,
         Thing::Disk { .. } => Kind::Disk,
+        Thing::Usb { .. } => Kind::Usb,
     })
 }
 
@@ -131,6 +132,10 @@ impl Body {
                 })?;
                 self.next_page += length;
                 [at, length, 0, 0]
+            }
+            abi::device::START => {
+                self.space.start_device().map_err(refuse)?;
+                [0; 4]
             }
             abi::device::SHARE => one(self.space.share(value).map_err(refuse)?),
             _ => return Err(Error::BadRequest),

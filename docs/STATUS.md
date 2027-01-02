@@ -71,6 +71,14 @@ still need, and no drive needed. The tests for drives, rogue drivers and late an
 AMD's IOMMU, and `tests/run.py amd_units` does what `units` does for Intel's. They need QEMU 10.2 or newer, and are
 left out with a note otherwise. GitHub's has it. Never tried on real hardware, and there is no AMD PC to try it on.
 
+**Keyboards on USB work, in QEMU.** Cairn starts a driver (`apps/keyboard`) for each USB controller of the kind called xHCI. It finds
+keyboards that are there from the start or plugged in later, also behind hubs, and reads them as the older kind, which
+works as before. `tests/run.py keyboards` tries it on PCs without an older keyboard: several controllers, hubs in a row, keys that are held, Ctrl+C,
+plugging in and out, and a driver that crashes. `usb_kept` does so where the firmware says that the
+controller needs some memory. Since QEMU's controllers are simple, `usb/tests/driver.rs` runs the same driver on an imitation that is strict about the
+specification and can do more: larger tables, memory of the controller's own, firmware that has to let go or never
+does, slow keyboards behind fast hubs, refusals, faults on the way, and devices that say anything at all. Never tried on real hardware.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -97,15 +105,23 @@ tests. The kernel doesn't make any yet.
 
 ## Next
 
-1. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. The IOMMU is ready for
+1. A first start on a real PC (`docs/REAL_PC.md`), with its keyboard on USB, then its NVMe drive. The IOMMU is ready for
    that as far as QEMU can show. `status` on the PC says whether it works there. It also needs the
    owner's word on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
    `disks` and the disk service, or on the drive's own write protection where it has one.
 
 ## Known gaps
 
-- Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off, and a
-  keyboard that the firmware presents as PS/2; there is no USB driver.
+- Never run on a real PC. `docs/REAL_PC.md` has the steps. It needs Secure Boot off.
+- **The USB driver has only met QEMU's controllers and our own imitation.** Untested: every real controller, hub and keyboard, whether the
+  firmware lets go, and how long all of it takes. If the driver takes the controller over and then fails, a keyboard that
+  the firmware imitated is gone too. Switching VT-d off leaves USB to the firmware.
+- USB is used only where the IOMMU works, and only through xHCI. PCs from before about 2015 can have keyboards at an older controller beside it, and
+  some with Intel processors need a switch to be set for that, which Cairn doesn't do.
+- Of keyboards on USB, only those that know the simple form for firmware work, which nearly all do. The lamp for Caps Lock stays off. Of a
+  device with several keyboards in it, the first is used. Each controller can have 16 keyboards and hubs, and a hub 15 ports.
+- The driver for USB could reach drives on USB, and only its own code keeps it from that. The kernel's list of drives doesn't cover them.
+- What a USB keyboard says takes up to about 20 ms, since the driver looks every 10 ms.
 - One processor.
 - **The NVMe driver has only met QEMU's drive.** Untested: real drives, how long they take to start
   or to make writes safe (it waits about 5 seconds for each answer), and whether one without a
@@ -146,7 +162,7 @@ tests. The kernel doesn't make any yet.
 - QEMU's AMD IOMMU only holds devices back with `dma-remap=on`. Without that Cairn can't tell, and `status` is wrong.
 - If an AMD PC's firmware says that all devices need some memory, no drive is used there.
 - **Untested, since QEMU can't show it:** the IOMMUs of a real PC, and whether its firmware lists all
-  memory that the graphics chip and a keyboard on USB still need. If not, the picture may go dark
+  memory that the graphics chip still needs. If not, the picture may go dark
   (`docs/REAL_PC.md` says what to do).
 - An IOMMU for a second group of PCI buses (a segment), as some servers have, is left alone, and `status`
   then says that only some devices are held back.

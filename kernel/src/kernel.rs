@@ -8,6 +8,8 @@ use lines::{Entry, Lines, Refusal, Seat, Thing, Wait, LINES, PLACES, SLOTS};
 
 #[path = "family.rs"]
 mod family;
+#[path = "keyboards.rs"]
+mod keyboards;
 
 /// The longest text a request may carry at once.
 const MAX_TEXT: u64 = 4096;
@@ -25,6 +27,7 @@ pub struct Kernel {
     next_id: u64,
     next_order: u64,
     disks: Vec<Device>,
+    usb: Vec<keyboards::Controller>,
     turns: Turns,
     /// Ctrl+C was pressed, and nobody was there to be told yet.
     interrupted: bool,
@@ -71,7 +74,7 @@ impl Kernel {
         Kernel {
             console, input: Input::default(), containers: (0..PLACES).map(|_| None).collect(),
             seats: places(Seat::EMPTY), slots: places([Thing::Empty; SLOTS]), entries: places([Entry::Free; LINES]),
-            next_id: 1, next_order: 0, disks: hal::find_disks(), turns: Turns::new(), interrupted: false,
+            next_id: 1, next_order: 0, disks: hal::find_disks(), usb: keyboards::Controller::all(), turns: Turns::new(), interrupted: false,
         }
     }
     fn lines(&mut self) -> Lines<'_> {
@@ -87,21 +90,17 @@ impl Kernel {
     }
 
     pub fn run(mut self) -> ! {
-        let hello = format!("{}{NAME}{} is ready. Type help to see what you can do.\n{}", text::ACCENT, text::PLAIN, match (hal::has_keyboard(), hal::has_serial()) {
-            // The chip for a keyboard can be there while the keyboard itself is on USB.
-            (true, _) => "If typing does nothing, your keyboard is probably on USB, which doesn't work yet.\n",
-            (false, true) => "I found no keyboard that I can use, so you can only type through the serial port.\n",
-            (false, false) => "I found no keyboard that I can use. Keyboards on USB don't work yet.\n",
-        });
-        let mut rest = hello.as_bytes();
-        while !rest.is_empty() {
-            rest = &rest[self.console.write(rest)..];
-        }
+        self.say(&format!("{}{NAME}{} is ready. Type help to see what you can do.\n", text::ACCENT, text::PLAIN));
+        let mut advised = false;
         let mut last_tick = hal::ticks();
         loop {
-            // The shell is the one app that nobody else started. If it ever
+            self.start_drivers();
+            // But for drivers, the shell is the one app that nobody else started. If it ever
             // ends, start it again, so that there is always a prompt.
-            if !self.containers.iter().flatten().any(|c| c.parent.is_none()) {
+            if !self.containers.iter().flatten().any(|c| c.parent.is_none() && !self.is_driver(c.id)) && self.is_settled() {
+                if !core::mem::replace(&mut advised, true) {
+                    self.say(&self.keyboard_advice());
+                }
                 self.start_shell();
             }
             if hal::ticks() != last_tick {
@@ -118,6 +117,12 @@ impl Kernel {
         }
     }
 
+    fn say(&mut self, text: &str) {
+        let mut rest = text.as_bytes();
+        while !rest.is_empty() {
+            rest = &rest[self.console.write(rest)..];
+        }
+    }
     fn start_shell(&mut self) {
         let mut things = vec![Thing::Keyboard, Thing::Clock, Thing::Launcher, Thing::Monitor, Thing::Power];
         things.extend((!self.disks.is_empty()).then_some(Thing::Disk { number: 0 }));
@@ -145,16 +150,21 @@ impl Kernel {
         Ok(place)
     }
 
-    fn on_tick(&mut self) {
-        // A driver whose device strayed is stopped, just like an app that did.
+    /// Whether what a device does is this container's doing.
+    fn answers_for(&self, i: usize, device: Device) -> bool {
+        self.containers[i].as_ref().and_then(|c| c.body.as_ref()).is_some_and(|b| b.space.answers_for(device))
+    }
+    /// A driver whose device strayed is stopped, just like an app that did.
+    fn stop_strays(&mut self) {
         for device in (0..16).map_while(|_| hal::device_fault()) {
-            let driver = self.containers.iter().position(|c| {
-                c.as_ref().and_then(|c| c.body.as_ref()).is_some_and(|b| b.space.device() == Some(device))
-            });
-            if let Some(driver) = driver {
+            if let Some(driver) = (0..PLACES).find(|i| self.answers_for(*i, device)) {
+                self.note_ending(driver, Ending::DeviceOutside);
                 self.end(driver, Ending::DeviceOutside);
             }
         }
+    }
+    fn on_tick(&mut self) {
+        self.stop_strays();
         self.interrupted |= self.input.poll();
         let interrupted = self.interrupted;
         for i in 0..PLACES {
@@ -238,7 +248,10 @@ impl Kernel {
                     _ => {}
                 }
             }
-            Reply::End(ending) => self.end(i, ending),
+            Reply::End(ending) => {
+                self.note_ending(i, ending);
+                self.end(i, ending)
+            }
             Reply::Pass => {
                 self.answer(i, Ok([0; 4]));
                 self.turns.stop();
@@ -355,10 +368,24 @@ impl Kernel {
                 self.wait_at_most(i, a[0]);
                 Reply::Later(State::Sleeping)
             }
-            (call::DEVICE, Thing::Disk { number }) => match (self.disks.get(number), &mut self.containers[i]) {
-                (Some(disk), Some(Container { body: Some(body), .. })) => body.device(*disk, a[1], a[2]).into(),
-                _ => not_allowed,
-            },
+            (call::DEVICE, Thing::Disk { .. } | Thing::Usb { .. }) => {
+                let device = match thing {
+                    Thing::Usb { number } => self.usb.get(number).map(|c| c.device),
+                    Thing::Disk { number } => self.disks.get(number).copied(),
+                    _ => None,
+                };
+                // What a USB controller did before its driver started it isn't that driver's fault.
+                let starts = a[1] == abi::device::START && device.is_some_and(|d| !self.answers_for(i, d));
+                if starts && matches!(thing, Thing::Usb { .. }) {
+                    self.stop_strays();
+                }
+                match (device, &mut self.containers[i]) {
+                    (Some(device), Some(Container { body: Some(body), .. })) => body.device(device, a[1], a[2]).into(),
+                    _ => not_allowed,
+                }
+            }
+            (call::TYPE, Thing::Usb { number }) => self.type_keys(i, number, a).into(),
+            (call::LOOKED, Thing::Usb { number }) => self.note_keyboards(i, number, a[1]).into(),
             (call::GROW, _) => match &mut self.containers[i] {
                 Some(Container { body: Some(body), .. }) => body.grow(a[0]).map(one).into(),
                 _ => not_allowed,
@@ -465,7 +492,7 @@ impl Kernel {
                 Reply::Now(Ok([0; 4]))
             }
             (call::WRITE | call::ROW | call::READ | call::DEVICE | call::TIME | call::LAUNCH | call::WAIT | call::STOP | call::CONTAINER
-             | call::APP | call::POWER | call::MEMORY, _) => not_allowed,
+             | call::APP | call::POWER | call::MEMORY | call::TYPE | call::LOOKED, _) => not_allowed,
             _ => Err(Error::BadRequest).into(),
         }
     }

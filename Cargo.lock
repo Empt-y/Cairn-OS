@@ -175,6 +175,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyboard"
+version = "0.1.0"
+dependencies = [
+ "rt",
+ "usb",
+]
+
+[[package]]
 name = "lines"
 version = "0.1.0"
 
@@ -228,6 +236,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rt-stand-in"
+version = "0.1.0"
+
+[[package]]
 name = "samples"
 version = "0.1.0"
 dependencies = [
@@ -269,6 +281,15 @@ name = "text"
 version = "0.1.0"
 dependencies = [
  "font",
+]
+
+[[package]]
+name = "usb"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt-stand-in",
+ "terminal",
 ]
 
 [[package]]

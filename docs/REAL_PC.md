@@ -3,15 +3,20 @@
 Nobody has done this yet. Cairn leaves a real PC's own drives alone: nothing in it can read them or
 write to them. It has a driver for NVMe drives, but the kernel only hands it the one that QEMU
 emulates, by maker and model. `tests/run.py stick` checks that, with an NVMe drive that says it is
-Intel's, and a SATA one. Nothing in Cairn can write to the firmware's settings or to the security
+Intel's, and a SATA one. **Drives on USB are another matter:** Cairn has a driver for keyboards on USB, and whoever
+controls a USB controller could reach everything that is plugged into it. That driver asks each device what it is, and leaves
+all but keyboards and hubs alone. But nothing outside of it enforces that, so unplug USB drives that
+you care about. Nothing in Cairn can write to the firmware's settings or to the security
 chip either. Cairn runs from memory, and is gone after switching off. What needs care is the PC's
 own set-up: **Secure Boot and BitLocker**.
 
 ## What you need
 
-- A 64-bit PC with UEFI, and a keyboard that shows up as PS/2. Those built into laptops mostly
-  do. In Windows' Device Manager it is called *Standard PS/2 Keyboard*. A USB keyboard may not
-  work, since Cairn has no USB driver.
+- A 64-bit PC with UEFI, and a keyboard. One on USB should work, also behind a hub, and those built into laptops
+  mostly do as well (in Windows' Device Manager they are called *Standard PS/2 Keyboard*). If you have several, the
+  plainest is the best bet. Bluetooth doesn't work, but a wireless one with its own USB receiver may.
+- For a keyboard on USB, **VT-d** has to be on in the firmware's settings (on a PC with an AMD processor, *IOMMU* or *AMD-Vi*).
+  Cairn doesn't use USB without it.
 - A USB stick of 32 GB or less, with nothing on it that you need.
 - **If Windows is on the PC: your BitLocker recovery key,** on paper or on another device. With
   Secure Boot off, Windows may ask for it. Many PCs have BitLocker or *device encryption* on
@@ -57,6 +62,11 @@ own set-up: **Secure Boot and BitLocker**.
 - **The PC restarts by itself:** go to the firmware's settings at once, as below, before Windows
   starts.
 
+- **Typing does nothing:** read the lines above the prompt. They say if Cairn found no keyboard on USB, or couldn't use a
+  controller. Wait ten seconds, then pull the keyboard out and put it into another port, if there is one at the
+  back of the PC directly. Then try another keyboard. If nothing helps, switch VT-d off as above: Cairn then leaves USB to the firmware, and some
+  firmware makes a keyboard on USB look like an older one. A photo of the screen helps in any case.
+
 ## Afterwards, before Windows starts
 
 1. Go to the firmware's settings again, and switch **Secure Boot on**. If you set a supervisor
@@ -68,7 +78,9 @@ is on, and try again, or type in the key.
 
 ## What isn't known yet
 
-- Whether the picture, the keyboard, the clock's speed and switching off work outside of
+- **Whether keyboards on USB work on a real PC.** The driver was tried with QEMU's two controllers, and on an imitation that is
+  stricter and has what those in real PCs have and QEMU's lack. Both were made from the same reading of the specification.
+- Whether the picture, the clock's speed and switching off work outside of
   emulators.
 - **Whether devices are held back.** On a PC with Intel's VT-d or AMD's IOMMU, Cairn lets devices reach only the memory
   that the firmware says they need. This was only tried in QEMU, with a table like that of a real PC.
