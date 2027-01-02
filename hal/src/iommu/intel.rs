@@ -132,14 +132,19 @@ pub(super) fn leaf(page: u64, rights: u64) -> u64 {
     page | rights
 }
 
-/// Switch on each unit that can block devices.
+/// Switch on each unit that can block devices, but not for the `spared` ones. Most chips with graphics have a unit for
+/// those alone. That stays as the firmware left it, since the picture was there with that.
 /// # Safety
 /// As for `init`.
-pub(super) unsafe fn start(places: &[Place], kept: &[Kept]) -> Vec<Option<super::Unit>> {
+pub(super) unsafe fn start(places: &[Place], kept: &[Kept], spared: &[Device]) -> Vec<Option<super::Unit>> {
     places.iter().enumerate().map(|(i, place)| {
+        if !place.all && !place.listed.is_empty() && place.listed.iter().all(|r| r.0 == r.1 && spared.contains(&Device(r.0))) {
+            return None;
+        }
+        let spared: Vec<Device> = spared.iter().copied().filter(|d| in_charge(places.iter(), *d) == Some(i)).collect();
         let mut needs: Vec<(Device, Vec<&Kept>)> = Vec::new();
         for (device, memory) in kept.iter().flat_map(|k| k.devices.iter().map(move |d| (Device(d.0), k))) {
-            if in_charge(places.iter(), device) == Some(i) {
+            if in_charge(places.iter(), device) == Some(i) && !spared.contains(&device) {
                 match needs.iter_mut().find(|n| n.0 == device) {
                     Some(n) => n.1.push(memory),
                     None => needs.push((device, [memory].into())),
@@ -147,14 +152,14 @@ pub(super) unsafe fn start(places: &[Place], kept: &[Kept]) -> Vec<Option<super:
             }
         }
         // SAFETY: by our contract.
-        unsafe { Unit::start(place.base, needs) }
+        unsafe { Unit::start(place.base, needs, &spared) }
     }).collect()
 }
 impl Unit {
     /// None if it can't block devices.
     /// # Safety
     /// As for `init`, for one unit.
-    unsafe fn start(base: u64, needs: Vec<(Device, Vec<&Kept>)>) -> Option<super::Unit> {
+    unsafe fn start(base: u64, needs: Vec<(Device, Vec<&Kept>)>, spared: &[Device]) -> Option<super::Unit> {
         let (can, extra) = (read64(base, 8), read64(base, 0x10));
         // All ones, or all zeros: nothing is there.
         if can == u64::MAX || can == 0 {
@@ -179,7 +184,9 @@ impl Unit {
         // All of this is in the tables before the unit looks at them, so that no device is
         // without its memory for a moment longer than it takes to switch over.
         // 0 means "none" to some units, so the numbers start with 1.
-        let domains = needs.len() as u64 + 1..1 << (4 + 2 * (can & 7));
+        // Old units can't let a device through to all memory. There the spared ones are held back after all.
+        let spared = if extra >> 6 & 1 == 1 { spared } else { &[] };
+        let domains = (needs.len() + spared.len()) as u64 + 1..1 << (4 + 2 * (can & 7));
         if domains.start > domains.end {
             return None;
         }
@@ -187,6 +194,9 @@ impl Unit {
             let tables = Tables::for_kept(Maker::Intel, levels, memory.iter().copied())?;
             unit.connect(*device, domain, &tables).ok()?;
             unit._kept.push(tables);
+        }
+        for (device, domain) in spared.iter().zip(needs.len() as u64 + 1..) {
+            unit.enter(*device, domain, 2 << 2 | 1).ok()?;
         }
         let started = command(base, 31, false) && command(base, 25, false) && stop_queue(base) && {
             write64(base, 0x20, unit.root.address());
@@ -210,9 +220,13 @@ impl Unit {
             unsafe { ((base + 0x64) as *mut u32).write_volatile(0) };
             wait(|| read32(base, 0x64) & 1 == 0);
         }
-        Some(super::Unit::new(Hardware::Intel(unit), domains, needs.iter().map(|n| (n.0.0, n.0.0)).collect()))
+        Some(super::Unit::new(Hardware::Intel(unit), domains, needs.iter().map(|n| n.0).chain(spared.iter().copied()).map(|d| (d.0, d.0)).collect()))
     }
     pub fn connect(&mut self, device: Device, domain: u64, tables: &Tables) -> Result<(), AttachError> {
+        self.enter(device, domain, tables.root.address() | 1)
+    }
+    /// Write a device's entry. `what` is where its tables are, or 2 in bits 2 and 3 for all memory. Bit 0 makes it count.
+    fn enter(&mut self, device: Device, domain: u64, what: u64) -> Result<(), AttachError> {
         let bus = (device.0 >> 8) as u8;
         if !self.buses.iter().any(|b| b.0 == bus) {
             let table = clean(Frame::new().ok_or(AttachError::NoMemory)?);
@@ -222,7 +236,7 @@ impl Unit {
         let (_, table) = self.buses.iter_mut().find(|b| b.0 == bus).ok_or(AttachError::NoMemory)?;
         let entry = (device.0 & 0xFF) as usize * 2;
         set(table, entry + 1, domain << 8 | (self.levels - 2) as u64);
-        set(table, entry, tables.root.address() | 1);
+        set(table, entry, what);
         Ok(())
     }
     pub fn disconnect(&mut self, device: Device) {

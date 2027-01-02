@@ -156,6 +156,9 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | The prompt waits up to 8 seconds for the first look at USB. Mostly it takes less than one | Then what it found can be said before the prompt, and the first thing that is typed isn't lost |
 | 2027-01-02 | Hubs are included, and everything else on USB is left alone | Many PCs have hubs inside, and so do many screens and keyboards |
 | 2027-01-02 | The driver is also tested on an imitation of a controller, in `usb/tests` | QEMU's have no larger tables, no firmware that holds on, and no slow keyboards behind fast hubs. Real PCs do |
+| 2027-01-02 | Before the start, Cairn asks for four seconds whether something went wrong the last time. P lets the graphics chip use all memory, K leaves USB to the firmware, and V leaves the IOMMU alone. Each holds for one start | The way out of a dark picture was to switch VT-d off, and then a keyboard on USB was gone too. PCs may also count that as a change to their security, after which Windows can ask for the BitLocker key. The firmware's keyboard works at that moment, whatever fails later |
+| 2027-01-02 | After P, an IOMMU that only has graphics stays as the firmware left it. Under one that has other devices too, the graphics chip is let through | Linux has the same way out (`igfx_off`). With the first, nothing changes for the picture at all |
+| 2027-01-02 | A USB controller without ports for keyboards is passed over in silence | PCs can have one that is only for the fast half of some sockets. Saying that it can't be used would look like a fault |
 
 ## Third-party crates
 

@@ -187,6 +187,8 @@ everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of th
 - The exception is memory that the firmware says a device still needs, such as that of the chip
   that shows the picture. That device reaches this and nothing else, nobody else gets that memory, and
   no driver gets that device. If Cairn itself lies there, the firmware is wrong, and the device gets nothing.
+- Whoever starts the computer can choose otherwise for that one start, with the firmware's keyboard: the graphics chip may use
+  all memory, USB stays with the firmware, or the IOMMU stays off. It is for when a start went wrong. No app can choose it.
 - `status` says whether all devices are held back, only some, or none.
 - A driver is a container that holds the device in a slot. It can use its registers,
   and can share its own pages with it. The device sees those pages and nothing else.

@@ -110,7 +110,8 @@ fn wait(most: u32, mut done: impl FnMut() -> bool) -> bool {
 }
 
 impl Controller {
-    /// The error is why it can't be used, or nothing if this computer can't keep it away from memory that isn't ours.
+    /// The error is why it can't be used, or nothing if that needs no words: this computer can't keep it away from memory
+    /// that isn't ours, or no keyboard can be there.
     pub fn open(usb: Usb) -> Result<Controller, Option<&'static str>> {
         usb.open().map_err(|e| (e != Error::Unprotected).then_some("it couldn't be opened"))?;
         // So far it may still be at work for the firmware. Nothing changes before it is clear that we can use it.
@@ -130,7 +131,8 @@ impl Controller {
         let more = Self::more(&r, can3);
         let sockets = Self::sockets(&r, &more, ports);
         if sockets.is_empty() {
-            return Err(Some("it has no ports for keyboards"));
+            // Many PCs have such a one for the fast half of some sockets. Whatever is slow there is at another.
+            return Err(None);
         }
         let own = ((can2 >> 21 & 31) << 5 | can2 >> 27) as usize;
         let none = |_| Some("there isn't enough memory for it");

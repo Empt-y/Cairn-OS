@@ -20,6 +20,10 @@ impl Device {
     pub(crate) fn is_usb(self) -> bool {
         self.config(8) >> 8 == 0x0C_03_30
     }
+    /// A chip that can show the picture.
+    fn is_graphics(self) -> bool {
+        self.config(8) >> 24 == 3
+    }
     /// Have its registers answer, and change nothing else.
     pub(crate) fn listen(self) {
         self.set_config(4, self.config(4) & 0xFFFF | 1 << 1);
@@ -122,9 +126,15 @@ pub fn find_disks() -> Vec<Device> {
     devices().filter(|d| OURS.contains(&d.config(0))).collect()
 }
 /// Controllers for USB, of the kind called xHCI, which every PC of the last ten years has. They are known by what
-/// they do, and not by their maker.
+/// they do, and not by their maker. None if they are to stay with the firmware.
 pub fn find_usb() -> Vec<Device> {
+    if crate::choices().usb {
+        return Vec::new();
+    }
     devices().filter(|d| d.is_usb()).collect()
+}
+pub(crate) fn graphics() -> Vec<Device> {
+    devices().filter(|d| d.is_graphics()).collect()
 }
 /// All devices that there are.
 pub(crate) fn devices() -> impl Iterator<Item = Device> {

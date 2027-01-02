@@ -811,6 +811,40 @@ def amd_units():
         out = vm.run("status"); check("AMD: with one IOMMU that doesn't answer, it says that only some devices are held back", "Only some devices" in out, out); vm.close()
     image.seek(0); check("AMD: and nothing was written to the drive", image.read() == data)
 
+def through(vm):
+    "The devices that QEMU's own IOMMU, of Intel's kind, lets through to all memory."
+    def number(at): return int(re.search(r": 0x([0-9a-f]{16})", vm.ask(f"xp /1gx {at:#x}"))[1], 16)
+    def table(at): return struct.unpack_from("<512Q", vm.ram, at & ~0xFFF)
+    return [bus << 8 | i // 2 for bus, top in enumerate(table(number(QEMUS + 0x20))[::2]) if top & 1 for i, entry in enumerate(table(top)) if i % 2 == 0 and entry & 15 == 9]
+VGA = 1 << 3 # the place of QEMU's graphics chip
+@part
+def choices():
+    """What can be chosen at the start, for when the last one went wrong. On a PC whose only keyboard is on USB, a dark
+    picture mustn't cost the keyboard too."""
+    usb = dict(USB, extra=USB["extra"] + ["-device", "usb-kbd"])
+    def nothing(vm): check("the question waits for an answer", "<TIMEOUT>" in vm.until(r"Cairn is ready", limit=1.5))
+    vm = VM(**usb, choose=nothing); out = typed(vm, *HELLO); check("it starts by itself if nobody answers", "Hello!" in out, out); out = vm.run("status"); check("with all devices held back", "Devices can't reach" in out, out); vm.close()
+    def press(vm): vm.keys("x", "p"); check("the firmware's keyboard on USB can answer", "may use all memory this time" in vm.until(r"this time\."))
+    vm = VM(**usb, memory=192, firmware=lambda vm: None, choose=press); out = typed(vm, *HELLO); check("after P, a keyboard on USB still works", "Hello!" in out, (out, vm.banner[-300:]))
+    got = through(vm); check("the graphics chip reaches all memory, and nothing else does", got == [VGA], got); out = vm.run("status"); check("and it says that not all are held back", "Only some devices" in out, out); vm.close()
+    vm = VM(**usb, memory=192, firmware=lambda vm: None); got = through(vm); check("without P, no device does", got == [], got); vm.close()
+    # As on real PCs: graphics have an IOMMU of their own, which the firmware left on.
+    second = Unit(); before = []
+    def prepare(vm): second.start(); before[:] = second.small[:0x400]; vm.describe([unit(second.place(vm), place((VGA >> 3, 0))), unit(QEMUS, rest=True)])
+    vm = VM(memory=192, extra=[*second.extra, *usb["extra"]], machine=usb["machine"], firmware=prepare, choose="P"); out = typed(vm, *HELLO); check("also if graphics have an IOMMU of their own", "Hello!" in out, out)
+    check("which then stays as it was", not second.orders and list(second.small[:0x400]) == before, second.orders); got = through(vm); check("and the other lets nothing through", got == [], got); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci", "-device", "usb-kbd"], choose="k"); check("after K, it says that USB is the firmware's", "You chose to leave USB" in vm.banner, vm.banner[-300:])
+    out = vm.run("status"); check("there is no driver, and devices are held back", not re.search(r"keyboard +\w", out) and "Devices can't reach" in out, out); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci"], choose="v"); state = re.search(r": 0x([0-9a-f]{8})", vm.ask("xp /1wx 0xfed9001c")); check("after V, the IOMMU is left alone", state and int(state[1], 16) >> 31 == 0, state and state[0])
+    out = vm.run("status"); check("and it says so", "You chose to start without" in vm.banner and "doesn't keep devices away" in out and not re.search(r"keyboard +\w", out), (vm.banner[-300:], out)); vm.close()
+@amd
+def amd_choices():
+    second = AmdUnit(); usb = ["-device", "qemu-xhci", "-device", "usb-kbd"]
+    def prepare(vm): second.start(vm); vm.describe([amd_unit(second.place(vm), listed((2, 0xE8, 0))), amd_unit(QEMUS_AMD, listed((3, 0x08, 0), (4, 0xE7, 0), (3, 0xF8, 0), (4, 0xFFFF, 0)))])
+    vm = VM(memory=192, iommu="amd", extra=[*second.extra, *usb], machine=",i8042=off", firmware=prepare, choose="p"); out = typed(vm, *HELLO); check("AMD: after P, a keyboard on USB still works", "Hello!" in out, out)
+    first = struct.unpack_from("<Q", vm.ram, (second.big[0] & 0xF_FFFF_FFFF_F000) + VGA * 32)[0]; can, loose, _ = second.reach()
+    check("AMD: the graphics chip reaches all memory, and nothing else does", first == 3 | 3 << 61 and loose == [VGA], (hex(first), loose[:5])); out = vm.run("status"); check("AMD: and it says so", "Only some devices" in out, out); vm.close()
+
 @part
 def machines():
     for memory, cpu in ((96, "qemu64"), (4096, "max")):

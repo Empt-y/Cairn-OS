@@ -20,7 +20,7 @@ fn main(app: App) {
     let (Some(usb), Some(screen)) = (app.usb, app.screen) else { return };
     let controller = match Controller::open(usb) {
         Ok(controller) => controller,
-        // The kernel says it where nothing protects the computer from devices.
+        // The kernel says it where nothing protects the computer from devices. Or there is nothing to say.
         Err(None) => return,
         // It won't be any better next time.
         Err(Some(why)) => return say!(screen, "I can't use one of this computer's USB controllers: {why}."),

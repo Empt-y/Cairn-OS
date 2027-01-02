@@ -69,12 +69,17 @@ impl Kernel {
     /// What to say about the keyboard above the first prompt.
     pub(super) fn keyboard_advice(&self) -> String {
         let found: u64 = self.usb.iter().filter_map(|c| c.found).sum();
-        let why = if self.usb.is_empty() {
+        let chosen = hal::choices();
+        let why = if chosen.iommu {
+            "You chose to start without holding devices back, and I don't use USB then"
+        } else if chosen.usb {
+            "You chose to leave USB to the firmware"
+        } else if self.usb.is_empty() {
             "I found no USB controller that I can use"
         } else if hal::devices_held() == Held::None {
             "I only use USB on a computer that keeps devices away from memory that isn't theirs. In its firmware's settings, look for VT-d or AMD-Vi and switch it on"
         } else {
-            "I found no keyboard on USB. You can still plug one in"
+            "I found no keyboard on USB. You can still plug one in, or start again and press K when I ask"
         };
         match (found, hal::has_keyboard(), hal::has_serial()) {
             (1.., ..) => String::new(),
