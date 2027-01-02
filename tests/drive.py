@@ -1,21 +1,30 @@
 """Runs the system in QEMU and types at it. Set FIRMWARE if OVMF lives elsewhere, and
 ACCEL=tcg to have QEMU imitate the processor instead of using the real one."""
-import atexit, contextlib, os, queue, re, shutil, socket, struct, subprocess, tempfile, threading, time
+import atexit, contextlib, mmap, os, queue, re, shutil, socket, struct, subprocess, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE = os.environ.get("FIRMWARE") or next((f for f in ("/usr/share/ovmf/OVMF.fd", "/usr/share/edk2/x64/OVMF.4m.fd") if os.path.exists(f)), "OVMF.fd")
 ACCEL = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
 
 class VM:
-    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None):
+    def __init__(self, memory=128, cpu="max", extra=(), disk=None, iommu="aw-bits=48", syscall=False, machine="", accel=ACCEL, ready=r"\r\n> $", stick=False, nvme=None, firmware=None):
         """`disk` is an image file for a virtio drive, or for an NVMe one if `nvme` holds options for that,
         which can be empty. `iommu` holds its options, or is None to leave it out.
         `syscall` starts the computer with that instruction switched on, as some firmware may leave it.
         `stick` starts it from a USB stick instead of a disk.
+        `firmware` is called while the firmware waits, before it starts Cairn. It can change `self.ram`
+        and the table about IOMMUs in it, with `describe`.
         `machine` adds to QEMU's own list of options, and `ready` is what to wait for."""
         if iommu is not None: extra = [*extra, "-device", f"intel-iommu,intremap=on,{iommu}"]
         if disk: extra = [*extra, "-drive", f"if=none,id=disk,format=raw,file={disk}", "-device",
                             "virtio-blk-pci,drive=disk,disable-legacy=on,iommu_platform=on" if nvme is None else f"nvme,drive=disk,serial=1{nvme and ','}{nvme}"]
         self.dir, self.memory = tempfile.mkdtemp(), memory
+        if firmware:
+            # The computer's memory is a file, so that we can look into it and change it. The firmware waits
+            # as for somebody who wants its menu. The empty table makes room for a longer one of ours.
+            open(f"{self.dir}/ram", "wb").truncate(memory << 20); open(f"{self.dir}/room", "wb").write(bytes(1024))
+            with open(f"{self.dir}/ram", "r+b") as f: self.ram = mmap.mmap(f.fileno(), 0)
+            machine += ",memory-backend=ram"; extra = [*extra, "-object", f"memory-backend-file,id=ram,share=on,size={memory}M,mem-path={self.dir}/ram",
+                "-acpitable", f"sig=ROOM,data={self.dir}/room", "-boot", "menu=on,splash-time=60000"]
         if syscall: extra = [*extra, "-S", "-gdb", f"unix:{self.dir}/debug,server,nowait"]
         shutil.copytree(f"{HERE}/../esp", f"{self.dir}/esp")
         start = f"format=raw,file=fat:rw:{self.dir}/esp"
@@ -27,6 +36,7 @@ class VM:
         self.serial, self.monitor = self._connect("serial"), self._connect("monitor")
         self.arrived = queue.Queue(); threading.Thread(target=self._listen, daemon=True).start()
         if syscall: self._switch_on_syscall()
+        if firmware: self._wait_for_tables(); firmware(self); self.keys("ret") # on with it
         self.banner = self.until(ready, limit=60)
     def _connect(self, name):
         for _ in range(200):
@@ -57,6 +67,29 @@ class VM:
         "Set the lowest bit of EFER, which is register 32 (hex 20) to QEMU's debugger, and let the computer start."
         with self._debugger() as ask:
             assert ask("P20=0100000000000000") == "OK" and ask("p20").startswith("01"), "QEMU's debugger refused"
+    def _wait_for_tables(self):
+        "Until the firmware has made its list of tables. Then `self.tables` has the place of each."
+        end = time.time() + 60
+        while time.time() < end:
+            for m in re.finditer(b"XSDT", self.ram):
+                size = struct.unpack_from("<I", self.ram, m.start() + 4)[0]
+                if not 36 <= size <= 1024 or sum(self.ram[m.start():m.start() + size]) % 256: continue
+                places = struct.unpack_from(f"<{(size - 36) // 8}Q", self.ram, m.start() + 36)
+                self.tables = {self.ram[p:p + 4]: p for p in places if p < len(self.ram)}
+                if {b"DMAR", b"ROOM", b"MCFG"} <= set(self.tables): return
+            time.sleep(.1)
+        raise RuntimeError("the firmware made no tables")
+    def describe(self, parts):
+        "Put these parts into the table about IOMMUs, in place of QEMU's own."
+        old, new = self.tables[b"DMAR"], self.tables[b"ROOM"]; table = self.ram[old:old + 48] + b"".join(parts); assert len(table) <= 1060
+        self.ram[new:new + len(table)] = table; struct.pack_into("<I", self.ram, new + 4, len(table)); self.ram[old:old + 4] = b"GONE"
+    def poke(self, *writes):
+        "Write to registers of devices: pairs of an address and bytes. The computer stands still meanwhile."
+        self.ask(f"gdbserver unix:{self.dir}/debug,server,nowait")
+        with self._debugger() as ask:
+            assert ask("Qqemu.PhyMemMode:1") == "OK", "QEMU's debugger can't reach all memory"
+            for at, data in writes: assert ask(f"M{at:x},{len(data):x}:{data.hex()}") == "OK", "QEMU's debugger refused"
+        self.ask("gdbserver none")
     def crash(self, name):
         """Make a running app crash, whatever it is, at the next thing it does: its code in memory becomes
         instructions that the processor refuses. The kernel's own copy of the app, from which it is

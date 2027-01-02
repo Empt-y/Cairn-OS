@@ -5,7 +5,7 @@
     run.py rogue rules  only these parts, for while you work on one
 
 Each part has a computer of its own, and they run at the same time."""
-import os, random, re, subprocess, sys, tempfile, threading, time, traceback
+import mmap, os, random, re, struct, subprocess, sys, tempfile, threading, time, traceback
 from drive import VM, HERE
 ROOT, PARTS, printing = os.path.dirname(HERE), {}, threading.Lock()
 failed = 0
@@ -401,7 +401,8 @@ def disk(nvme=None):
     out = vm.run("drive 512", "y"); check("a block past the end is refused", "no such block" in out, out)
     out = vm.run("drive check", "y", limit=60); check("every byte of the drive is right", total in out, out); vm.close()
     vm = VM(disk=image.name, iommu=None, nvme=nvme); out = vm.run("drive", "y")
-    check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out); vm.close()
+    check("without an IOMMU, the drive isn't used", "so I won't use it" in out, out)
+    out = vm.run("status"); check("and it says that devices aren't held back", "doesn't keep devices away" in out, out); vm.close()
     image.seek(0); check("nothing was written to the drive", image.read() == data)
 
 @part
@@ -490,6 +491,110 @@ def rogue(nvme=None):
     vm.run("stop disk", "y"); out = vm.run("rogue", "y"); check("and confines the drive with it", "reach memory" in out, out); vm.close()
     image.seek(0); check("a rogue driver wrote nothing to the drive", image.read() == data)
 
+class Unit:
+    """Stands in for a second IOMMU, since QEMU has only one. It is a piece of shared memory where the
+    registers would be, and answers commands as Intel's specification says, but it stops no device.
+    The firmware left everything on, and some of the registers lie beyond the first page."""
+    FAULTS, CACHE = 0x1000, 0x1100
+    def __init__(self):
+        self.file = tempfile.NamedTemporaryFile(); self.file.truncate(1 << 20)
+        self.memory = mmap.mmap(self.file.fileno(), 0); self.small, self.big = memoryview(self.memory).cast("I"), memoryview(self.memory).cast("Q")
+        self.extra = ["-object", f"memory-backend-file,id=unit,share=on,size=1M,mem-path={self.file.name}", "-device", "ivshmem-plain,memdev=unit,addr=0x1c"]
+        self.root, self.orders, self.forgot, self.flushed = 0, [], 0, 0
+    def place(self, vm):
+        "Where the computer has it."
+        return int(re.search(r"Bus +0, device +28,.*?BAR2:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
+    def start(self):
+        # Four levels of tables, 256 numbers, old enough to need a push, and memory closed by the firmware.
+        self.big[1] = 2 | 1 << 4 | 1 << 5 | 1 << 10 | (self.FAULTS >> 4) << 24; self.big[2] = 1 << 3 | (self.CACHE >> 4) << 8
+        self.small[0x1C // 4] = 1 << 31 | 1 << 26 | 1 << 25 | 1 << 23; self.small[0x64 // 4] = 1 << 31 | 1
+        self.small[0x18 // 4] = 1 # No order has this bit, so it means that there is none.
+        threading.Thread(target=self._work, daemon=True).start()
+    def _work(self):
+        while True:
+            order = self.small[0x18 // 4]
+            if not order & 1:
+                self.small[0x18 // 4] = 1; self.orders.append(order); self.flushed += order >> 27 & 1
+                if order >> 30 & 1: self.root = self.big[0x20 // 8]
+                self.small[0x1C // 4] = order & (1 << 31 | 1 << 26 | 1 << 25 | 1 << 23) | (self.small[0x1C // 4] | order) & (1 << 30 | 1 << 24)
+            for at in (0x28, self.CACHE + 8):
+                if self.big[at // 8] >> 63: self.big[at // 8] = 0; self.forgot += 1
+            time.sleep(.0005)
+    def reach(self, ram):
+        "What its tables let devices reach: {(bus, device and function): [pages]}."
+        def table(at): return struct.unpack_from("<512Q", ram, at & ~0xFFF)
+        def pages(at, level, start=0):
+            for i, entry in enumerate(table(at)):
+                here = start + (i << 12 + 9 * level)
+                if entry & 3 and level: yield from pages(entry, level - 1, here)
+                elif entry & 3: yield here, entry & ~0xFFF, entry & 3
+        return {(bus, i // 2): list(pages(entry, 3)) for bus, top in enumerate(table(self.root)[::2]) if top & 1
+                for i, entry in enumerate(table(top)) if i % 2 == 0 and entry & 1}
+
+def place(*path, kind=1, bus=0): return struct.pack("<BBHBB", kind, 6 + 2 * len(path), 0, 0, bus) + bytes(n for step in path for n in step)
+def unit(base, *places, rest=False): return struct.pack("<HHBBHQ", 0, 16 + len(b"".join(places)), rest, 0, 0, base) + b"".join(places)
+def needs(start, size, *places): return struct.pack("<HHHHQQ", 1, 24 + len(b"".join(places)), 0, 0, start, start + size - 1) + b"".join(places)
+QEMUS = 0xFED90000 # where QEMU's own IOMMU is
+
+class Copier:
+    "A device of QEMU's that copies memory when it is told to: `edu`. It holds what it read last."
+    def __init__(self, vm, number, bus=0):
+        self.vm, self.config = vm, struct.unpack_from("<Q", vm.ram, vm.tables[b"MCFG"] + 44)[0] + (bus << 20 | number << 15)
+        self.base = int(re.search(rf"Bus +{bus}, device +{number},.*?BAR0:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
+    def _go(self, start, to, size, order):
+        words = [(self.base + at, struct.pack("<Q", n)) for at, n in ((0x80, start), (0x88, to), (0x90, size), (0x98, order))]
+        self.vm.poke((self.config + 4, b"\x06\x00"), *words); time.sleep(.6)
+    def take(self, at, size=64): self._go(at, 0x40000, size, 1)
+    def put(self, at, size=64): self._go(0x40000, at, size, 3)
+
+@part
+def units():
+    """What a real PC's firmware says, which QEMU's doesn't: several IOMMUs, and memory that devices still
+    need after the start. The firmware's table is changed before Cairn sees it."""
+    image, data, total = disk_image(); second = Unit()
+    def copier(name, place): return ["-device", f"edu,id={name},{place}"]
+    extra = [*second.extra, *copier("owner", "addr=0x10"), *copier("other", "addr=0x11"), "-device", "pcie-root-port,id=way,addr=0x12,chassis=1",
+             *copier("behind", "bus=way,addr=0"), *copier("greedy", "addr=0x13")]
+    # Two pieces that touch, and one by itself. Cairn would use all of this soon if it could.
+    A, B, C, MB = 0x2000000, 0x2100000, 0x2300000, 1 << 20; mark = bytes(range(256)) * 16; copiers = {}
+    def prepare(vm):
+        for at in range(A, C + MB, 4096): vm.ram[at:at + 4096] = mark
+        for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,)).items():
+            c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
+            check(f"before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+        vm.ram[A:A + 8192] = mark * 2; second.start()
+        vm.describe([unit(second.place(vm), place((0x1D, 0)), place((0x1E, 0), kind=2)), unit(QEMUS, rest=True),
+                     needs(A, MB, place((0x10, 0))), needs(B, 4096, place((0x10, 0)), place((0x1D, 0))), needs(C, MB, place((0x12, 0), (0, 0))),
+                     needs(0, vm.memory << 20, place((0x13, 0)))]) # as if the firmware were mad
+    vm = VM(memory=192, disk=image.name, extra=extra, firmware=prepare)
+    out = vm.run("status"); check("with two IOMMUs, devices are held back", "Devices can't reach memory" in out, (out, second.orders))
+    check("the second is on, for interrupts too", second.small[0x1C // 4] & (1 << 31 | 1 << 25) == 1 << 31 | 1 << 25, hex(second.small[0x1C // 4]))
+    check("and no longer as the firmware left it", not second.small[0x1C // 4] & (1 << 26 | 1 << 23) and second.small[0x64 // 4] == 0, (hex(second.small[0x1C // 4]), hex(second.small[0x64 // 4])))
+    check("it was told to forget and to push", second.forgot >= 2 and second.flushed, (second.forgot, second.flushed))
+    reach = second.reach(vm.ram); check("it lets only the device on its list reach what that needs", reach == {(0, 0x1D << 3): [(B, B, 3)]}, reach)
+    out = vm.run("drive check", "y", limit=60); check("a drive works under the other", total in out, out)
+    # Use some memory, and give it back.
+    for _ in range(3): vm.run("start busy hoarding")
+    time.sleep(2); vm.run("stop busy")
+    same = [at for at in range(A, C + MB, 4096) if not B + 4096 <= at < C and vm.ram[at:at + 4096] != mark]
+    check("nobody else gets memory that devices still need", not same, [hex(a) for a in same[:5]])
+    def tried(name, at):
+        "Whether a device can write there."
+        before = vm.ram[at:at + 64]; copiers[name].put(at); now = vm.ram[at:at + 64]; vm.ram[at:at + 64] = before; return now != before
+    for name, at, can in (("owner", A + 8192, True), ("owner", B, True), ("owner", C, False), ("behind", C + 4096, True), ("behind", A, False), ("other", A, False), ("greedy", A, False)):
+        got = tried(name, at); check(f"the device '{name}' {'still reaches' if can else 'can no longer reach'} {at:#x}", got == can, got)
+    check("and Cairn goes on", "Hello!" in vm.run("hello")); vm.close()
+
+    # A unit that doesn't answer, and a drive that the firmware still needs.
+    def drive(vm): return int(re.search(r"Bus +0, device +(\d+), function 0:\s+SCSI controller", vm.ask("info pci"))[1])
+    for name, listed, needed in (("a drive that the firmware still needs isn't used", (0x1D, 0), True), ("nor one under an IOMMU that doesn't answer", None, False)):
+        dead = Unit()
+        def prepare(vm):
+            d = (drive(vm), 0); vm.describe([unit(dead.place(vm), place(listed or d)), unit(QEMUS, rest=True), *([needs(A, MB, place(d))] if needed else [])])
+        vm = VM(memory=192, disk=image.name, extra=dead.extra, firmware=prepare); out = vm.run("drive", "y"); check(name, "so I won't use it" in out, out)
+        out = vm.run("status"); check("with one IOMMU that doesn't answer, it says that only some devices are held back", "Only some devices" in out, out); vm.close()
+    image.seek(0); check("and nothing was written to the drive", image.read() == data)
+
 @part
 def machines():
     for memory, cpu in ((96, "qemu64"), (4096, "max")):
@@ -523,7 +628,8 @@ def stick():
     out = vm.run("rogue write", "y"); check("nor can a driver that would write to them get one", "wasn't given a drive" in out, out)
     # Its status register, where bit 31 says that it's on, as QEMU's own IOMMU has it.
     out = vm.ask("xp /1wx 0xfed9001c"); state = re.search(r": 0x([0-9a-f]{8})", out)
-    check("without a drive for Cairn, the IOMMU is left alone", state and int(state[1], 16) >> 31 == 0, out)
+    check("without a drive for Cairn, the IOMMU is on too", state and int(state[1], 16) >> 31 == 1, out)
+    out = vm.run("status"); check("and it says that devices are held back", "Devices can't reach memory" in out, out)
     vm.send("off\r"); out = vm.until(limit=10); check("and it switches off", out.endswith("<ENDED>"), out)
     vm.close(); check("and nothing is written to them", all(open(i.name, "rb").read() == d for i, d, _ in drives))
     image, data, _ = disk_image(); vm = VM(disk=image.name, nvme="", extra=extra); out = vm.run("rogue write", "y"); vm.close(); image.seek(0)

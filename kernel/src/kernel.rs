@@ -3,7 +3,7 @@ use crate::{apps::{App, APPS, SHELL}, console::Console, input::Input, turns::Tur
 use crate::container::{kind, one, Container, State};
 use abi::{call, text, Ending, Error, Gift, Kind, EDITION, MAX_MESSAGE};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use hal::{Device, Fault, Power, Space, Trap, Wrong, TICKS_PER_SECOND};
+use hal::{Device, Fault, Held, Power, Space, Trap, Wrong, TICKS_PER_SECOND};
 use lines::{Entry, Lines, Refusal, Seat, Thing, Wait, LINES, PLACES, SLOTS};
 
 #[path = "family.rs"]
@@ -411,6 +411,11 @@ impl Kernel {
                 0 => Ok(one(hal::free_frames() as u64 * 4)),
                 1 => Ok(one(hal::total_frames() as u64 * 4)),
                 2 => Ok(one(hal::heap_free() as u64)),
+                3 => Ok(one(match hal::devices_held() {
+                    Held::None => 0,
+                    Held::Some => 1,
+                    Held::All => 2,
+                })),
                 _ => Err(Error::BadRequest),
             }.into(),
             (call::LINE, _) => self.lines().make_shared(i, a[0]).map(|slot| one(slot as u64)).map_err(refused).into(),

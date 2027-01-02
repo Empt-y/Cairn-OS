@@ -78,6 +78,14 @@ pub fn total_frames() -> usize {
     FRAMES.with(|f| f.total)
 }
 
+/// What is left of some memory without the parts that devices still need. Those must be in
+/// order, and not touch each other.
+pub(crate) fn without(all: (u64, u64), kept: &[(u64, u64)]) -> impl Iterator<Item = (u64, u64)> + Clone + '_ {
+    let starts = core::iter::once(0).chain(kept.iter().map(|k| k.1));
+    let ends = kept.iter().map(|k| k.0).chain(core::iter::once(u64::MAX));
+    starts.zip(ends).map(move |(start, end)| (start.max(all.0), end.min(all.1))).filter(|r| r.0 < r.1)
+}
+
 /// # Safety
 /// The ranges must be unused RAM, mapped at their own addresses. Call once.
 pub(crate) unsafe fn init(ranges: impl Iterator<Item = (u64, u64)> + Clone) {

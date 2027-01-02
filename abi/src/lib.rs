@@ -41,7 +41,8 @@ pub mod call {
     pub const ARGUMENT: u64 = 12;
     /// (power, 0 = off or 1 = restart)
     pub const POWER: u64 = 13;
-    /// (monitor, 0 = free or 1 = total) Memory in KiB.
+    /// (monitor, what) 0 and 1: memory in KiB, free and in all. 2: bytes free in the kernel. 3: how many
+    /// devices can't reach memory that isn't theirs: 0 = none, 1 = some, 2 = all.
     pub const MEMORY: u64 = 14;
     /// (number) Make a line that leads here. The number comes with every question that is
     /// asked through it, and can't be 0. Answers with its slot.

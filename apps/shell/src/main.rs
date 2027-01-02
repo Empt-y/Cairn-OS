@@ -457,6 +457,11 @@ impl Shell {
         let [free, total, heap] = self.monitor.memory();
         say!(self.screen, "\n  {} of {} MB of memory is free.", free / 1024, total / 1024);
         say!(self.screen, "  {DIM}Exactly: {free} KB, and {heap} bytes in the kernel.{PLAIN}");
+        say!(self.screen, "  {}", match self.monitor.devices_held() {
+            2 => "Devices can't reach memory that isn't theirs.",
+            1 => "Only some devices are kept away from memory that isn't theirs, so plug in only what you trust.",
+            _ => "This computer doesn't keep devices away from memory, so plug in only what you trust.",
+        });
     }
 }
 

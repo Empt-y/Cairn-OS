@@ -20,7 +20,7 @@ mod space;
 pub use boot::{screen_for_last_words, Machine};
 pub use cpu::{cycles, cycles_per_ms, halt, idle, random, run, ticks, Context, Fault, Trap, TICKS_PER_SECOND};
 pub use devices::{clock, has_keyboard, has_serial, keyboard_scancode, serial_receive, serial_send, DateTime, Framebuffer, Power};
-pub use iommu::{device_fault, AttachError};
+pub use iommu::{device_fault, devices_held, AttachError, Held};
 pub use memory::{free_frames, heap_free, total_frames, Frame, PAGE};
 pub use pci::{find_disks, Device};
 pub use space::{Access, MapError, OutsideContainer, Space, Wrong, USER_END, USER_START};

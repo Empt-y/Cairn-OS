@@ -1,6 +1,6 @@
 # Status
 
-Update this at the end of every session. Last: 2027-01-01.
+Update this at the end of every session. Last: 2027-01-02.
 
 ## Works
 
@@ -52,6 +52,12 @@ stick` has an NVMe drive that says it is Intel's, and neither reads nor writes i
 make on the list, the same test fails, as it should. Saving on LCHFS disks was tried with it too, by the
 test in the LCHFS repository: after 151 power cuts, each file was whole, the old or the new one.
 
+**Devices are held back on PCs with several Intel IOMMUs, and without a drive for Cairn too.** What the
+firmware says its devices still need, they keep, and nobody else gets it. `tests/run.py units` tries this in
+QEMU with a changed firmware table: devices that copy memory on command reach what they were given and
+nothing else. QEMU has only one IOMMU, so the second is a stand-in that answers commands and stops nothing. The
+test reads what Cairn wrote for it. Never tried on real hardware. `status` says whether devices are held back.
+
 `zstd/` decompresses Zstandard data, which LCHFS uses. The file service has a copy of it.
 It gives the same data as the reference on every valid stream tried, and
 `zstd/tests/against_reference.py` compares the two on damaged ones.
@@ -75,9 +81,9 @@ tests. The kernel doesn't make any yet.
 
 1. The right to change a file should move from `desk` into `permits`, with proof. So should the right to make
    files. After that, renaming and deleting files, and making folders.
-2. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. That needs the IOMMU on
-   real PCs, with the memory that the firmware says its devices still need, and the owner's word
-   on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
+2. A first start on a real PC (`docs/REAL_PC.md`), then its NVMe drive. The IOMMU is ready for
+   that as far as QEMU can show. `status` on the PC says whether it works there. It also needs the
+   owner's word on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
    `disks` and the disk service, or on the drive's own write protection where it has one.
 3. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
 
@@ -119,8 +125,15 @@ tests. The kernel doesn't make any yet.
   old-format interrupt. Cairn turns that format off, as Intel's VT-d rules allow, but
   this QEMU ignores the setting. Not yet confirmed on real hardware. QEMU 10.2.1 fails
   the same check.
-- Only Intel's IOMMU is supported, not AMD's, and only one unit of it.
-- Without a drive that Cairn can use, devices aren't held back from memory at all.
+- Only Intel's IOMMU is supported, not AMD's. With AMD's, devices aren't held back, and no drive is used.
+- **Untested, since QEMU can't show it:** the IOMMUs of a real PC, and whether its firmware lists all
+  memory that the graphics chip and a keyboard on USB still need. If not, the picture may go dark
+  (`docs/REAL_PC.md` says what to do).
+- An IOMMU for a second group of PCI buses (a segment), as some servers have, is left alone, and `status`
+  then says that only some devices are held back.
+- A device behind an old PCI bridge doesn't get the memory that the firmware says it needs, since it uses the
+  bridge's name. It is held back all the same.
+- Between the end of the firmware and the IOMMU's start, devices can still reach memory for a moment.
 - A fault in the first moments of the start, before Cairn has its own handlers, still hangs or
   restarts the PC. Only the marks at the top left show how far it got.
 - Apps come built into the kernel, unsigned.
