@@ -305,7 +305,12 @@ def memory():
     own = pages(); check("the kernel runs on a map of its own", len(own) > 100, len(own))
     both = [hex(a) for a, f in own if "W" in f and "X" not in f]
     check("nothing of the kernel is both writable and executable", not both, both[:20])
-    vm.run("start busy"); time.sleep(.5); app = pages(); kernels = [(hex(a), f) for a, f in app if "U" not in f]
+    # The clock interrupts the app now and then, and the kernel's map is the right one then. So look while the app itself runs.
+    vm.run("start busy"); time.sleep(.5); app = []
+    for _ in range(20):
+        vm.command("stop"); running = "CPL=3" in vm.ask("info registers"); app = pages() if running else []; vm.command("cont")
+        if running: break
+    kernels = [(hex(a), f) for a, f in app if "U" not in f]
     check("an app's map has only the way into the kernel", 0 < len(kernels) <= 4 and len(app) > 20, (len(app), kernels[:20]))
     vm.close()
 
