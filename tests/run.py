@@ -27,7 +27,7 @@ def numbers(vm):
 def rules():
     "What can be checked of docs/DESIGN.md by reading the source."
     allowed = {"hal", "heap", "rt", "breakout"}
-    for folder in ["abi", "blocks", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "disks", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
+    for folder in ["abi", "blocks", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "editor", "disks", "usb", "zstd"] + [f"apps/{a}" for a in sorted(os.listdir(f"{ROOT}/apps"))]:
         toml = open(f"{ROOT}/{folder}/Cargo.toml").read()
         name = folder.split("/")[-1]
         if name not in allowed:
@@ -60,6 +60,8 @@ def text(): crate("text")
 def terminal(): crate("terminal")
 @part
 def editor(): crate("editor")
+@part
+def usb(): crate("usb")
 @part
 def zstd(): crate("zstd")
 
@@ -442,6 +444,60 @@ def amd(f):
     "A part that needs QEMU's AMD IOMMU."
     def run(): f() if AMD else say(f"note  {f.__name__} was left out: it needs QEMU 10.2 or newer")
     run.__name__ = f.__name__; return part(run)
+def typed(vm, *keys):
+    "Press keys on a real keyboard, after which a command runs, and return what came of it."
+    vm.keys(*keys, "ret"); return vm.until(limit=6)
+HELLO, NOTHING = "hello", r"(?!)" # a pattern that never comes
+USB = dict(extra=["-device", "qemu-xhci,id=usb,addr=0x10"], machine=",i8042=off") # and no keyboard of the older kind
+@part
+def keyboards():
+    "Keyboards on USB. This PC has no other, so what is typed can come in no other way."
+    def works(vm, name, limit=5):
+        # It may take a moment until the keyboard is set up, and what was pressed before is lost.
+        end = time.time() + limit
+        while "Hello!" not in (out := typed(vm, *HELLO)) and time.time() < end: vm.send("\x03"); vm.until()
+        check(name, "Hello!" in out, out)
+    vm = VM(**USB); check("without a keyboard, it says so, and that one can still come", "You can still plug one in" in vm.banner, vm.banner[-300:])
+    def plug(what, name, port): vm.command(f"device_add usb-{what},id={name},port={port}")
+    plug("kbd", "first", "1"); works(vm, "a keyboard on USB works when it is plugged in")
+    vm.command("sendkey a 1200"); time.sleep(1.5); out = vm.until(NOTHING, limit=.5).replace("<TIMEOUT>", ""); check("a key that is held comes again", 5 < len(out) < 40 and set(out) == {"a"}, out)
+    time.sleep(1); out = vm.until(NOTHING, limit=.5); check("and not after it was let go", out == "<TIMEOUT>", out); vm.keys("ctrl-c"); vm.until()
+    vm.send("busy\r"); time.sleep(1); vm.keys("ctrl-c"); out = vm.until(); check("Ctrl+C stops an app", "busy was stopped" in out, out)
+    vm.send("edit\r"); vm.shows(r"\AThis is"); vm.keys("shift-h", "i", "down", "end", "shift-1", "home", "delete")
+    check("the other keys work in the editor", *vm.shows(r"\AHiThis is[\s\S]*^othing you change here is kept\.!$")); vm.keys("ctrl-c"); vm.until()
+    vm.command("device_del first"); plug("kbd", "first", "1"); works(vm, "it works when it is plugged in again")
+    vm.command("device_del first"); plug("hub", "hub", "2"); plug("hub", "next", "2.3"); plug("kbd", "first", "2.3.2"); works(vm, "and behind two hubs")
+    vm.command("device_del hub"); plug("kbd", "second", "3"); works(vm, "and another one, after the hubs are gone")
+    vm.crash("keyboard"); works(vm, "a driver that crashed is started again"); out = vm.run("status"); check("and there is one of it", len(re.findall(r"keyboard +\w", out)) == 1 and "Devices can't reach" in out, out)
+    before = numbers(vm)
+    for _ in range(4): vm.command("device_del second"); plug("kbd", "second", "3"); time.sleep(.6)
+    works(vm, "it can come and go"); after = numbers(vm); check("and leaves nothing behind", before == after, (before, after)); vm.close()
+
+    vm = VM(extra=["-device", "nec-usb-xhci,id=a", "-device", "qemu-xhci,id=b", "-device", "usb-tablet,bus=a.0", "-device", "usb-hub,bus=b.0,port=2", "-device", "usb-mouse,bus=b.0,port=2.1", "-device", "usb-kbd,bus=b.0,port=2.4"], machine=",i8042=off")
+    check("one that is there from the start is ready with the prompt", "USB" not in vm.banner, vm.banner[-300:]); out = typed(vm, *HELLO); check("also with two controllers and other devices", "Hello!" in out, out)
+    out = vm.run("status"); check("each controller has a driver of its own", len(re.findall(r"keyboard +\w", out)) == 2, out); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci"]); out = typed(vm, *HELLO); check("beside USB, an older keyboard works as before", "Hello!" in out and "If typing does nothing" in vm.banner, (out, vm.banner[-300:])); vm.close()
+    vm = VM(extra=["-device", "qemu-xhci"], iommu=None); out = typed(vm, *HELLO); check("without an IOMMU, USB isn't used, and the rest works", "Hello!" in out and "look for VT-d or AMD-Vi" in vm.banner, (out, vm.banner[-400:]))
+    out = vm.run("status"); check("and no driver stays", not re.search(r"keyboard +\w", out), out); vm.close()
+
+@part
+def usb_kept(iommu=INTEL):
+    """On many PCs the firmware says that the USB controller needs some memory, with which it can play an older
+    keyboard. The driver gets the controller all the same, once the firmware has let go of it."""
+    check = on(None, iommu); A, MB = 0x2000000, 1 << 20; mark = bytes(range(256)) * 16
+    def prepare(vm):
+        for at in range(A, A + MB, 4096): vm.ram[at:at + 4096] = mark
+        if iommu == INTEL: parts = [unit(QEMUS, rest=True), needs(A, MB, place((0x10, 0)))]
+        else: parts = [amd_unit(QEMUS_AMD, listed((3, 0x08, 0), (4, 0xFFFF, 0))), amd_needs(A, MB, 0x80)]
+        vm.describe(parts)
+    vm = VM(**dict(USB, extra=USB["extra"] + ["-device", "usb-kbd"]), memory=192, iommu=iommu, firmware=prepare)
+    out = typed(vm, *HELLO); check("a keyboard works on a controller that the firmware says it needs", "Hello!" in out, (out, vm.banner[-300:]))
+    for _ in range(3): vm.run("start busy hoarding")
+    time.sleep(1.5); vm.run("stop busy"); check("and the firmware's memory is nobody else's", all(vm.ram[at:at + 4096] == mark for at in range(A, A + MB, 4096)))
+    vm.crash("keyboard"); time.sleep(2); out = typed(vm, *HELLO); check("also after its driver has crashed", "Hello!" in out, out); vm.close()
+@amd
+def amd_usb_kept(): usb_kept("amd")
+
 @part
 def disk(nvme=None, iommu=INTEL):
     check = on(nvme, iommu); image, data, total = disk_image(); vm = VM(disk=image.name, nvme=nvme, iommu=iommu)
@@ -783,6 +839,7 @@ def stick():
         extra += ["-drive", f"if=none,id=own{i},format=raw,file={image.name}", "-device", ("nvme,serial=1,drive=own0,use-intel-id=on", "ide-hd,drive=own1")[i]]
     vm = VM(extra=extra, stick=True, memory=3072)
     check("starts from a USB stick", "Hello!" in vm.run("hello"), vm.banner[-300:])
+    vm.command("device_add usb-kbd,id=typing"); time.sleep(1.5); out = typed(vm, *HELLO); check("with a keyboard beside it", "Hello!" in out, out)
     out = vm.run("drive", "y"); check("a PC's own drives aren't found", "no disk drive" in out, out)
     seen = vm.ask("info pci"); check("though one of them is an NVMe drive of a real make", "8086:5845" in seen, seen)
     out = vm.run("rogue write", "y"); check("nor can a driver that would write to them get one", "wasn't given a drive" in out, out)

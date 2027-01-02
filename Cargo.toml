@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "blocks", "disks", "editor", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "zstd", "apps/*"]
+members = ["abi", "blocks", "disks", "editor", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "usb", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,7 @@ permits = { path = "permits" }
 rt = { path = "rt" }
 terminal = { path = "terminal" }
 text = { path = "text" }
+usb = { path = "usb" }
 
 # The memory-safety rule. Only `hal`, `heap`, `rt` and the `breakout` test app
 # opt out, and tests/run.py fails if anything else does.

@@ -144,6 +144,14 @@ impl Space {
     pub fn device(&self) -> Option<Device> {
         self.device.as_ref().map(|d| d.device)
     }
+    /// Let the attached device begin to use what is shared with it. A disk drive does so from the start.
+    pub fn start_device(&mut self) -> Result<(), AttachError> {
+        self.device.as_mut().ok_or(AttachError::NoProtection)?.start()
+    }
+    /// Whether what this device does is its driver's doing. Before it was started, it was the firmware's.
+    pub fn answers_for(&self, device: Device) -> bool {
+        self.device.as_ref().is_some_and(|d| d.started && d.device == device)
+    }
     /// Map a group of the attached device's registers. Returns how many bytes there are.
     pub fn map_registers(&mut self, at: u64, number: u8) -> Result<u64, MapError> {
         const MOST: u64 = 1 << 20;

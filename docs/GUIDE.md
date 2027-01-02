@@ -6,14 +6,14 @@ This first version was checked against the code, statement by statement. Not eve
 
 Cairn is an early hobby operating system designed and written by AI. It aims to be safe by construction and easy to use without a manual.
 
-Every app runs in its own **container** — a closed box with its own memory and a list of what it may use. Even the command prompt, background **services** (apps that work for other apps) and the disk driver run in containers. The simple parts, such as the keyboard, the screen and the clock, are handled by the **kernel** (the core of Cairn) itself. An app cannot even name a file, device, or other app that you did not give it.
+Every app runs in its own **container** — a closed box with its own memory and a list of what it may use. Even the command prompt, background **services** (apps that work for other apps) and the disk driver run in containers. So does the driver for USB keyboards. The simple parts, such as the older kind of keyboard, the screen and the clock, are handled by the **kernel** (the core of Cairn) itself. An app cannot even name a file, device, or other app that you did not give it.
 
 **This is a preview, not for real files.** Cairn can read files, and `edit` can save some to a disk, but that is new and little tried. It has never run on a real PC, and it only runs on 64-bit PCs with UEFI in a virtual machine today.
 
 ### Not yet — and known weak spots
 
 - **Little saving to disk:** With a build that includes LCHFS, `edit` can save over a text file on your disk, and make new ones. You can also make folders, rename and delete. Nothing can be moved to another folder yet, and what you delete can't be brought back. Built-in sample files that you change are back as they were when Cairn restarts. Notes live only in memory until you turn Cairn off. This is new and was tried only in a virtual machine, so use a disk with copies of your files and not the files themselves.
-- **No real PC yet:** It has never run on a real PC. There is no USB keyboard driver (it needs a PS/2-style keyboard, or a serial port in Hyper-V) and only the UK keyboard layout works.
+- **No real PC yet:** It has never run on a real PC. Its driver for USB keyboards has only been tried in QEMU, and only the UK keyboard layout works.
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
 - **Safety limits today:**
@@ -67,9 +67,8 @@ To type yourself, make a Generation 2 machine (Secure Boot off, 256 MB static me
 When Cairn starts, it prints:
 
 > `Cairn is ready. Type help to see what you can do.`
-> `If typing does nothing, your keyboard is probably on USB, which doesn't work yet.`
 
-(If Cairn finds no usable keyboard, it says `I found no keyboard that I can use, so you can only type through the serial port.` or `I found no keyboard that I can use. Keyboards on USB don't work yet.`)
+If it found no keyboard on USB, a second line says so, and what you can do. A keyboard of the older kind (PS/2) works all the same, and that is what QEMU gives it. You can plug in a USB keyboard at any time. In QEMU, `-device qemu-xhci -device usb-kbd` adds one. USB needs the IOMMU, so keep `-device intel-iommu,intremap=on`.
 
 Then you see the `>` prompt. Remember that only the UK keyboard layout is active.
 
@@ -201,4 +200,4 @@ If you built Cairn from its own source code alone, it always shows its built-in 
 | `X had stopped, so I'm starting it again.` | A background service crashed and restarted. For `notebook`, it adds `What it held in memory is gone.` |
 | `There isn't room to start X. Stop something first; status shows what is running.` | Too many apps are running, or there isn't enough free memory. Run `status`, then `stop` something that you don't need, or give the virtual machine more memory. |
 | `Cairn had to stop.` | Cairn hit an error that it couldn't recover from, or the machine lacks something that it needs. Read the text under `What went wrong:`. If memory is missing, give the virtual machine more. Otherwise turn it off and start it again. |
-| Typing does nothing | In QEMU: click inside its window, then press `Ctrl+C` in case an app is still running. Your PC's own keyboard may be on USB; only a USB keyboard added to the virtual machine doesn't work. In Hyper-V, the window's keyboard never works, so type through the serial port. |
+| Typing does nothing | In QEMU: click inside its window, then press `Ctrl+C` in case an app is still running. It doesn't matter whether your PC's own keyboard is on USB. A USB keyboard added to the virtual machine works only with `-device intel-iommu,intremap=on`. In Hyper-V, the window's keyboard never works, so type through the serial port. |

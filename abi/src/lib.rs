@@ -74,7 +74,15 @@ pub mod call {
     /// still draw between that query and the app acting on the key.
     /// Both cursor coordinates set to u64::MAX hide it. See row.
     pub const ROW: u64 = 22;
+    /// (USB controller, address, length) For its driver: keys that were pressed, as READ gives them. At most
+    /// KEYS at once.
+    pub const TYPE: u64 = 23;
+    /// (USB controller, how many keyboards) For its driver: it has looked at everything that was plugged in at the start.
+    /// The prompt waits for that, though not for long.
+    pub const LOOKED: u64 = 24;
 }
+/// How many keys TYPE takes at once.
+pub const KEYS: usize = 64;
 
 /// A little-endian word per cell. Bits 0..23 hold a Unicode scalar, bits
 /// 24..31 a palette index. C0, DEL and C1 controls are refused. Coordinates
@@ -118,6 +126,9 @@ pub mod device {
     pub const REGISTERS: u64 = 2;
     /// (address) Let it use this page of ours; returns the device's address for it.
     pub const SHARE: u64 = 3;
+    /// For a USB controller: from now on, it can use the pages that were shared, and nothing that the firmware
+    /// gave it. Before that it is still the firmware's, which its driver has to ask to let go. Other devices start with OPEN.
+    pub const START: u64 = 4;
 }
 /// The longest question or answer.
 pub const MAX_MESSAGE: usize = 60 << 10;
@@ -188,6 +199,9 @@ pub enum Kind {
     Line = 128,
     /// A disk drive, for its driver.
     Disk = 256,
+    /// A USB controller, for its driver. Whoever has it decides what the keyboards on it say, so it can
+    /// also type. No app gets one: the kernel starts the driver itself.
+    Usb = 512,
 }
 impl Kind {
     pub const ALL: [(Kind, &'static str); 7] = [
@@ -274,4 +288,8 @@ pub mod key {
     pub const END: u8 = 0x87;
     pub const PAGE_UP: u8 = 0x88;
     pub const PAGE_DOWN: u8 = 0x89;
+    /// Whether READ can give this byte.
+    pub const fn exists(key: u8) -> bool {
+        matches!(key, 1..=ESCAPE | b' '..=b'~' | UP..=PAGE_DOWN)
+    }
 }

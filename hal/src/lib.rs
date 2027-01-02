@@ -22,7 +22,7 @@ pub use cpu::{cycles, cycles_per_ms, halt, idle, random, run, ticks, Context, Fa
 pub use devices::{clock, has_keyboard, has_serial, keyboard_scancode, serial_receive, serial_send, DateTime, Framebuffer, Power};
 pub use iommu::{device_fault, devices_held, AttachError, Held};
 pub use memory::{free_frames, heap_free, total_frames, Frame, PAGE};
-pub use pci::{find_disks, Device};
+pub use pci::{find_disks, find_usb, Device};
 pub use space::{Access, MapError, OutsideContainer, Space, Wrong, USER_END, USER_START};
 
 use core::cell::{Cell, UnsafeCell};

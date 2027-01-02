@@ -148,6 +148,14 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | The allocator's rules are a safe crate of their own, `blocks`, and `heap` only reads and writes for it | Rattle can't prove the raw pointers, but it can prove everything that decides which memory is used. It gives out the same addresses as before |
 | 2027-01-02 | The app loader's rules are the crate `elf`. What an app's file says can only lead below 1 GB from the app's start | The same limit as for its parts, so one proof covers all. Until now the tables of pointers could name any address of the container, where the kernel then refused those that weren't the app's |
 | 2027-01-02 | In `tests/run.py` the crates' own tests come first, and each part is a process of its own | As threads of one Python beside compilers, the parts were at times too slow to read what Cairn sent. Then one of them failed though Cairn was right |
+| 2027-01-02 | Owner: a driver for USB keyboards, before the first start on a real PC | Cairn relied on the firmware to present the keyboard as an older kind, which not every PC does |
+| 2027-01-02 | The kernel starts that driver, one for each controller, and again after a crash. No app can be given a USB controller | The shell can only act on what is typed, so it couldn't bring the keyboard back |
+| 2027-01-02 | Whoever has a USB controller may type, through the request TYPE | It could make up what the keyboards say anyway. So it is no right of its own, and `lines` only got one more kind of thing, with the proof run again |
+| 2027-01-02 | A USB controller that the firmware still needs memory for is handed to its driver all the same, unlike other devices. It changes hands with the request START, after the firmware has let go | Firmware uses it to play an older keyboard, and USB has a way to ask it to stop. Linux makes the same exception. Until then a driver could lead the controller to the firmware's memory, and to nobody else's |
+| 2027-01-02 | Without an IOMMU, USB stays with the firmware | The rule for drives holds here too. It also leaves a way back on a real PC: with VT-d off, some firmware makes the keyboard look like an older one |
+| 2027-01-02 | The prompt waits up to 8 seconds for the first look at USB. Mostly it takes less than one | Then what it found can be said before the prompt, and the first thing that is typed isn't lost |
+| 2027-01-02 | Hubs are included, and everything else on USB is left alone | Many PCs have hubs inside, and so do many screens and keyboards |
+| 2027-01-02 | The driver is also tested on an imitation of a controller, in `usb/tests` | QEMU's have no larger tables, no firmware that holds on, and no slow keyboards behind fast hubs. Real PCs do |
 
 ## Third-party crates
 

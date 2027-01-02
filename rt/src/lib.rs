@@ -90,6 +90,7 @@ pub struct App {
     pub monitor: Option<Monitor>,
     pub power: Option<Power>,
     pub disk: Option<Disk>,
+    pub usb: Option<Usb>,
     /// A line to each service that it uses, by name. `line` takes one.
     pub lines: Vec<(String, Line)>,
     pub argument: String,
@@ -122,6 +123,7 @@ impl App {
             monitor: find(Kind::Monitor).map(Monitor),
             power: find(Kind::Power).map(Power),
             disk: find(Kind::Disk).map(Disk),
+            usb: find(Kind::Usb).map(|slot| Usb(Disk(slot))),
             lines: (0..SLOTS as u64).filter_map(|slot| {
                 let mut name = [0u8; NAME];
                 let kind = ask_kernel(call::DESCRIBE, [slot, name.as_mut_ptr() as u64]).ok()?;
@@ -171,6 +173,34 @@ impl Disk {
             }
         }
         Ok(Shared { base, length: pages * 4096, device: first.ok_or(Error::BadRequest)? })
+    }
+}
+/// A USB controller, for its driver to control. It is a device like a drive, and lets its driver type.
+#[derive(Clone, Copy)]
+pub struct Usb(Disk);
+impl Usb {
+    /// Take hold of it. Until `start`, it is still at work for the firmware, and only its registers can be used.
+    pub fn open(&self) -> Result<(), Error> {
+        self.0.open()
+    }
+    /// The firmware has let go and the controller stands still. From now on it can use what is shared with it.
+    pub fn start(&self) -> Result<(), Error> {
+        ask_kernel(call::DEVICE, [self.0.0, device::START]).map(|_| ())
+    }
+    pub fn registers(&self, group: u8) -> Result<Registers, Error> {
+        self.0.registers(group)
+    }
+    /// Zeroed memory that the controller can use too.
+    pub fn share(&self, pages: usize) -> Result<Shared, Error> {
+        self.0.share(pages)
+    }
+    /// These keys were pressed.
+    pub fn press(&self, keys: &[u8]) -> Result<(), Error> {
+        keys.chunks(abi::KEYS).try_for_each(|k| ask_kernel(call::TYPE, [self.0.0, k.as_ptr() as u64, k.len() as u64]).map(|_| ()))
+    }
+    /// All that was plugged in at the start has been looked at, and so many of it are keyboards.
+    pub fn looked(&self, keyboards: usize) -> Result<(), Error> {
+        ask_kernel(call::LOOKED, [self.0.0, keyboards as u64]).map(|_| ())
     }
 }
 /// A group of a device's registers. Every use is checked against its size.
@@ -240,6 +270,12 @@ impl Shared {
     }
 }
 impl Waiting {
+    /// The same where the device only sets or clears one bit to say so, and the rest of that byte isn't known.
+    pub fn check_bit(self, offset: usize, bit: u32, on: bool) -> Result<Answered, Waiting> {
+        let mut now = [0];
+        self.0.copy(offset, &mut now);
+        if (now[0] >> bit & 1 == 1) == on { Ok(Answered(self.0)) } else { Err(self) }
+    }
     /// The device has answered once these bytes are at this place.
     pub fn check<const N: usize>(self, offset: usize, expected: [u8; N]) -> Result<Answered, Waiting> {
         const { assert!(N > 0, "nothing would be checked") };

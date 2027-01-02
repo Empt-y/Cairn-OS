@@ -1,0 +1,15 @@
+[package]
+name = "usb"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+terminal.workspace = true
+
+[dev-dependencies]
+abi.workspace = true
+# The driver in apps/keyboard is tested here too, with this in place of `rt` and everything below it.
+rt = { path = "tests/rt", package = "rt-stand-in" }

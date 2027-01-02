@@ -29,6 +29,8 @@ macro_rules! app {
     };
 }
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
+/// Not in the list below, since nobody but the kernel can start it.
+pub const KEYBOARDS: App = App { megabytes: 8, ..app!("keyboard", "Reads the keyboards on a USB controller", [Screen, Usb]) };
 const FAMILY: App = app!("family", "", [Screen]);
 /// Each of the three gets a line to one name, and that is good for one thing only.
 const NAMING: App = app!("naming", "", [Screen, Keyboard]);

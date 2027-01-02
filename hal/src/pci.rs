@@ -17,6 +17,13 @@ impl Device {
         outl(0xCF8, 1 << 31 | (self.0 as u32) << 8 | offset as u32 & 0xFC);
         outl(0xCFC, value);
     }
+    pub(crate) fn is_usb(self) -> bool {
+        self.config(8) >> 8 == 0x0C_03_30
+    }
+    /// Have its registers answer, and change nothing else.
+    pub(crate) fn listen(self) {
+        self.set_config(4, self.config(4) & 0xFFFF | 1 << 1);
+    }
     /// Let it use memory by itself, or not. Its registers answer either way.
     pub(crate) fn set_active(self, active: bool) {
         // Interrupts by wire stay off.
@@ -113,6 +120,11 @@ const OURS: [u32; 2] = [
 ];
 pub fn find_disks() -> Vec<Device> {
     devices().filter(|d| OURS.contains(&d.config(0))).collect()
+}
+/// Controllers for USB, of the kind called xHCI, which every PC of the last ten years has. They are known by what
+/// they do, and not by their maker.
+pub fn find_usb() -> Vec<Device> {
+    devices().filter(|d| d.is_usb()).collect()
 }
 /// All devices that there are.
 pub(crate) fn devices() -> impl Iterator<Item = Device> {

@@ -56,6 +56,7 @@ pub enum Thing {
     Monitor,
     Power,
     Disk { number: usize },
+    Usb { number: usize },
 }
 
 /// Nonzero birth number. The low six bits name the seat so expiry needs
