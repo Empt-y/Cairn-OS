@@ -25,15 +25,12 @@ impl-Permits-end-returns-clause-over known = grind (row_past)
 pub impl-Permits-start-returns-clause-sound {𝓁} : needs.impl-Permits-start-returns-clause-sound-goal {𝓁}
 impl-Permits-start-returns-clause-sound known = λ sound.
     rw known.add.ensures.next (sound_after _ _ _ _ _ _ known.add.result sound known.add.ensures.added
-      (λ why is. let it = known.add.ensures.refused why is in (it.0, it.2)) sound.later)
-pub impl-Permits-hand-returns-clause-added {𝓁} : needs.impl-Permits-hand-returns-clause-added-goal {𝓁}
-impl-Permits-hand-returns-clause-added known = λ new is.
-    let from = known.in-Some.field-0 in
-    let permit : Permit = record { id = from.id; kind = from.kind; rights = known.args.rights; account = known.if-account-eq0.account } in
-    let has = known.permit-permit.ensures.value from (grind) in
+      (λ why is. let it = known.add.ensures.refused why is in (it.0, it.2)) sound.later (λ apart. absurd (apart refl)))
+pub impl-Permits-give-returns-clause-added {𝓁} : needs.impl-Permits-give-returns-clause-added-goal {𝓁}
+impl-Permits-give-returns-clause-added known = λ new is.
+    let permit : Permit = record { id = known.args.from.id; kind = known.args.kind; rights = known.args.rights; account = known.if-account-eq0.account } in
     let added = known.add-line.ensures.added known.in_ok-line.field-0 (grind) in
     let same : known.args.self.new.rows.old ≡ known.borrow-add.new.rows.old = grind in
     let last : known.args.self.new.last.old ≡ known.borrow-add.new.last.old = grind in
     let line : new.line ≡ known.in_ok-line.field-0 = grind in
-    let less = known.within.ensures.value (grind) in
-    (rw line added.1, grind, (from, permit, has, rw (same, line) added.0, refl, refl, refl, less, grind))
+    (rw line added.1, grind, (permit, rw (same, line) added.0, refl, refl, refl, grind))

@@ -1,5 +1,5 @@
-//! What the desk does about saving: who may, and what it asks whoever has the files. The rules are
-//! in the crate `finish`, whose header says what this has to see to.
+//! What the desk does about saving, and what it asks whoever has the files. Who may save what is up
+//! to `permits`. The other rules are in the crate `finish`, whose header says what this has to see to.
 //!
 //! Its owner is the account of whoever saves, and its grant the number of the line. Neither comes
 //! twice, and the kernel says through which line a question came. The one that has the files is
@@ -8,6 +8,7 @@
 //! An answer always reaches the editor, unless that has ended. So no report is kept for later.
 use crate::{messages::number, storing::Work, Answer, Problem, Question};
 use alloc::{string::String, vec, vec::Vec};
+use permits::{Act, Kind, Permits};
 use finish::{Draft, Error, Gate, Mark, Order, Recovery, Report, Row, Save};
 
 /// What is to be saved.
@@ -17,12 +18,10 @@ pub(crate) enum Target {
     /// A file of this name in this folder, which has to be made.
     New { folder: u64, name: String },
 }
-/// A line to a file that wasn't there when the line was made.
+/// What a file is to be called, for a line to one that wasn't there when the line was made.
 struct NewFile {
     line: u64,
     name: String,
-    /// It was made through this line, so this line goes on saving it.
-    made: Option<u64>,
 }
 /// What `finish` calls a file that has no number yet. None has this one.
 pub(crate) const NEW: u64 = u64::MAX;
@@ -38,10 +37,6 @@ pub(crate) struct Saving {
     expects: bool,
     /// Whoever has the files has answered, so both can go on.
     begun: bool,
-    /// The lines whose holders may change what they lead to.
-    lines: Vec<u64>,
-    /// The lines to folders whose holders may make files there, and do nothing else.
-    makers: Vec<u64>,
     new: Vec<NewFile>,
     /// Each draft that the other side may have something of, and whose it is.
     drafts: Vec<(u64, Draft)>,
@@ -59,29 +54,21 @@ impl Saving {
     pub fn in_doubt(&self) -> bool {
         self.desk.as_ref().is_some_and(|desk| desk.gate() == Gate::Doubt)
     }
-    pub fn allow(&mut self, line: u64) {
-        self.lines.push(line);
-    }
-    pub fn allows(&self, line: u64) -> bool {
-        self.lines.contains(&line)
-    }
-    pub fn allow_making(&mut self, line: u64) {
-        self.makers.push(line);
-    }
-    pub fn makes(&self, line: u64) -> bool {
-        self.makers.contains(&line)
-    }
     pub fn allow_new(&mut self, line: u64, name: &str) {
-        self.new.push(NewFile { line, name: name.into(), made: None });
+        self.new.push(NewFile { line, name: name.into() });
     }
-    /// What this line is for, if that is a new file in this folder.
-    pub fn new_file(&self, line: u64, folder: u64) -> Option<Target> {
-        let new = self.new.iter().find(|n| n.line == line)?;
-        Some(new.made.map_or_else(|| Target::New { folder, name: new.name.clone() }, Target::File))
+    /// What the holder of this line may save, and its account. `permits` decides whether it may, and
+    /// only the name of a new file is kept here.
+    pub fn target(&self, permits: &Permits, line: u64) -> Result<(u64, Target), Problem> {
+        let id = permits.may(line, Act::Change)?;
+        let permit = permits.permit(line).ok_or(Problem::NotAllowed)?;
+        if permit.kind != Kind::New {
+            return Ok((permit.account, Target::File(id)));
+        }
+        let new = self.new.iter().find(|n| n.line == line).ok_or(Problem::NotAllowed)?;
+        Ok((permit.account, Target::New { folder: id, name: new.name.clone() }))
     }
     fn forget(&mut self, lines: &[u64]) {
-        self.lines.retain(|l| !lines.contains(l));
-        self.makers.retain(|l| !lines.contains(l));
         self.new.retain(|n| !lines.contains(&n.line));
     }
     pub fn close(&mut self, account: u64, line: u64) {
@@ -97,20 +84,19 @@ impl Saving {
         }
     }
 
-    /// The caller has made sure that the line may save this, and knows its account.
-    pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, owner: u64, target: &Target, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
+    /// What to do about a question that came through this line, and that has to do with saving.
+    pub fn ask(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permits: &mut Permits, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
+        // Whoever may not save doesn't set anything in motion either.
+        self.target(permits, line)?;
         self.start(reader)?;
-        self.probe(reader);
+        self.probe(reader, permits);
         // It may just have turned out that the file was made.
-        let now = match target {
-            Target::New { folder, .. } => self.new_file(line, *folder),
-            Target::File(_) => None,
-        };
-        let answer = self.try_to(reader, owner, now.as_ref().unwrap_or(target), line, what);
+        let (owner, target) = self.target(permits, line)?;
+        let answer = self.try_to(reader, permits, owner, &target, line, what);
         self.tidy(reader);
         answer
     }
-    fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, owner: u64, target: &Target, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
+    fn try_to(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permits: &mut Permits, owner: u64, target: &Target, line: u64, what: &Question) -> Result<Vec<u8>, Problem> {
         let desk = self.desk.as_mut().ok_or(Problem::CantChange)?;
         match *what {
             Question::Begin { base, edits, length } => {
@@ -161,9 +147,9 @@ impl Saving {
                 }
                 let order = desk.forward()?;
                 self.unanswered = Some(order);
-                let report = match self.exchange(reader, Work::Finish(order)) {
+                let report = match self.exchange(reader, permits, Work::Finish(order)) {
                     Some(report) => Some(report),
-                    None => self.probe(reader),
+                    None => self.probe(reader, permits),
                 };
                 say(report.or_else(|| self.desk.as_ref()?.status(owner, draft)).ok_or(Problem::Doubt)?)
             }
@@ -197,11 +183,11 @@ impl Saving {
         Ok(())
     }
     /// Ask what became of an order that wasn't answered. Until that is known, nothing else is saved.
-    fn probe(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>) -> Option<Report> {
+    fn probe(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permits: &mut Permits) -> Option<Report> {
         let order = self.unanswered?;
-        self.exchange(reader, Work::Probe(order.ticket()))
+        self.exchange(reader, permits, Work::Probe(order.ticket()))
     }
-    fn exchange(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, work: Work) -> Option<Report> {
+    fn exchange(&mut self, reader: &mut impl FnMut(&[u8]) -> Vec<u8>, permits: &mut Permits, work: Work) -> Option<Report> {
         let desk = self.desk.as_mut()?;
         let answer = reader(&work.write());
         let report = match Answer::split(&answer) {
@@ -211,8 +197,8 @@ impl Saving {
                 let made = number(made, 0).filter(|_| made.len() == 8)?;
                 let report = desk.receive(finish::Answer::decode(answer).ok()?).ok()?;
                 let is_new = made != 0 && report.save().file == NEW && matches!(report.row(false, finish::Target::Unknown), Row::Saved(_));
-                if let Some(new) = self.new.iter_mut().find(|n| is_new && n.line == report.save().grant) {
-                    new.made = Some(made);
+                if is_new {
+                    permits.made(report.save().grant, made);
                 }
                 report
             }

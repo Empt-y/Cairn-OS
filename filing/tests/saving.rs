@@ -430,6 +430,33 @@ fn a_new_file_is_there_once_it_is_saved() {
 }
 
 #[test]
+fn a_line_to_a_new_file_leads_to_it_once_it_is_there() {
+    let mut s = Service::new();
+    let (maker, account) = s.hand(s.top, MAKE).unwrap();
+    let (new, _) = s.new_file(maker, "new").unwrap();
+    let (before, _) = s.hand(new, 0).unwrap();
+    assert_eq!(s.save(new, NOTHING, b"text"), Outcome::Told(Row::Saved(100)));
+    assert_eq!(About::parse(&s.ask(new, Question::About).unwrap()).map(|(a, _)| (a.kind, a.size)), Some((Kind::File, 4)));
+    // No other line changes with it, and none gets a right by it.
+    for line in [before, maker] { assert_eq!(s.save(line, 100, b"x"), refused(Problem::NotAllowed)) }
+    for rights in [CHANGE, READ | CHANGE, MAKE, READ] { assert_eq!(s.hand(new, rights), Err(Problem::NotAllowed)) }
+    assert_eq!(s.desk.end(account).len(), 3);
+    assert_eq!(s.save(new, 100, b"x"), refused(Problem::NotAllowed));
+}
+
+#[test]
+fn no_folder_gives_an_app_the_right_to_change_or_make() {
+    let mut s = Service::new();
+    let (folder, _) = s.hand(s.top, ALL).unwrap();
+    let Reply::Line(_, file) = s.say(folder, &Question::Open("1").write()) else { panic!() };
+    assert_eq!(s.load(file), Ok((9, b"one".to_vec())));
+    assert_eq!(s.save(file, 9, b"x"), refused(Problem::NotAllowed));
+    for line in [folder, file] {
+        for rights in [READ | CHANGE, CHANGE, MAKE, ALL | CHANGE | MAKE, 32] { assert_eq!(s.hand(line, rights), Err(Problem::NotAllowed)) }
+    }
+}
+
+#[test]
 fn a_new_file_never_takes_the_place_of_another() {
     let mut s = Service::new();
     let (maker, _) = s.hand(s.top, MAKE).unwrap();

@@ -5,9 +5,13 @@
 //! messages. Like `lines`, it is plainer than usual Rust, so that Rattle can prove things about
 //! the same source: no traits, no closures, no indexing, and loops that count for themselves.
 //!
-//! A permit comes into being in three ways only: `start` gives one to everything, for whoever
-//! started the desk; `open` gives one to something in a folder, with the folder's rights; and
-//! `hand` gives another one to the same thing, with the same rights or fewer.
+//! A permit comes into being in four ways only: `start` gives one to everything, for whoever
+//! started the desk; `open` gives one to something in a folder, with the folder's rights;
+//! `hand` gives another one to the same thing, with the same rights or fewer; and `make` gives
+//! one to a file that isn't there yet, to whoever may make files in a folder.
+//!
+//! No folder of an app gives it the right to change what is in it, or to make files there. Both
+//! are handed over by name: the first for one file, the second for one folder and with nothing else.
 #![cfg_attr(not(test), no_std)]
 
 /// How many lines there can be. The kernel has no room for more either.
@@ -31,6 +35,10 @@ pub struct Rights {
     pub list: bool,
     /// Open what is in a folder.
     pub open: bool,
+    /// Replace what is in a file.
+    pub change: bool,
+    /// Make new files in a folder.
+    pub make: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +46,8 @@ pub enum Kind {
     File,
     Folder,
     Other,
+    /// A file that isn't there yet. Its `id` is that of the folder where it is to be.
+    New,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +74,10 @@ pub enum Act {
     List,
     Open,
     Read,
+    /// Save a file, which also makes one that isn't there yet.
+    Change,
+    /// Get a line to a file that isn't there yet.
+    Make,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,12 +235,13 @@ impl Permits<'_> {
         //@ ensures later { (self.old.next.old ≤ self.new.next.old) × (self.old.last.old ≤ self.new.last.old) }
         //@ ensures sound { specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
     {
-        let rights = Rights { read: true, list: true, open: true };
+        let rights = Rights { read: true, list: true, open: true, change: true, make: true };
         self.add(Permit { id: top, kind: Kind::Folder, rights, account: FIRST })
     }
     /// A line to `id`, which is in the folder that `number` leads to.
     pub fn open(&mut self, number: u64, id: u64, kind: Kind) -> Result<u64, Refusal>
         //@ ensures added { (new : ℕ) → result ≡ Ok new → (self.old.last.old < new) × (new ≤ self.new.last.old) × ((folder permit : types.Permit) × specs.Has self.old.rows.old number folder × specs.Allows types.Act.Open folder × specs.Adds self.old.rows.old self.new.rows.old new permit × (permit.id ≡ id) × (permit.kind ≡ kind) × (permit.rights ≡ folder.rights) × (permit.account ≡ folder.account)) }
+        //@ ensures less { (new : ℕ) → result ≡ Ok new → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → (permit : types.Permit) → specs.Has self.new.rows.old new permit → permit.account ≢ 0 → (permit.rights.change ≡ false) × (permit.rights.make ≡ false) }
         //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.rows.old ≡ self.old.rows.old) × (self.new.next.old ≡ self.old.next.old) × (self.new.last.old ≡ self.old.last.old) }
         //@ ensures later { (self.old.next.old ≤ self.new.next.old) × (self.old.last.old ≤ self.new.last.old) }
         //@ ensures sound { specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
@@ -235,29 +250,71 @@ impl Permits<'_> {
         may_do(folder, Act::Open)?;
         self.add(Permit { id, kind, rights: folder.rights, account: folder.account })
     }
+    /// A line to the same thing for whoever has `from`, as this kind and with these rights. If that is
+    /// whoever started the desk, it is the first one of a new account.
+    fn give(&mut self, from: Permit, kind: Kind, rights: Rights) -> Result<Handed, Refusal>
+        //@ ensures added { (new : types.Handed) → result ≡ Ok new → (self.old.last.old < new.line) × (new.line ≤ self.new.last.old) × ((permit : types.Permit) × specs.Adds self.old.rows.old self.new.rows.old new.line permit × (permit.id ≡ from.id) × (permit.kind ≡ kind) × (permit.rights ≡ rights) × (permit.account ≡ new.account)) }
+        //@ ensures same { (new : types.Handed) → result ≡ Ok new → from.account ≢ 0 → new.account ≡ from.account }
+        //@ ensures fresh { (new : types.Handed) → result ≡ Ok new → from.account ≡ 0 → (new.account ≢ 0) × (self.old.next.old ≤ new.account) × (new.account < self.new.next.old) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.rows.old ≡ self.old.rows.old) × (self.new.next.old ≡ self.old.next.old) × (self.new.last.old ≡ self.old.last.old) }
+        //@ ensures later { (self.old.next.old ≤ self.new.next.old) × (self.old.last.old ≤ self.new.last.old) }
+        //@ ensures sound { from.account < self.old.next.old → specs.Fits kind rights → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
+    {
+        let account = if from.account == FIRST { *self.next } else { from.account };
+        if account == FIRST {
+            return Err(Refusal::Full);
+        }
+        let after = if from.account == FIRST { self.next.checked_add(1) } else { Some(*self.next) };
+        let Some(after) = after else { return Err(Refusal::Full) };
+        let line = self.add(Permit { id: from.id, kind, rights, account })?;
+        *self.next = after;
+        Ok(Handed { line, account })
+    }
     /// A line to the same as `number`, with these rights, and its account. If whoever started the
     /// desk asks, it is the first one of a new account.
     pub fn hand(&mut self, number: u64, rights: Rights) -> Result<Handed, Refusal>
         //@ ensures added { (new : types.Handed) → result ≡ Ok new → (self.old.last.old < new.line) × (new.line ≤ self.new.last.old) × ((from permit : types.Permit) × specs.Has self.old.rows.old number from × specs.Adds self.old.rows.old self.new.rows.old new.line permit × (permit.id ≡ from.id) × (permit.kind ≡ from.kind) × (permit.rights ≡ rights) × specs.Within rights from.rights × (permit.account ≡ new.account)) }
+        //@ ensures fits { (new : types.Handed) → result ≡ Ok new → (from : types.Permit) × specs.Has self.old.rows.old number from × specs.Fits from.kind rights × (rights.change ≡ true → rights.read ≡ true) }
         //@ ensures same { (new : types.Handed) → result ≡ Ok new → (from : types.Permit) → specs.Has self.old.rows.old number from → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → from.account ≢ 0 → new.account ≡ from.account }
         //@ ensures fresh { (new : types.Handed) → result ≡ Ok new → (from : types.Permit) → specs.Has self.old.rows.old number from → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → from.account ≡ 0 → (new.account ≢ 0) × (self.old.next.old ≤ new.account) × (new.account < self.new.next.old) }
         //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.rows.old ≡ self.old.rows.old) × (self.new.next.old ≡ self.old.next.old) × (self.new.last.old ≡ self.old.last.old) }
         //@ ensures later { (self.old.next.old ≤ self.new.next.old) × (self.old.last.old ≤ self.new.last.old) }
         //@ ensures sound { specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
     {
-        let Some(permit) = self.permit(number) else { return Err(Refusal::NotAllowed) };
-        if !within(rights, permit.rights) {
+        let Some(from) = self.permit(number) else { return Err(Refusal::NotAllowed) };
+        if !within(rights, from.rights) {
             return Err(Refusal::NotAllowed);
         }
-        let account = if permit.account == FIRST { *self.next } else { permit.account };
-        if account == FIRST {
-            return Err(Refusal::Full);
+        fits(rights, from.kind)?;
+        self.give(from, from.kind, rights)
+    }
+    /// A line to a file that isn't there yet, in the folder that `number` leads to, and its account.
+    /// It is good for saving that file and for nothing else, also once it is there.
+    pub fn make(&mut self, number: u64) -> Result<Handed, Refusal>
+        //@ ensures added { (new : types.Handed) → result ≡ Ok new → (self.old.last.old < new.line) × (new.line ≤ self.new.last.old) × ((from permit : types.Permit) × specs.Has self.old.rows.old number from × specs.Allows types.Act.Make from × specs.Adds self.old.rows.old self.new.rows.old new.line permit × (permit.id ≡ from.id) × (permit.kind ≡ types.Kind.New) × specs.OnlyChange permit.rights × (permit.account ≡ new.account)) }
+        //@ ensures same { (new : types.Handed) → result ≡ Ok new → (from : types.Permit) → specs.Has self.old.rows.old number from → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → from.account ≢ 0 → new.account ≡ from.account }
+        //@ ensures fresh { (new : types.Handed) → result ≡ Ok new → (from : types.Permit) → specs.Has self.old.rows.old number from → specs.Sound self.old.rows.old self.old.next.old self.old.last.old → from.account ≡ 0 → (new.account ≢ 0) × (self.old.next.old ≤ new.account) × (new.account < self.new.next.old) }
+        //@ ensures refused { (why : types.Refusal) → result ≡ Err why → (self.new.rows.old ≡ self.old.rows.old) × (self.new.next.old ≡ self.old.next.old) × (self.new.last.old ≡ self.old.last.old) }
+        //@ ensures later { (self.old.next.old ≤ self.new.next.old) × (self.old.last.old ≤ self.new.last.old) }
+        //@ ensures sound { specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
+    {
+        let Some(folder) = self.permit(number) else { return Err(Refusal::NotAllowed) };
+        may_do(folder, Act::Make)?;
+        self.give(folder, Kind::New, Rights { read: false, list: false, open: false, change: true, make: false })
+    }
+    /// The file that `number` was to make is there now, and this is what it is called. From now on,
+    /// the line leads to it. All other lines stay what they are.
+    pub fn made(&mut self, number: u64, id: u64)
+        //@ ensures only { specs.Makes self.old.rows.old self.new.rows.old number id }
+        //@ ensures next { (self.new.next.old ≡ self.old.next.old) × (self.new.last.old ≡ self.old.last.old) }
+        //@ ensures sound { specs.Sound self.old.rows.old self.old.next.old self.old.last.old → specs.Sound self.new.rows.old self.new.next.old self.new.last.old }
+    {
+        let Some(at) = self.find(number) else { return };
+        if let Row::Line { permit, .. } = self.row(at) {
+            if let Kind::New = permit.kind {
+                self.set(at, Row::Line { number, permit: Permit { id, kind: Kind::File, rights: permit.rights, account: permit.account } });
+            }
         }
-        let after = if permit.account == FIRST { self.next.checked_add(1) } else { Some(*self.next) };
-        let Some(after) = after else { return Err(Refusal::Full) };
-        let line = self.add(Permit { id: permit.id, kind: permit.kind, rights, account })?;
-        *self.next = after;
-        Ok(Handed { line, account })
     }
 
     /// Nobody holds this line any more.
@@ -306,13 +363,19 @@ fn may_do(permit: Permit, act: Act) -> Result<u64, Refusal>
         Act::List => permit.rights.list,
         Act::Open => permit.rights.open,
         Act::Read => permit.rights.read,
+        // Whoever started the desk can give this right to an app, and saves nothing itself.
+        Act::Change => permit.rights.change && permit.account != FIRST,
+        Act::Make => permit.rights.make,
     };
     if !right {
         return Err(Refusal::NotAllowed);
     }
     match (act, permit.kind) {
-        (Act::About, _) | (Act::List | Act::Open, Kind::Folder) | (Act::Read, Kind::File) => Ok(permit.id),
-        (Act::Read, _) => Err(Refusal::NotAFile),
+        (Act::About, _)
+        | (Act::List | Act::Open | Act::Make, Kind::Folder)
+        | (Act::Read, Kind::File)
+        | (Act::Change, Kind::File | Kind::New) => Ok(permit.id),
+        (Act::Read | Act::Change, _) => Err(Refusal::NotAFile),
         _ => Err(Refusal::NotAFolder),
     }
 }
@@ -321,5 +384,29 @@ fn may_do(permit: Permit, act: Act) -> Result<u64, Refusal>
 fn within(rights: Rights, all: Rights) -> bool
     //@ ensures { result ≡ true → specs.Within rights all }
 {
-    (!rights.read || all.read) && (!rights.list || all.list) && (!rights.open || all.open)
+    (!rights.read || all.read)
+        && (!rights.list || all.list)
+        && (!rights.open || all.open)
+        && (!rights.change || all.change)
+        && (!rights.make || all.make)
+}
+
+/// Can these rights be handed over for a thing of this kind? The right to change goes with the right
+/// to read and is for a file only. The right to make files goes with no other, and is for a folder only.
+fn fits(rights: Rights, kind: Kind) -> Result<(), Refusal>
+    //@ ensures { result ≡ Ok tt → specs.Fits kind rights × (rights.change ≡ true → rights.read ≡ true) }
+{
+    if rights.change {
+        if !rights.read {
+            return Err(Refusal::NotAllowed);
+        }
+        let Kind::File = kind else { return Err(Refusal::NotAFile) };
+    }
+    if rights.make {
+        if rights.read || rights.list || rights.open || rights.change {
+            return Err(Refusal::NotAllowed);
+        }
+        let Kind::Folder = kind else { return Err(Refusal::NotAFolder) };
+    }
+    Ok(())
 }

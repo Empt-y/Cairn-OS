@@ -2,8 +2,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
 from Rattle.permits.crate.proofs.Progress use OverBefore, UnknownBefore
-from Rattle.permits.specs use Adds, IsOver, Rows, Sound, Unknown, row_at
-from Rattle.permits.types use Permit, Refusal, Row
+from Rattle.permits.specs use Adds, Fits, IsOver, Makes, Rows, Sound, Unknown, row_at
+from Rattle.permits.types use Kind, Permit, Refusal, Row
 from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤
 from native.Decide use dec_lt
 from native.List use get_elem?, get_elem?-eq-none, length, set
@@ -45,10 +45,10 @@ set_back [] _ _ = refl
 set_back (_ ∷ _) zero found = grind only found
 set_back (x ∷ row) (suc k) found = ap (λ it. x ∷ it) (set_back row k found)
 
--- A new line keeps all that is always so, if its account isn't one of the future.
+-- A new line keeps all that is always so, if its account isn't one of the future and its rights fit what it is for.
 pub sound_more : (old new : Rows) (number next after last : ℕ) (permit : Permit) → Sound old next last → Adds old new number permit
-    → last < number → permit.account < after → next ≤ after → Sound new after number
-sound_more old new number next after last permit sound adds above known later = record {
+    → last < number → permit.account < after → next ≤ after → (permit.account ≢ 0 → Fits permit.kind permit.rights) → Sound new after number
+sound_more old new number next after last permit sound adds above known later fits = record {
   unique = λ a b n p q first second. elim (adds.1.3 a) [
     | inl a_old ↦ elim (adds.1.3 b) [
       | inl b_old ↦ sound.unique a b n p q (grind only (a_old, first)) (grind only (b_old, second))
@@ -72,6 +72,10 @@ sound_more old new number next after last permit sound adds above known later = 
     | inr here ↦ let it : p ≡ permit = grind only (here, is, there) in rw it known
   ];
   later = let it = sound.later in omega only (it, later);
+  fitting = λ at n p is. elim (adds.1.3 at) [
+    | inl same ↦ sound.fitting at n p (grind only (same, is))
+    | inr here ↦ let it : p ≡ permit = grind only (here, is, there) in rw it fits
+  ];
 }
   where
   there : row_at new adds.1.0 ≡ Row.Line number permit
@@ -80,10 +84,11 @@ sound_more old new number next after last permit sound adds above known later = 
 -- The same, for whoever tried to add a line and may have been refused.
 pub sound_after : (old new : Rows) (next last now : ℕ) (permit : Permit) (result : Result ℕ Refusal) → Sound old next last
     → ((number : ℕ) → result ≡ Ok number → Adds old new number permit × (last < number) × (now ≡ number))
-    → ((why : Refusal) → result ≡ Err why → (new ≡ old) × (now ≡ last)) → permit.account < next → Sound new next now
-sound_after old new next last now permit (Ok number) sound added _ known
-    = let it = added number refl in rw it.2 (sound_more old new number next next last permit sound it.0 it.1 known (omega))
-sound_after old new next last now permit (Err why) sound _ refused _ = let it = refused why refl in rw (it.0, it.1) sound
+    → ((why : Refusal) → result ≡ Err why → (new ≡ old) × (now ≡ last)) → permit.account < next
+    → (permit.account ≢ 0 → Fits permit.kind permit.rights) → Sound new next now
+sound_after old new next last now permit (Ok number) sound added _ known fits
+    = let it = added number refl in rw it.2 (sound_more old new number next next last permit sound it.0 it.1 known (omega) fits)
+sound_after old new next last now permit (Err why) sound _ refused _ _ = let it = refused why refl in rw (it.0, it.1) sound
 
 -- How `desk` begins: with free rows only, 1 as the next account, and no line yet.
 pub sound_at_first : (rows : Rows) → ((at : ℕ) → row_at rows at ≡ Row.Free) → Sound rows 1 0
@@ -93,4 +98,5 @@ sound_at_first rows free = record {
   given = λ at _ _ is. absurd (grind only (free at, is));
   fresh = λ at _ _ is. absurd (grind only (free at, is));
   later = omega;
+  fitting = λ at _ _ is. absurd (grind only (free at, is));
 }

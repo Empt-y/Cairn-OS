@@ -25,11 +25,23 @@ Allows Act.About _ = ⊤
 Allows Act.List permit = (permit.rights.list ≡ true) × (permit.kind ≡ Kind.Folder)
 Allows Act.Open permit = (permit.rights.«open» ≡ true) × (permit.kind ≡ Kind.Folder)
 Allows Act.Read permit = (permit.rights.read ≡ true) × (permit.kind ≡ Kind.File)
+-- Whoever started the desk, whose account is 0, can give this right but not use it.
+Allows Act.Change permit = (permit.rights.change ≡ true) × ((permit.kind ≡ Kind.File) ⊎ (permit.kind ≡ Kind.New)) × (permit.account ≢ 0)
+Allows Act.Make permit = (permit.rights.make ≡ true) × (permit.kind ≡ Kind.Folder)
 
 -- The first has nothing that the second hasn't.
 abbrev pub Within : Rights → Rights → Type 0
 Within some all = (some.read ≡ true → all.read ≡ true) × (some.list ≡ true → all.list ≡ true)
-    × (some.«open» ≡ true → all.«open» ≡ true)
+    × (some.«open» ≡ true → all.«open» ≡ true) × (some.change ≡ true → all.change ≡ true) × (some.make ≡ true → all.make ≡ true)
+
+-- What an app may have for a thing of this kind: the right to change only for a file, there or not yet, and the
+-- right to make files only for a folder, and then no other right.
+abbrev pub Fits : Kind → Rights → Type 0
+Fits kind rights = (rights.change ≡ true → (kind ≡ Kind.File) ⊎ (kind ≡ Kind.New))
+    × (rights.make ≡ true → (kind ≡ Kind.Folder) × (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.change ≡ false))
+-- The right to change, and no other.
+abbrev pub OnlyChange : Rights → Type 0
+OnlyChange rights = (rights.change ≡ true) × (rights.read ≡ false) × (rights.list ≡ false) × (rights.«open» ≡ false) × (rights.make ≡ false)
 
 -- One line was added, in one row that was free, with a number that none has. All others are what they were.
 abbrev pub Adds : Rows → Rows → ℕ → Permit → Type 0
@@ -39,6 +51,12 @@ Adds old new number permit = Unknown old number × ((here : ℕ) × (row_at old 
 abbrev pub Removes : Rows → Rows → ℕ → Type 0
 Removes old new number = (at : ℕ) → (row_at new at ≡ row_at old at)
     ⊎ ((row_at new at ≡ Row.Free) × ((permit : Permit) × (row_at old at ≡ Row.Line number permit)))
+-- At most this line was changed, if it was for a file that wasn't there yet. Now it is for the file `id`, with the
+-- same rights and in the same account. All others are what they were.
+abbrev pub Makes : Rows → Rows → ℕ → ℕ → Type 0
+Makes old new number id = (at : ℕ) → (row_at new at ≡ row_at old at)
+    ⊎ ((from to : Permit) × (row_at old at ≡ Row.Line number from) × (row_at new at ≡ Row.Line number to) × (from.kind ≡ Kind.New)
+        × (to.id ≡ id) × (to.kind ≡ Kind.File) × (to.rights ≡ from.rights) × (to.account ≡ from.account))
 -- An account has no lines.
 abbrev pub IsOver : Rows → ℕ → Type 0
 IsOver rows account = (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → permit.account ≢ account
@@ -54,3 +72,5 @@ pub record Sound (rows : Rows) (next last : ℕ) : Type 0 where
   pub given : (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → number ≤ last
   pub fresh : (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → permit.account < next
   pub later : 0 < next
+  -- No line of an app has the right to change a folder, or the right to make files together with any other.
+  pub fitting : (at number : ℕ) (permit : Permit) → row_at rows at ≡ Row.Line number permit → permit.account ≢ 0 → Fits permit.kind permit.rights

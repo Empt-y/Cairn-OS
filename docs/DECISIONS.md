@@ -128,6 +128,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-01 | A name that nothing has opens a new file without a question, unless there is one that is nearly the same | Nothing is made before Ctrl+S, and `edit` says that the file is new. With a similar name it is often a typing mistake |
 | 2027-01-01 | `edit` saves under another name only in the same folder | It has no right to any other. To get a file into another folder, name it there when you start `edit` |
 | 2027-01-01 | New names have only ASCII, and none of `? / \ "` | Others are shown with a `?` or can't be typed, so you couldn't be sure which file it is |
+| 2027-01-02 | The rights to change a file and to make files are in `permits`, with proof. `desk` keeps only the names of new files | This replaces the rows of 2027-01-01 that kept them in `desk`. What apps may do stays the same |
+| 2027-01-02 | For `permits`, a file that isn't there yet is a kind of its own, and its line has the right to change and no other | Then one rule says who may save, for old and new files. Before, such a line was one to the folder without rights, and the rest was up to `desk` |
 
 ## Third-party crates
 
