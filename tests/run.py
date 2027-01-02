@@ -602,12 +602,7 @@ class Copier:
     "A device of QEMU's that copies memory when it is told to: `edu`. It holds what it read last."
     def __init__(self, vm, number, bus=0):
         self.vm, self.config = vm, struct.unpack_from("<Q", vm.ram, vm.tables[b"MCFG"] + 44)[0] + (bus << 20 | number << 15)
-        # The firmware may still be giving the devices their addresses. Until it has, QEMU says ffffffffffffffff.
-        for _ in range(200):
-            self.base = int(re.search(rf"Bus +{bus}, device +{number},.*?BAR0:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
-            if self.base + 1 < 1 << 64: break
-            time.sleep(.05)
-        else: raise RuntimeError("the firmware gave the device no address")
+        self.base = int(re.search(rf"Bus +{bus}, device +{number},.*?BAR0:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
     def _go(self, start, to, size, order):
         words = [(self.base + at, struct.pack("<Q", n)) for at, n in ((0x80, start), (0x88, to), (0x90, size), (0x98, order))]
         self.vm.poke((self.config + 4, b"\x06\x00"), *words); time.sleep(.6)
@@ -628,7 +623,7 @@ def units():
         for at in range(A, C + MB, 4096): vm.ram[at:at + 4096] = mark
         for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,)).items():
             c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
-            check(f"before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+            check(f"before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), (vm.ram[A + 4096:][:8], hex(c.base), re.findall(r"BAR0:[^\n]*", vm.ask("info pci"))))
         vm.ram[A:A + 8192] = mark * 2; second.start()
         vm.describe([unit(second.place(vm), place((0x1D, 0)), place((0x1E, 0), kind=2)), unit(QEMUS, rest=True),
                      needs(A, MB, place((0x10, 0))), needs(B, 4096, place((0x10, 0)), place((0x1D, 0))), needs(C, MB, place((0x12, 0), (0, 0))),
@@ -723,7 +718,7 @@ def amd_units():
         for at in range(A, D + 4096, 4096): vm.ram[at:at + 4096] = mark
         for name, where in dict(owner=(0x10,), other=(0x11,), behind=(0, 1), greedy=(0x13,), bridged=(1, 2)).items():
             c = copiers[name] = Copier(vm, *where); vm.ram[A:A + 64] = name.encode().ljust(64); c.take(A); c.put(A + 4096)
-            check(f"AMD: before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), vm.ram[A + 4096:][:64])
+            check(f"AMD: before Cairn starts, the device '{name}' reaches memory", vm.ram[A + 4096:][:64] == name.encode().ljust(64), (vm.ram[A + 4096:][:8], hex(c.base), re.findall(r"BAR0:[^\n]*", vm.ask("info pci"))))
         vm.ram[A:A + 8192] = mark * 2; second.start(vm)
         vm.describe([amd_unit(second.place(vm), listed((2, 0xE8, 0), (3, 0xF0, 0), (4, 0xF7, 0))), amd_unit(QEMUS_AMD, rest), amd_unit(QEMUS_AMD, rest, 0x11),
                      amd_needs(A, MB, 0x80), amd_needs(B, 4096, 0x80, flags=8), amd_needs(B, 4096, 0xE8), amd_needs(C, MB, 0x100, 0x107, flags=3), amd_needs(D, 4096, 0x208),

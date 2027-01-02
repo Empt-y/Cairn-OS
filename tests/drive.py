@@ -79,9 +79,17 @@ class VM:
                 if not 36 <= size <= 1024 or sum(self.ram[m.start():m.start() + size]) % 256: continue
                 places = struct.unpack_from(f"<{(size - 36) // 8}Q", self.ram, m.start() + 36)
                 self.tables = {self.ram[p:p + 4]: p for p in places if p < len(self.ram)}
-                if {self.iommus, b"ROOM", b"MCFG"} <= set(self.tables): return
+                if {self.iommus, b"ROOM", b"MCFG"} <= set(self.tables): return self._wait_for_addresses()
             time.sleep(.1)
         raise RuntimeError("the firmware made no tables")
+    def _wait_for_addresses(self):
+        "The firmware gives devices their addresses at about the same time. It is done when nothing has changed for a second and a half."
+        last, since, end = "", time.time(), time.time() + 30
+        while time.time() < end:
+            now = self.ask("info pci")
+            if now != last: last, since = now, time.time()
+            elif time.time() - since > 1.5: return
+        raise RuntimeError("the firmware didn't finish with the devices")
     def _go_on(self):
         "End the firmware's wait. It misses a key that comes before it has started to look for one."
         for _ in range(40):
