@@ -602,7 +602,12 @@ class Copier:
     "A device of QEMU's that copies memory when it is told to: `edu`. It holds what it read last."
     def __init__(self, vm, number, bus=0):
         self.vm, self.config = vm, struct.unpack_from("<Q", vm.ram, vm.tables[b"MCFG"] + 44)[0] + (bus << 20 | number << 15)
-        self.base = int(re.search(rf"Bus +{bus}, device +{number},.*?BAR0:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
+        # The firmware may still be giving the devices their addresses. Until it has, QEMU says ffffffffffffffff.
+        for _ in range(200):
+            self.base = int(re.search(rf"Bus +{bus}, device +{number},.*?BAR0:[^\n]* at 0x([0-9a-f]+)", vm.ask("info pci"), re.S)[1], 16)
+            if self.base + 1 < 1 << 64: break
+            time.sleep(.05)
+        else: raise RuntimeError("the firmware gave the device no address")
     def _go(self, start, to, size, order):
         words = [(self.base + at, struct.pack("<Q", n)) for at, n in ((0x80, start), (0x88, to), (0x90, size), (0x98, order))]
         self.vm.poke((self.config + 4, b"\x06\x00"), *words); time.sleep(.6)
