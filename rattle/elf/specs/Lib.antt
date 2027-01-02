@@ -1,0 +1,53 @@
+-- What the claims in `elf/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
+from Prim.Native.Nat use suc, zero
+from Rattle.elf.types use Access
+from native.List use get_or
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+
+-- Numbers in a file, with the lowest byte first.
+abbrev pub one : List ℕ → ℕ → ℕ
+one file at = get_or file at 0
+abbrev pub two : List ℕ → ℕ → ℕ
+two file at = one file at + one file (at + 1) * 256
+abbrev pub four : List ℕ → ℕ → ℕ
+four file at = two file at + two file (at + 2) * 65536
+abbrev pub eight : List ℕ → ℕ → ℕ
+eight file at = four file at + four file (at + 4) * 4294967296
+
+-- Which pages there are: `pages p access` says that there is one at `p`, which the app may use like that.
+abbrev pub Pages : Type 1
+Pages = ℕ → Access → Type 0
+-- A page can be used in one way only, so none can be both written and executed.
+abbrev pub Single : Pages → Type 0
+Single pages = (p : ℕ) (a b : Access) → pages p a → pages p b → a ≡ b
+abbrev pub Kept : Pages → Pages → Type 0
+Kept old new = (p : ℕ) (a : Access) → old p a → new p a
+-- Some of the `size` bytes from `at` on are in this page.
+abbrev pub Touches : ℕ → ℕ → ℕ → Type 0
+Touches p at size = (p % 4096 ≡ 0) × (p < at + size) × (at < p + 4096)
+-- There is a page for each of them.
+abbrev pub HasPart : Pages → ℕ → ℕ → Access → Type 0
+HasPart pages at size access = (p : ℕ) → Touches p at size → pages p access
+
+-- What the flags in a file allow. The lowest bit is for executing, and the next for writing.
+abbrev pub allowed : ℕ → Option Access
+allowed zero = Some Access.Read
+allowed (suc zero) = Some Access.Execute
+allowed (suc (suc zero)) = Some Access.Write
+allowed (suc (suc (suc _))) = None
+-- The file says at `header` that so many bytes at this address are to be used like this.
+abbrev pub IsPartAt : List ℕ → ℕ → ℕ → ℕ → Access → Type 0
+IsPartAt file header at size access = (at ≡ eight file (header + 16)) × (size ≡ eight file (header + 40)) × (0 < size) × (at + size ≤ 1073741824)
+    × (allowed (four file (header + 4) % 4) ≡ Some access)
+-- It is one of the parts that the file lists for loading.
+abbrev pub IsPart : List ℕ → ℕ → ℕ → Access → Type 0
+IsPart file at size access = (i : ℕ) × (i < two file 56) × (four file (eight file 32 + i * 56) ≡ 1) × IsPartAt file (eight file 32 + i * 56) at size access
+
+-- Each page that wasn't there before has something of a part that the file lists, and can be used as that part says.
+abbrev pub OnlyParts : List ℕ → Pages → Pages → Type 0
+OnlyParts file old new = (p : ℕ) (a : Access) → new p a → old p a ⊎ ((at : ℕ) × (size : ℕ) × IsPart file at size a × Touches p at size)
+abbrev pub OnlyPart : List ℕ → ℕ → Pages → Pages → Type 0
+OnlyPart file header old new = (p : ℕ) (a : Access) → new p a → old p a ⊎ ((at : ℕ) × (size : ℕ) × IsPartAt file header at size a × Touches p at size)
+-- The app starts in a part that the file marks as executable, and all pages of that are there and executable.
+abbrev pub StartsInCode : List ℕ → ℕ → Pages → ℕ → Type 0
+StartsInCode file base pages start = (at : ℕ) × (size : ℕ) × IsPart file at size Access.Execute × (base + at ≤ start) × (start < base + at + size) × HasPart pages at size Access.Execute

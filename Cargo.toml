@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "disks", "editor", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "zstd", "apps/*"]
+members = ["abi", "blocks", "disks", "editor", "elf", "filing", "finish", "font", "heap", "hal", "kernel", "lines", "permits", "rt", "terminal", "text", "zstd", "apps/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,8 +8,10 @@ edition = "2021"
 
 [workspace.dependencies]
 abi = { path = "abi" }
+blocks = { path = "blocks" }
 disks = { path = "disks" }
 editor = { path = "editor" }
+elf = { path = "elf" }
 filing = { path = "filing" }
 finish = { path = "finish" }
 font = { path = "font" }

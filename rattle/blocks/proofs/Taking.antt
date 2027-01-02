@@ -1,0 +1,226 @@
+-- `cut` and `allocate`.
+from RattleGenerated.Prelude use ThisTarget
+mod Taking ⦃this_target : ThisTarget⦄ where
+use Rattle.blocks.crate.needs as needs
+from Prim.Native.Nat use zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Cutting use
+    Cut, Wrote, after_cut, cut_fewer, cut_good, cut_total, fits_split, head, pass, piece_grows, rises, tail_good, taken
+from Rattle.blocks.crate.proofs.Lists use
+    IsStep, Starts, free_back, free_front, good_split, last_end, leads_join, leads_same, leads_split, starts_above, starts_below, starts_free, step_gives, step_some, step_takes
+from Rattle.blocks.crate.proofs.Progress use Between, Searched
+from Rattle.blocks.specs use Block, Cuts, Fits, Free, Good, In, Last, Leads, Links, Owns, Ready, ending, piece, pieces, rounded, total
+from Rattle.blocks.types use Node, Blocks
+from RattleGenerated.Prelude use None, Some
+from std.List use List, append_assoc, append-nil, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What `cut` is asked, as the lemmas want it.
+pub as_cut : (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (front : List Block) (b : Block) (back : List Block) (before here at size : ℕ)
+    → Cuts h mine list front b back before here at size → Cut front b back at size
+as_cut h mine list front b back before here at size it = record {
+  good = it.0.good;
+  from = omega only (it.2, it.3);
+  even = it.4;
+  evens = it.5;
+  some = it.6;
+  to = omega only (it.2, it.7);
+}
+-- Nodes may be kept at every multiple of 16 in the block.
+pub block_mine : (mine : ℕ → Type 0) (front : List Block) (b : Block) (back : List Block) (u : ℕ) → Owns mine (front ++ (b ∷ back))
+    → u % 16 ≡ 0 → b.start ≤ u → u < b.start + b.size → (u % 16 ≡ 0) × mine u
+block_mine mine front b back u owns even from to = (even, owns u even (free_back front _ u (inl (from, to))))
+-- What memory says of the block.
+pub block_node : (h : ℕ → Node) (first : ℕ) (front : List Block) (b : Block) (back : List Block) → Leads h first (front ++ (b ∷ back)) 0
+    → Leads h first front b.start × ((h b.start).size ≡ b.size) × Leads h (h b.start).next back 0
+block_node h first front b back leads = let it = leads_split h first front (b ∷ back) 0 leads in
+    let at : it.0 ≡ b.start = it.2.0 in (rw (sym at) it.1, rw (sym at) it.2.1, rw (sym at) it.2.2)
+
+pub wrote_other : (h k : ℕ → Node) (a e next after u : ℕ) → Wrote h k a e next after → u % 16 ≡ 0 → u ≢ a → k u ≡ h u
+wrote_other h k a e next after u (inl some) even other = some.1 u even other
+wrote_other h k a e next after u (inr none) even other = none.1 u
+-- The chain after both writes of `cut`: what is before the block is as it was, and what is left of it leads to what is behind.
+pub cut_chain : (h k l : ℕ → Node) (first : ℕ) (front : List Block) (b : Block) (back : List Block) (here at size end next middle last : ℕ)
+    → Cut front b back at size → Leads h first (front ++ (b ∷ back)) 0 → b.start ≡ here → end ≡ b.start + b.size → next ≡ (h here).next
+    → Wrote h k (at + size) end next middle → Wrote k l here at middle last
+    → Leads l first front here × Leads l last (pieces b at size ++ back) 0
+cut_chain h k l first front b back here at size end next middle last cut leads is_here is_end is_next one two =
+    let good = good_split 0 front (b ∷ back) cut.good in
+    let node = block_node h first front b back leads in
+    let chain : Leads h next back 0 = rw (is_next, sym is_here) node.2 in
+    (leads_same h l first front here (λ u it. let low = starts_below 0 front u good.0 it in let even = (starts_free 0 front u good.0 it).1 in
+        wrote_other k l here at middle last u two even (λ same. omega only (same, low, good.1.0, is_here))
+        ∙ wrote_other h k (at + size) end next middle u one even (λ same. omega only (same, low, good.1.0, cut.from, cut.some)))
+      (rw (sym is_here) node.0),
+     rw (append_assoc (piece b.start at) (piece (at + size) (b.start + b.size)) back) (piece_grows k l _ b.start at middle last (rw is_here two)
+       (tail_good front b back at size cut)
+       (rw (sym is_end) (piece_grows h k back (at + size) end next middle one (rw is_end good.1.5) chain))))
+pub last_below : (front : List Block) (before : ℕ) → Good 0 front → Last front before → before ≤ ending 0 front
+last_below front before good (inl none) = omega only (none.1)
+last_below front before good (inr (init, b, is, at)) =
+    let all : Good 0 (init ++ [ b ]) = rw (sym is) good in
+    rw (is, last_end 0 init b) (omega only (at))
+
+mod _ {𝓁} (g : _) (known : needs.impl-Blocks-cut-at-link-requires {𝓁} g) where
+  pub wrote_one : Wrote (g.M-Memory.holds known.args.memory.old) (g.M-Memory.holds known.if-after-end.memory) (known.args.at + known.args.size)
+      (known.args.here + known.read-block.result.size) known.read-block.result.next known.if-after-end.next
+  wrote_one = elim known.if-after-end.branch [
+    | inl way ↦ inl (way.if-after-end.is, rw way.memory-is way.write.ensures.others, rw way.memory-is way.write.ensures.there, way.next-is)
+    | inr way ↦ inr (way.if-after-end.is, λ u. rw way.memory-is refl, way.next-is)
+  ]
+  pub wrote_two : Wrote (g.M-Memory.holds known.if-after-end.memory) (g.M-Memory.holds known.if-here-at.memory) known.args.here known.args.at
+      known.if-after-end.next known.if-here-at.next
+  wrote_two = elim known.if-here-at.branch [
+    | inl way ↦ inl (way.if-here-at.is, rw way.memory-is way.write-then-here-at.ensures.others, rw way.memory-is way.write-then-here-at.ensures.there, way.next-is)
+    | inr way ↦ inr (way.if-here-at.is, λ u. rw way.memory-is refl, way.next-is)
+  ]
+  pub mine_one : (u : ℕ) → g.M-Memory.mine known.args.memory.old u → g.M-Memory.mine known.if-after-end.memory u
+  mine_one u it = elim known.if-after-end.branch [ inl way ↦ rw way.memory-is (way.write.ensures.mine u it) | inr way ↦ rw way.memory-is it ]
+  pub mine_two : (u : ℕ) → g.M-Memory.mine known.args.memory.old u → g.M-Memory.mine known.if-here-at.memory u
+  mine_two u it = elim known.if-here-at.branch [
+    | inl way ↦ rw way.memory-is (way.write-then-here-at.ensures.mine u (mine_one u it))
+    | inr way ↦ rw way.memory-is (mine_one u it) ]
+  mod _ (front : List Block) (b : Block) (back : List Block) (it : Cuts (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old)
+      known.args.self.old front b back known.args.before known.args.here known.args.at known.args.size) where
+    node_is : known.read-block.result.size ≡ b.size
+    node_is = ap (λ n. n.size) known.read-block.ensures.value ∙ rw (sym it.2) (block_node _ _ front b back it.0.leads).1
+    pub chain_is : Leads (g.M-Memory.holds known.if-here-at.memory) known.args.self.old.first front known.args.here
+        × Leads (g.M-Memory.holds known.if-here-at.memory) known.if-here-at.next (pieces b known.args.at known.args.size ++ back) 0
+    chain_is = cut_chain _ _ _ _ front b back _ _ _ _ _ _ _ (as_cut _ _ _ front b back _ _ _ _ it) it.0.leads it.2
+        (omega only (node_is, it.2)) (ap (λ n. n.next) known.read-block.ensures.value) wrote_one wrote_two
+    pub links_are : Links (g.M-Memory.holds known.if-here-at.memory) (g.M-Memory.mine known.if-here-at.memory) known.args.self.old.first front known.args.here known.args.before
+    links_are = (chain_is.0, (good_split 0 front (b ∷ back) it.0.good).0, it.1, λ u even free. mine_two u (it.0.owns u even (free_front front _ u free)))
+
+pub impl-Blocks-cut-read-block-requires {𝓁} : needs.impl-Blocks-cut-read-block-requires-goal {𝓁}
+impl-Blocks-cut-read-block-requires g known = let (front, b, back, it) = known.requires.ready in
+    let good = (good_split 0 front (b ∷ back) it.0.good).1 in
+    block_mine _ front b back known.args.here it.0.owns (rw (sym it.2) good.1) (omega only (it.2)) (omega only (it.2, good.3))
+size_read {𝓁} : (g : _) (known : needs.impl-Blocks-cut-at-read-block-requires {𝓁} g) (node : Node) → node ≡ g.M-Memory.holds known.args.memory.old known.args.here
+    → (front : List Block) (b : Block) (back : List Block) → Cuts (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old)
+      known.args.self.old front b back known.args.before known.args.here known.args.at known.args.size → node.size ≡ b.size
+size_read g known node is front b back it = ap (λ n. n.size) is ∙ rw (sym it.2) (block_node _ _ front b back it.0.leads).1
+pub impl-Blocks-cut-add-allowed {𝓁} : needs.impl-Blocks-cut-add-allowed-goal {𝓁}
+impl-Blocks-cut-add-allowed g known = λ over. let (front, b, back, it) = known.requires.ready in
+    absurd (omega only (over, known.wide_words.address_space, size_read g known.at-read-block-requires _ known.read-block.ensures.value front b back it, it.2, (good_split 0 front (b ∷ back) it.0.good).1.4))
+pub impl-Blocks-cut-add-2-allowed {𝓁} : needs.impl-Blocks-cut-add-2-allowed-goal {𝓁}
+impl-Blocks-cut-add-2-allowed g known = λ over. let (front, b, back, it) = known.requires.ready in
+    absurd (omega only (over, known.wide_words.address_space, it.7, it.2, (good_split 0 front (b ∷ back) it.0.good).1.4))
+pub impl-Blocks-cut-sub-free-allowed {𝓁} : needs.impl-Blocks-cut-sub-free-allowed-goal {𝓁}
+impl-Blocks-cut-sub-free-allowed g known = λ over. let (front, b, back, it) = known.requires.ready in
+    absurd (omega only (over, known.link.ensures.free, it.0.counted, cut_total front b back _ _ (as_cut _ _ _ front b back _ _ _ _ it)))
+pub impl-Blocks-cut-write-requires {𝓁} : needs.impl-Blocks-cut-write-requires-goal {𝓁}
+impl-Blocks-cut-write-requires g known = let (front, b, back, it) = known.requires.ready in
+    let size : known.read-block.result.size ≡ b.size = ap (λ n. n.size) known.read-block.ensures.value ∙ rw (sym it.2) (block_node _ _ front b back it.0.leads).1 in
+    block_mine _ front b back _ it.0.owns (omega only (it.4, it.5)) (omega only (it.2, it.3)) (omega only (known.if-after-end.is, size, it.2))
+pub impl-Blocks-cut-write-then-here-at-requires {𝓁} : needs.impl-Blocks-cut-write-then-here-at-requires-goal {𝓁}
+impl-Blocks-cut-write-then-here-at-requires g known = let (front, b, back, it) = known.requires.ready in
+    let good = (good_split 0 front (b ∷ back) it.0.good).1 in
+    let old = block_mine _ front b back known.args.here it.0.owns (rw (sym it.2) good.1) (omega only (it.2)) (omega only (it.2, good.3)) in
+    (old.0, elim known.if-after-end.branch [ inl way ↦ rw way.memory-is (way.write.ensures.mine _ old.1) | inr way ↦ rw way.memory-is old.1 ])
+pub impl-Blocks-cut-link-requires {𝓁} : needs.impl-Blocks-cut-link-requires-goal {𝓁}
+impl-Blocks-cut-link-requires g known = let (front, b, back, it) = known.requires.ready in (front, known.args.here, links_are g known front b back it)
+pub impl-Blocks-cut-returns {𝓁} : needs.impl-Blocks-cut-returns-goal {𝓁}
+impl-Blocks-cut-returns g known front b back it =
+    let links = links_are g known.at-link-requires front b back it in
+    let chain = (chain_is g known.at-link-requires front b back it).1 in
+    let cut = as_cut _ _ _ front b back _ _ _ _ it in
+    let good = good_split 0 front (b ∷ back) cut.good in
+    let rest = good_split 0 front _ (cut_good front b back _ _ cut) in
+    record {
+      leads = rw known.end-self (leads_join _ _ front _ known.if-here-at.next 0 (known.link.ensures.front front known.args.here links)
+        (leads_same _ _ _ _ 0 (λ u start. known.link.ensures.others u (starts_free _ _ u rest.1 start).1
+          (λ same. omega only (same, starts_above _ _ u rest.1 start, last_below front known.args.before good.0 it.1))) chain));
+      good = cut_good front b back _ _ cut;
+      counted = rw known.end-self (omega only (known.link.ensures.free, it.0.counted, cut_total front b back _ _ cut));
+      owns = λ u even free. known.link.ensures.mine u (mine_two g known.at-link-requires u (it.0.owns u even (cut_fewer front b back _ _ cut u free).0));
+    }
+
+pub ap_back : {A : Type 0} (P : A → Type 0) {xs ys : A} → xs ≡ ys → P xs → P ys
+ap_back P is it = subst P is it
+pub fits_below : (low : ℕ) (xs : List Block) (size align p : ℕ) → Good low xs → Fits xs size align p → p + size < 2 ^ 64
+fits_below low [] size align p _ none = absurd none
+fits_below low (x ∷ xs) size align p good (inl it) = omega only (good.4, it.1)
+fits_below low (x ∷ xs) size align p good (inr it) = fits_below (x.start + x.size) xs size align p good.5 it
+searched_all : (h : ℕ → Node) (blocks front back : List Block) → Good 0 blocks → blocks ≡ front ++ back → Leads h 0 back 0 → blocks ≡ front
+searched_all h blocks front [] good is _ = is ∙ append-nil front
+searched_all h blocks front (b ∷ back) good is leads =
+    let all : Good 0 (front ++ (b ∷ back)) = rw (sym is) good in absurd (omega only ((good_split 0 front (b ∷ back) all).1.0, leads.0))
+
+-- The search. This is what is known of a block that it stands at.
+pub record Found (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) (before here size align : ℕ) : Type 0 where
+  pub front : List Block
+  pub b : Block
+  pub back : List Block
+  pub is : blocks ≡ front ++ (b ∷ back)
+  pub at : here ≡ b.start
+  pub length : (h here).size ≡ b.size
+  pub next : Leads h (h here).next back 0
+  pub ready : Ready h mine list (front ++ (b ∷ back))
+  pub between : Between h list.first blocks front (b ∷ back) before here
+  pub none : (p : ℕ) → Fits front size align p → ⊥
+  pub good : Good (ending 0 front) (b ∷ back)
+pub found : (h : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) (before here size align : ℕ) → Ready h mine list blocks
+    → Searched h list.first blocks before here size align → here ≢ 0 → Found h mine list blocks before here size align
+found h mine list blocks before here size align ready (front, back, between, none) some =
+    let it = head h here back some between.2 in
+    let is : blocks ≡ front ++ (it.0 ∷ it.1) = rw (sym it.2) between.0 in
+    let all : Ready h mine list (front ++ (it.0 ∷ it.1)) = rw (sym is) ready in
+    record {
+      front = front; b = it.0; back = it.1; is = is; at = it.3; length = it.4; next = it.5; ready = all;
+      between = (is, between.1, ap_back (λ xs. Leads h here xs 0) it.2 between.2, between.3);
+      none = none; good = (good_split 0 front (it.0 ∷ it.1) all.good).1;
+    }
+
+pub impl-Blocks-allocate-returns-in_err-size {𝓁} : needs.impl-Blocks-allocate-returns-in_err-size-goal {𝓁}
+impl-Blocks-allocate-returns-in_err-size g ghosts known = (ghosts.blocks, rw (known.end-memory, known.end-self) known.requires.0, (refl,
+    λ p fits. omega only (fits_below 0 ghosts.blocks _ _ p known.requires.0.good fits, known.rounded-size.ensures.none known.in_err-size.is)))
+pub impl-Blocks-allocate-read-block-requires {𝓁} : needs.impl-Blocks-allocate-read-block-requires-goal {𝓁}
+impl-Blocks-allocate-read-block-requires g ghosts known =
+    let it = found _ _ _ _ _ _ _ _ known.requires.0 known.loop-here.invariant.0 known.loop-here-test.is in
+    block_mine _ it.front it.b it.back known.loop-here.here it.ready.owns (rw it.at it.good.1) (omega only (it.at)) (omega only (it.at, it.good.3))
+pub step_is {𝓁} : (g : _) (ghosts : _) (known : needs.impl-Blocks-allocate-at-read-block-requires {𝓁} g ghosts) → IsStep known.args.align known.if-align-lt16.step
+step_is g ghosts known = elim known.if-align-lt16.branch [ inl way ↦ inl (way.if-align-lt16.is, way.step-is) | inr way ↦ inr (way.if-align-lt16.is, way.step-is) ]
+pub impl-Blocks-allocate-place-requires {𝓁} : needs.impl-Blocks-allocate-place-requires-goal {𝓁}
+impl-Blocks-allocate-place-requires g ghosts known =
+    let it = found _ _ _ _ _ _ _ _ known.requires.0 known.loop-here.invariant.0 known.loop-here-test.is in
+    (step_some known.args.align _ known.requires.1.0 (step_is g ghosts known.at-read-block-requires), omega only (it.at, it.length, ap (λ n. n.size) known.read-block.ensures.value, it.good.4))
+mod _ {𝓁} (g : _) (ghosts : _) (known : needs.impl-Blocks-allocate-at-cut-requires-clause-ready {𝓁} g ghosts) where
+  pub here : Found (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old) known.args.self.old ghosts.blocks known.loop-here.before known.loop-here.here known.in_ok-size.field-0 known.args.align
+  here = found _ _ _ _ _ _ _ _ known.requires.0 known.loop-here.invariant.0 known.loop-here-test.is
+  pub size_is : known.in_ok-size.field-0 ≡ rounded known.args.bytes
+  size_is = known.rounded-size.ensures.up _ known.in_ok-size.is
+  pub cuts : Cuts (g.M-Memory.holds known.args.memory.old) (g.M-Memory.mine known.args.memory.old) known.args.self.old here.front here.b here.back known.loop-here.before known.loop-here.here known.in-Some.field-0 known.in_ok-size.field-0
+  cuts = let it = known.place.ensures.found _ known.in-Some.is in
+      (here.ready, here.between.3, sym here.at, it.0, (step_gives known.args.align _ _ known.requires.1 (step_is g ghosts known.at-read-block-requires) it.1).0,
+       omega only (size_is), omega only (size_is), omega only (it.2, here.length, ap (λ n. n.size) known.read-block.ensures.value))
+pub impl-Blocks-allocate-cut-requires-clause-ready {𝓁} : needs.impl-Blocks-allocate-cut-requires-clause-ready-goal {𝓁}
+impl-Blocks-allocate-cut-requires-clause-ready g ghosts known = let it = here g ghosts known in (it.front, it.b, it.back, cuts g ghosts known)
+pub impl-Blocks-allocate-returns-in-Some {𝓁} : needs.impl-Blocks-allocate-returns-in-Some-goal {𝓁}
+impl-Blocks-allocate-returns-in-Some g ghosts known =
+    let it = here g ghosts known.at-cut-requires-clause-ready in
+    let asked = cuts g ghosts known.at-cut-requires-clause-ready in
+    let at = known.place.ensures.found _ known.in-Some.is in
+    (after_cut it.front it.b it.back known.in-Some.field-0 known.in_ok-size.field-0, known.cut.ensures.value it.front it.b it.back asked,
+     rw it.is (taken it.front it.b it.back _ _ (as_cut _ _ _ _ _ _ _ _ _ _ asked) known.args.bytes known.args.align _ (size_is g ghosts known.at-cut-requires-clause-ready)
+       known.requires.1 (step_is g ghosts known.at-read-block-requires) at.1 (rw (sym it.at) at.3) it.none))
+pub impl-Blocks-allocate-loop-here-preserved {𝓁} : needs.impl-Blocks-allocate-loop-here-preserved-goal {𝓁}
+impl-Blocks-allocate-loop-here-preserved g ghosts known =
+    let it = found _ _ _ _ _ _ _ _ known.requires.0 known.loop-here.invariant.0 known.loop-here-test.is in
+    ((it.front ++ [ it.b ], it.back, rw (known.read-block.ensures.value) (pass _ _ _ it.front it.b it.back _ _ it.between),
+      λ p fits. elim (fits_split it.front [ it.b ] _ _ p fits) [
+        | inl early ↦ it.none p early
+        | inr (inl at) ↦ known.place.ensures.none known.in-None.is p (omega only (at.0, it.at))
+            (step_takes known.args.align _ p (step_is g ghosts known.at-read-block-requires) at.2 at.3) (omega only (at.1, it.at, it.length, ap (λ n. n.size) known.read-block.ensures.value))
+        | inr (inr none) ↦ none
+      ]), refl, refl)
+pub impl-Blocks-allocate-loop-here-smaller {𝓁} : needs.impl-Blocks-allocate-loop-here-smaller-goal {𝓁}
+impl-Blocks-allocate-loop-here-smaller g ghosts known =
+    let it = found _ _ _ _ _ _ _ _ known.requires.0 known.loop-here.invariant.0 known.loop-here-test.is in
+    rises _ it.front it.b it.back _ _ it.ready.good it.at (ap_back (λ n. Leads (g.M-Memory.holds known.args.memory.old) n.next it.back 0) (sym known.read-block.ensures.value) it.next)
+      (omega only (it.at, it.good.4)) known.loop-here-test.is
+pub impl-Blocks-allocate-returns {𝓁} : needs.impl-Blocks-allocate-returns-goal {𝓁}
+impl-Blocks-allocate-returns g ghosts known =
+    let (front, back, between, none) = known.loop-here.invariant.0 in
+    let is : ghosts.blocks ≡ front = searched_all (g.M-Memory.holds known.args.memory.old) _ front back known.requires.0.good between.0 (ap_back (λ n. Leads (g.M-Memory.holds known.args.memory.old) n back 0) known.loop-here-test.is between.2) in
+    (ghosts.blocks, rw (known.end-memory, known.end-self) known.requires.0, (refl,
+     λ p fits. none p (rw (sym is, known.rounded-size.ensures.up _ known.in_ok-size.is) fits)))

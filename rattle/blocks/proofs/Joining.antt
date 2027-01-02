@@ -1,0 +1,31 @@
+-- Giving memory back, and making one block of two that touch. Nothing here names a function of `blocks/src/lib.rs`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Lists use
+    Starts, ending_append, free_above, free_back, free_front, free_split, good_join, good_lower, good_split, last_end, last_node,
+    leads_join, leads_same, relead, starts_above, starts_below, starts_free, total_append
+from Rattle.blocks.specs use Block, Free, Good, In, IsBlock, Joins, Last, Leads, Same, ending, total
+from Rattle.blocks.types use Node
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two blocks that touch are as good as one.
+pub one_block : (start size more : ℕ) (b : Block) (rest : List Block) → start + size ≡ b.start → b.size ≡ more
+    → Same (record { start = start; size = size + more } ∷ rest) (record { start = start; size = size } ∷ (b ∷ rest))
+one_block start size more b rest touch is = (to, from, omega only (is))
+  where
+  to : (u : ℕ) → Free (record { start = start; size = size + more } ∷ rest) u → Free (record { start = start; size = size } ∷ (b ∷ rest)) u
+  to u (inr there) = inr (inr there)
+  to u (inl it) = grind only (it, touch, is)
+  from : (u : ℕ) → Free (record { start = start; size = size } ∷ (b ∷ rest)) u → Free (record { start = start; size = size + more } ∷ rest) u
+  from u (inl it) = inl (it.0, omega only (it.1))
+  from u (inr (inl it)) = inl (omega only (it.0, touch), omega only (it.1, touch, is))
+  from u (inr (inr there)) = inr there
+
+pub same_behind : (front one other : List Block) → Same one other → Same (front ++ one) (front ++ other)
+same_behind front one other same =
+    (λ u free. elim (free_split front one u free) [ inl a ↦ free_front front other u a | inr b ↦ free_back front other u (same.0 u b) ],
+     λ u free. elim (free_split front other u free) [ inl a ↦ free_front front one u a | inr b ↦ free_back front one u (same.1 u b) ],
+     rw (total_append front one, total_append front other, same.2) refl)
+pub same_self : (one : List Block) → Same one one
+same_self one = (λ u it. it, λ u it. it, refl)

@@ -77,8 +77,13 @@ It gives the same data as the reference on every valid stream tried, and
 
 **The rules for messages and for files are proved** with Rattle, from the source that Cairn is
 built from: `rattle/prove.sh lines` and `rattle/prove.sh permits`. That includes who may change a file, make one, make a folder, rename and delete. `rattle/README.md` says what that covers and what it doesn't. The
-memory allocator's logic and the zstd decoder exist in Rattle as twins that agree with the
-Rust ones, without proofs.
+zstd decoder exists in Rattle as a twin that agrees with the Rust one, without proofs.
+
+**The memory allocator and the app loader are proved** in the same way (`rattle/prove.sh blocks` and
+`rattle/prove.sh elf`). Memory that is given out is nobody else's, for the kernel and for every app. No app file can
+make the kernel's loader panic, run for ever or reach outside of the app's 1 GB, nor get a page that is writable and
+executable. What does the reading and writing isn't proved: `heap`, and the kernel's `Space` in `hal`. No mistake was found in
+either part.
 
 **The rules for saving a file** are in the crate `finish/`: who may save, what is asked again
 after a crash, and what Cairn may then say. It has a model of its own that tries every order of
@@ -96,7 +101,6 @@ tests. The kernel doesn't make any yet.
    that as far as QEMU can show. `status` on the PC says whether it works there. It also needs the
    owner's word on whether Cairn may write there. Whoever has the drive can, so reading alone would rest on
    `disks` and the disk service, or on the drive's own write protection where it has one.
-2. Rattle: prove `heap` and `elf`, in the same way as `lines` and `permits`.
 
 ## Known gaps
 

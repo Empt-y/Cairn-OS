@@ -1,6 +1,7 @@
 //! A container: one running app, and everything it can reach.
-use crate::elf::{self, LoadError};
+use crate::elf::load;
 use abi::{Ending, Error, Kind, NAME};
+use ::elf::LoadError;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use hal::{Access, AttachError, Device, Context, Frame, MapError, Space, PAGE, USER_START};
 use lines::Thing;
@@ -72,7 +73,7 @@ impl Container {
         // Three areas far apart, each at a random place. Whatever lies between
         // them is unmapped, so running off either end of the stack faults.
         let place = |area: u64| USER_START + (area << 40) + (hal::random() & 0xFF_FFFF) * PAGE as u64;
-        let start = elf::load(file, place(0), &mut space).map_err(|e| match e {
+        let start = load(file, place(0), &mut space).map_err(|e| match e {
             LoadError::NotAnApp => Error::BadRequest,
             LoadError::NoMemory => Error::LimitReached,
         })?;

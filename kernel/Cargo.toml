@@ -12,6 +12,7 @@ lchfs = []
 
 [dependencies]
 abi.workspace = true
+elf.workspace = true
 font.workspace = true
 hal.workspace = true
 lines.workspace = true

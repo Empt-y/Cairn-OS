@@ -1,0 +1,21 @@
+-- What holds on every turn of each loop of `blocks/src/lib.rs`, and what shrinks, so that it is known to end.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.blocks.crate.given use impl-Blocks-allocate-given, impl-Blocks-insert-given
+from Rattle.blocks.crate.proofs.Progress use Searched, Walked, left
+from Rattle.blocks.specs use Block, Inserts
+from RattleGenerated.Prelude use List, ◌≡◌
+
+abbrev pub impl-Blocks-allocate {𝓁} : (g : _) → (ghosts : _) → impl-Blocks-allocate-given {𝓁, _} g ghosts
+impl-Blocks-allocate g ghosts = record {
+  loop-here = λ now. Searched (g.M-Memory.holds now.memory.old) now.self.old.first ghosts.blocks now.before now.here now.size now.args.align
+      × (now.self.old ≡ now.args.self.old) × (now.memory.old ≡ now.args.memory.old);
+  loop-here-measure = λ now. left now.here;
+}
+abbrev pub impl-Blocks-insert {𝓁} : (g : _) → impl-Blocks-insert-given {𝓁, _} g
+impl-Blocks-insert g = record {
+  loop-after = λ now. (blocks : List Block) → Inserts (g.M-Memory.holds now.args.memory.old) (g.M-Memory.mine now.args.memory.old) now.args.self.old blocks now.start now.size
+      → Walked (g.M-Memory.holds now.args.memory.old) now.args.self.old.first blocks now.before now.after now.start;
+  loop-after-measure = λ now. left now.after;
+}

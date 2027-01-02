@@ -1,0 +1,12 @@
+-- The automatic prover does what it can. What it needs of lists of blocks is in `Lists`, `Cutting` and `Joining`.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Lists
+pub mod Progress
+pub mod Cutting
+pub mod Joining
+pub mod Small
+pub mod Taking
+pub mod Returning
+pub mod Together
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

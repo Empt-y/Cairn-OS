@@ -1,0 +1,144 @@
+-- What the prover needs to know of the words in `specs/`, proved once.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.blocks.specs use
+    Block, Fits, Free, Good, In, IsBlock, Last, Leads, Owns, Same, ending, piece, pieces, total
+from Rattle.blocks.types use Node
+from native.Decide use dec_lt
+from native.Nat use dvd_of_mod-eq-zero, dvd_trans, mod-eq-zero_of_dvd, mod-eq_of_lt
+from std.List use List, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The ends of a list, and both parts of one.
+pub low_ending : (low : ℕ) (xs : List Block) → Good low xs → low ≤ ending low xs
+low_ending low [] _ = omega
+low_ending low (x ∷ xs) good = let it = low_ending (x.start + x.size) xs good.5 in let a = good.0 in omega only (it, a)
+pub good_split : (low : ℕ) (xs ys : List Block) → Good low (xs ++ ys) → Good low xs × Good (ending low xs) ys
+good_split low [] ys good = (tt, good)
+good_split low (x ∷ xs) ys good = let it = good_split (x.start + x.size) xs ys good.5 in ((good.0, good.1, good.2, good.3, good.4, it.0), it.1)
+pub good_join : (low : ℕ) (xs ys : List Block) → Good low xs → Good (ending low xs) ys → Good low (xs ++ ys)
+good_join low [] ys _ good = good
+good_join low (x ∷ xs) ys good more = (good.0, good.1, good.2, good.3, good.4, good_join (x.start + x.size) xs ys good.5 more)
+pub good_lower : (low other : ℕ) (xs : List Block) → low ≤ other → Good other xs → Good low xs
+good_lower low other [] _ _ = tt
+good_lower low other (x ∷ xs) below good = (omega (good.0), good.1, good.2, good.3, good.4, good.5)
+pub ending_append : (low : ℕ) (xs ys : List Block) → ending low (xs ++ ys) ≡ ending (ending low xs) ys
+ending_append low [] ys = refl
+ending_append low (x ∷ xs) ys = ending_append (x.start + x.size) xs ys
+pub total_append : (xs ys : List Block) → total (xs ++ ys) ≡ total xs + total ys
+total_append [] ys = omega
+total_append (x ∷ xs) ys = let it = total_append xs ys in omega only (it)
+
+pub free_split : (xs ys : List Block) (u : ℕ) → Free (xs ++ ys) u → Free xs u ⊎ Free ys u
+free_split [] ys u free = inr free
+free_split (x ∷ xs) ys u (inl here) = inl (inl here)
+free_split (x ∷ xs) ys u (inr there) = elim (free_split xs ys u there) [ inl a ↦ inl (inr a) | inr b ↦ inr b ]
+pub free_front : (xs ys : List Block) (u : ℕ) → Free xs u → Free (xs ++ ys) u
+free_front [] ys u none = absurd none
+free_front (x ∷ xs) ys u (inl here) = inl here
+free_front (x ∷ xs) ys u (inr there) = inr (free_front xs ys u there)
+pub free_back : (xs ys : List Block) (u : ℕ) → Free ys u → Free (xs ++ ys) u
+free_back [] ys u free = free
+free_back (x ∷ xs) ys u free = inr (free_back xs ys u free)
+pub free_above : (low : ℕ) (xs : List Block) (u : ℕ) → Good low xs → Free xs u → low < u
+free_above low [] u good none = absurd none
+free_above low (x ∷ xs) u good (inl here) = let a = good.0 in let b = here.0 in omega only (a, b)
+free_above low (x ∷ xs) u good (inr there) = let it = free_above (x.start + x.size) xs u good.5 there in let a = good.0 in omega only (it, a)
+pub free_below : (low : ℕ) (xs : List Block) (u : ℕ) → Good low xs → Free xs u → u < ending low xs
+free_below low [] u good none = absurd none
+free_below low (x ∷ xs) u good (inl here) = let it = low_ending _ xs good.5 in let a = here.1 in omega only (it, a)
+free_below low (x ∷ xs) u good (inr there) = free_below (x.start + x.size) xs u good.5 there
+-- There is no more than fits below 2^64.
+pub total_below : (low : ℕ) (xs : List Block) → Good low xs → low < 2 ^ 64 → (low + total xs ≤ ending low xs) × (ending low xs < 2 ^ 64)
+total_below low [] _ below = (omega, below)
+total_below low (x ∷ xs) good _ = let it = total_below (x.start + x.size) xs good.5 good.4 in let a = it.0 in let c = good.0 in (omega only (a, c), it.1)
+
+-- Where blocks start.
+abbrev pub Starts : List Block → ℕ → Type 0
+Starts [] _ = ⊥
+Starts (x ∷ xs) u = (u ≡ x.start) ⊎ Starts xs u
+pub starts_free : (low : ℕ) (xs : List Block) (u : ℕ) → Good low xs → Starts xs u → Free xs u × (u % 16 ≡ 0)
+starts_free low [] u good none = absurd none
+starts_free low (x ∷ xs) u good (inl here) = let a = good.3 in (inl (omega only (here), omega only (here, a)), rw here good.1)
+starts_free low (x ∷ xs) u good (inr there) = let it = starts_free (x.start + x.size) xs u good.5 there in (inr it.0, it.1)
+pub starts_above : (low : ℕ) (xs : List Block) (u : ℕ) → Good low xs → Starts xs u → low < u
+starts_above low xs u good it = free_above low xs u good (starts_free low xs u good it).0
+pub starts_below : (low : ℕ) (xs : List Block) (u : ℕ) → Good low xs → Starts xs u → u < ending low xs
+starts_below low xs u good it = free_below low xs u good (starts_free low xs u good it).0
+
+-- Chains only depend on what is where their blocks start.
+pub leads_same : (h k : ℕ → Node) (first : ℕ) (xs : List Block) (last : ℕ) → ((u : ℕ) → Starts xs u → k u ≡ h u)
+    → Leads h first xs last → Leads k first xs last
+leads_same h k first [] last _ leads = leads
+leads_same h k first (x ∷ xs) last same leads =
+    let here : k first ≡ h first = same first (inl leads.0) in
+    (leads.0, rw here leads.1, rw here (leads_same h k _ xs last (λ u it. same u (inr it)) leads.2))
+pub leads_split : (h : ℕ → Node) (first : ℕ) (xs ys : List Block) (last : ℕ) → Leads h first (xs ++ ys) last
+    → (middle : ℕ) × Leads h first xs middle × Leads h middle ys last
+leads_split h first [] ys last leads = (first, refl, leads)
+leads_split h first (x ∷ xs) ys last leads = let it = leads_split h _ xs ys last leads.2 in (it.0, (leads.0, leads.1, it.1), it.2)
+pub leads_join : (h : ℕ → Node) (first : ℕ) (xs ys : List Block) (middle last : ℕ) → Leads h first xs middle → Leads h middle ys last
+    → Leads h first (xs ++ ys) last
+leads_join h first [] ys middle last is leads = rw is leads
+leads_join h first (x ∷ xs) ys middle last leads more = (leads.0, leads.1, leads_join h _ xs ys middle last leads.2 more)
+
+-- Put a block before others, by writing its node.
+pub grows : (h k : ℕ → Node) (xs : List Block) (at size next : ℕ) → ((u : ℕ) → u % 16 ≡ 0 → u ≢ at → k u ≡ h u)
+    → k at ≡ record { size = size; next = next } → Good at xs → Leads h next xs 0
+    → Leads k at (record { start = at; size = size } ∷ xs) 0
+grows h k xs at size next others there good leads =
+    (refl, rw there refl, rw there (leads_same h k next xs 0 (λ u it. others u (starts_free at xs u good it).1
+      (λ same. let it = starts_above at xs u good it in omega only (it, same))) leads))
+-- Give the last block another length and another one behind it.
+pub relead : (h k : ℕ → Node) (first : ℕ) (init : List Block) (x : Block) (old size next : ℕ)
+    → Good 0 (init ++ [ x ]) → Leads h first (init ++ [ x ]) old → ((u : ℕ) → u % 16 ≡ 0 → u ≢ x.start → k u ≡ h u)
+    → k x.start ≡ record { size = size; next = next } → Leads k first (init ++ [ record { start = x.start; size = size } ]) next
+relead h k first init x old size next good leads others there =
+    let parts = good_split 0 init [ x ] good in
+    let chain = leads_split h first init [ x ] old leads in
+    let front = leads_same h k first init chain.0 (λ u it. others u (starts_free 0 init u parts.0 it).1
+      (λ same. let below = starts_below 0 init u parts.0 it in let above = parts.1.0 in omega only (below, above, same))) chain.1 in
+    let at : chain.0 ≡ x.start = chain.2.0 in
+    leads_join k first init _ chain.0 next front (at, rw (at, there) refl, rw (at, there) refl)
+-- The chain's last block, as memory has it.
+pub last_node : (h : ℕ → Node) (first : ℕ) (init : List Block) (x : Block) (old : ℕ) → Leads h first (init ++ [ x ]) old
+    → ((h x.start).size ≡ x.size) × ((h x.start).next ≡ old)
+last_node h first init x old leads = let it = leads_split h first init [ x ] old leads in
+    (rw (sym it.2.0) it.2.1, rw (sym it.2.0) it.2.2)
+pub last_end : (low : ℕ) (init : List Block) (x : Block) → ending low (init ++ [ x ]) ≡ x.start + x.size
+last_end low init x = ending_append low init [ x ]
+
+pub piece_some : (a b : ℕ) → a < b → piece a b ≡ [ record { start = a; size = b - a } ]
+piece_some a b below = grind
+pub piece_none : (a b : ℕ) → b ≤ a → piece a b ≡ []
+piece_none a b above = grind
+
+
+-- Multiples of a multiple.
+pub mod_step : (at align unit : ℕ) → at % align ≡ 0 → align % unit ≡ 0 → at % unit ≡ 0
+mod_step at align unit one two = mod-eq-zero_of_dvd unit (dvd_trans unit (dvd_of_mod-eq-zero unit two) (dvd_of_mod-eq-zero align one))
+-- The step that is used for an alignment.
+abbrev pub IsStep : ℕ → ℕ → Type 0
+IsStep align step = ((align < 16) × (step ≡ 16)) ⊎ ((16 ≤ align) × (step ≡ align))
+-- Under 16, only a divisor of 16 can be an alignment, and above, only a multiple.
+small_divides : (align : ℕ) → 0 < align → align < 16 → (16 % align ≡ 0) ⊎ (align % 16 ≡ 0) → 16 % align ≡ 0
+small_divides align _ _ (inl it) = it
+small_divides align some small (inr it) = absurd omega
+large_divides : (align : ℕ) → 16 ≤ align → (16 % align ≡ 0) ⊎ (align % 16 ≡ 0) → align % 16 ≡ 0
+large_divides align _ (inr it) = it
+large_divides align large (inl it) = elim (dec_lt 16 align) [
+  | yes above ↦ let same = mod-eq_of_lt above in absurd (omega only (same, it))
+  | no not ↦ omega only (large, not)
+]
+pub step_gives : (align step at : ℕ) → (0 < align) × ((16 % align ≡ 0) ⊎ (align % 16 ≡ 0)) → IsStep align step → at % step ≡ 0
+    → (at % 16 ≡ 0) × (at % align ≡ 0)
+step_gives align step at is (inl small) known = let it : at % 16 ≡ 0 = rw (sym small.1) known in
+    (it, mod_step at 16 align it (small_divides align is.0 small.0 is.1))
+step_gives align step at is (inr large) known = let it : at % align ≡ 0 = rw (sym large.1) known in
+    (mod_step at align 16 it (large_divides align large.0 is.1), it)
+pub step_takes : (align step at : ℕ) → IsStep align step → at % 16 ≡ 0 → at % align ≡ 0 → at % step ≡ 0
+step_takes align step at (inl small) one _ = rw small.1 one
+step_takes align step at (inr large) _ two = rw large.1 two
+pub step_some : (align step : ℕ) → (0 < align) → IsStep align step → 0 < step
+step_some align step some (inl small) = omega only (small.1)
+step_some align step some (inr large) = omega only (large.1, some)

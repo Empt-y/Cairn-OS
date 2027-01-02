@@ -145,6 +145,8 @@ Newest last. Add to this list; don't rewrite it.
 | 2027-01-02 | AMD's table of devices has an entry for every device that there could be, and all units share it. It takes 2 MB | A device without an entry, or with an empty one, could do anything. So one that nobody knows of, or that is plugged in later, is refused too |
 | 2027-01-02 | What a device without a driver tries in vain isn't written down on AMD | Otherwise it could fill the list, and a driver's device wouldn't be caught |
 | 2027-01-02 | The tests for AMD need QEMU 10.2, and are left out with a note on older ones | QEMU 8.2 never tells whom its AMD IOMMU caught, so a rogue driver would be held back but not stopped |
+| 2027-01-02 | The allocator's rules are a safe crate of their own, `blocks`, and `heap` only reads and writes for it | Rattle can't prove the raw pointers, but it can prove everything that decides which memory is used. It gives out the same addresses as before |
+| 2027-01-02 | The app loader's rules are the crate `elf`. What an app's file says can only lead below 1 GB from the app's start | The same limit as for its parts, so one proof covers all. Until now the tables of pointers could name any address of the container, where the kernel then refused those that weren't the app's |
 
 ## Third-party crates
 

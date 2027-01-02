@@ -33,12 +33,13 @@ it makes programs for Linux only, and has no `asm!` and no volatile memory acces
 So everything here is Rust for now. What rule 6 means until that changes:
 
 - Keep logic apart from hardware, in plain functions over plain data, so that it
-  can move to Rattle as it stands. The best candidates are `heap`, `kernel/src/elf.rs`,
-  the code in `disks` that writes requests, and the services.
+  can move to Rattle as it stands. The best candidates left are the code in `disks` that writes requests, and the services.
 - Until it can run inside Cairn, write a Rattle twin of such a part, run it on Linux
   and compare the two on the same input. `rattle/` has them, for `heap` and `zstd` so far.
 - Better: write the part so that Rattle and rustc accept the same source, and prove that.
-  `lines` is the first. What is claimed stands beside each function as a `//@` comment.
+  `lines`, `permits`, `finish`, `blocks` and `elf` are like that. What is claimed stands beside each function as a `//@` comment.
+- Where such a part needs the hardware or `unsafe`, it asks for that through a trait. The claims on the
+  trait say what is taken from the other side, and what it may be asked for is proved.
 - Making Rattle run without Linux is stage 5.
 
 ## Containers
@@ -254,7 +255,7 @@ Four crates may use `unsafe`. `lines`, `permits`, `kernel` and the rest can't:
 | Crate | Why |
 |---|---|
 | `hal` | Page tables, registers and devices |
-| `heap` | A memory allocator |
+| `heap` | Reading and writing free memory. Its rules are in `blocks`, which is safe and proved |
 | `rt` | The instruction that asks the kernel for something |
 | `breakout` | A test app whose job is to break the rules |
 
@@ -308,7 +309,7 @@ Each ends in something that boots.
 4. **Guard:** a tiny hypervisor beneath the kernel, described below. Done when
    `breakout` attacks that start inside the kernel fail too.
 5. **Language:** a fork of Rattle (Apache 2.0, unmaintained) that runs without
-   Linux. Then rewrite and prove small parts, starting with `heap`, `elf` and
+   Linux. Then rewrite and prove small parts, starting with `blocks`, `elf` and
    the guard.
    This is research and may fail, so nothing earlier depends on it.
 6. **The rest:** talking between containers, graphics, USB, networking, installing

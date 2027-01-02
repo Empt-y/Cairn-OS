@@ -3,4 +3,5 @@ name = "heap"
 version.workspace = true
 edition.workspace = true
 
-
+[dependencies]
+blocks.workspace = true

@@ -1,0 +1,69 @@
+-- The functions that only work with numbers, or change one node.
+from RattleGenerated.Prelude use ThisTarget
+mod Small ⦃this_target : ThisTarget⦄ where
+use Rattle.blocks.crate.needs as needs
+from Prim.Native.Nat use zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.blocks.crate.proofs.Lists use free_front, good_split, last_node, relead, starts_free
+from Rattle.blocks.specs use Block, Free, Good, Last, Leads, Owns, rounded
+from RattleGenerated.Prelude use None, Some, max
+from std.List use List, append-nil, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- At least one byte.
+least_is : (bytes least : ℕ) → ((bytes ≡ 0) × (least ≡ 1)) ⊎ ((bytes ≢ 0) × (least ≡ bytes)) → least ≡ max bytes 1
+least_is bytes least (inl none) = grind only (none)
+least_is bytes least (inr some) = grind only (some)
+pub rounded-returns-clause-up {𝓁} : needs.rounded-returns-clause-up-goal {𝓁}
+rounded-returns-clause-up known size is =
+    let least = least_is known.args.bytes known.if-bytes-eq0.least (elim known.if-bytes-eq0.branch [
+      | inl way ↦ inl (way.if-bytes-eq0.is, way.least-is) | inr way ↦ inr (way.if-bytes-eq0.is, way.least-is) ]) in
+    let it = known.round_up.ensures.up size is in
+    let above : size ≤ rounded known.args.bytes = it.2 _ (omega only (least)) (omega) in
+    omega only (least, it.0, it.1, above)
+pub rounded-returns-clause-none {𝓁} : needs.rounded-returns-clause-none-goal {𝓁}
+rounded-returns-clause-none known is =
+    let least = least_is known.args.bytes known.if-bytes-eq0.least (elim known.if-bytes-eq0.branch [
+      | inl way ↦ inl (way.if-bytes-eq0.is, way.least-is) | inr way ↦ inr (way.if-bytes-eq0.is, way.least-is) ]) in
+    known.round_up.ensures.none is _ (omega only (least)) (omega)
+
+-- The last block is there, and may be written.
+pub last_mine : (front : List Block) (before : ℕ) (mine : ℕ → Type 0) → Good 0 front → Last front before → Owns mine front → before ≢ 0
+    → (before % 16 ≡ 0) × mine before
+last_mine front before mine good (inl none) owns some = absurd (some none.1)
+last_mine front before mine good (inr (init, b, is, at)) owns some =
+    let all : Good 0 (init ++ [ b ]) = rw (sym is) good in
+    let it = (good_split 0 init [ b ] all).1 in
+    let even : before % 16 ≡ 0 = rw (sym at) it.1 in
+    (even, owns before even (rw is (free_back init before b (sym at) it.3)))
+  where
+  free_back : (init : List Block) (u : ℕ) (b : Block) → u ≡ b.start → 0 < b.size → Free (init ++ [ b ]) u
+  free_back [] u b at size = inl (omega only (at), omega only (at, size))
+  free_back (x ∷ init) u b at size = inr (free_back init u b at size)
+
+pub impl-Blocks-link-read-node-requires {𝓁} : needs.impl-Blocks-link-read-node-requires-goal {𝓁}
+impl-Blocks-link-read-node-requires g known = let (front, old, links) = known.requires in
+    last_mine front known.args.before _ links.1 links.2 links.3 known.if-before-eq0.is
+pub impl-Blocks-link-write-requires {𝓁} : needs.impl-Blocks-link-write-requires-goal {𝓁}
+impl-Blocks-link-write-requires g known = let (front, old, links) = known.requires in
+    last_mine front known.args.before _ links.1 links.2 links.3 known.if-before-eq0.is
+pub impl-Blocks-link-returns-clause-front {𝓁} : needs.impl-Blocks-link-returns-clause-front-goal {𝓁}
+impl-Blocks-link-returns-clause-front g known front old links = elim known.if-before-eq0.branch [
+  | inl way ↦ elim links.2 [
+    | inl none ↦ rw none.0 (ap (λ it. it.first) known.end-self ∙ way.self-first-is)
+    | inr (init, b, is, at) ↦ let all : Good 0 (init ++ [ b ]) = rw (sym is) links.1 in
+        absurd (omega only ((good_split 0 init [ b ] all).1.0, at, way.if-before-eq0.is))
+  ]
+  | inr way ↦ elim links.2 [
+    | inl none ↦ absurd (way.if-before-eq0.is none.1)
+    | inr (init, b, is, at) ↦
+        let all : Good 0 (init ++ [ b ]) = rw (sym is) links.1 in
+        let chain : Leads (g.M-Memory.holds known.args.memory.old) known.args.self.old.first (init ++ [ b ]) old = rw (sym is) links.0 in
+        let node = last_node _ _ init b old chain in
+        let size : way.read-node.result.size ≡ b.size = ap (λ it. it.size) (way.read-node.ensures.value) ∙ rw (sym at) node.0 in
+        let first : known.args.self.new.first ≡ known.args.self.old.first = ap (λ it. it.first) known.end-self ∙ way.self-first-is in
+        rw (first, is) (relead _ _ _ init b old b.size known.args.next all chain
+          (λ u even other. way.write.ensures.others u even (λ same. other (same ∙ sym at)))
+          (rw (at, sym size) way.write.ensures.there))
+  ]
+]

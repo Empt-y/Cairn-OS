@@ -1,0 +1,112 @@
+-- What the claims in `blocks/src/lib.rs` say, written for people to read. A claim is only worth what this file says.
+from Rattle.blocks.types use Blocks, Node
+from RattleGenerated.Prelude use List, None, Option, Some, cond, ltb, max, ⊤, ℕ, [], ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌^◌
+
+-- A piece of memory: `size` bytes from `start` on.
+pub record Block : Type 0 where
+  pub start : ℕ
+  pub size : ℕ
+-- This address lies in it.
+abbrev pub In : Block → ℕ → Type 0
+In block u = (block.start ≤ u) × (u < block.start + block.size)
+-- This address is free.
+abbrev pub Free : List Block → ℕ → Type 0
+Free [] _ = ⊥
+Free (block ∷ rest) u = In block u ⊎ Free rest u
+abbrev pub total : List Block → ℕ
+total [] = 0
+total (block ∷ rest) = block.size + total rest
+
+-- Free blocks that start above `low`, in order. Each has a length, starts and ends at multiples of 16, and ends
+-- below 2^64. None touches the next: they would be one block otherwise.
+abbrev pub Good : ℕ → List Block → Type 0
+Good _ [] = ⊤
+Good low (block ∷ rest) = (low < block.start) × (block.start % 16 ≡ 0) × (block.size % 16 ≡ 0) × (0 < block.size)
+    × (block.start + block.size < 2 ^ 64) × Good (block.start + block.size) rest
+
+-- What is in memory: from `first` on, each of these blocks starts with its size and leads to the next, and the last leads to `last`.
+abbrev pub Leads : (ℕ → Node) → ℕ → List Block → ℕ → Type 0
+Leads _ first [] last = first ≡ last
+Leads holds first (block ∷ rest) last = (first ≡ block.start) × ((holds first).size ≡ block.size) × Leads holds (holds first).next rest last
+-- Where the last of them is, or 0 without any.
+abbrev pub Last : List Block → ℕ → Type 0
+Last blocks at = ((blocks ≡ []) × (at ≡ 0)) ⊎ ((init : List Block) × (block : Block) × (blocks ≡ init ++ [ block ]) × (block.start ≡ at))
+-- Nodes may be kept wherever it is free.
+abbrev pub Owns : (ℕ → Type 0) → List Block → Type 0
+Owns mine blocks = (u : ℕ) → u % 16 ≡ 0 → Free blocks u → mine u
+
+-- What is always so between two calls: these are the free blocks, and memory says the same.
+pub record Ready (holds : ℕ → Node) (mine : ℕ → Type 0) (list : Blocks) (blocks : List Block) : Type 0 where
+  pub leads : Leads holds list.first blocks 0
+  pub good : Good 0 blocks
+  pub counted : list.free ≡ total blocks
+  pub owns : Owns mine blocks
+
+-- What can be a block: see `Good`.
+abbrev pub IsBlock : ℕ → ℕ → Type 0
+IsBlock start size = (0 < start) × (start % 16 ≡ 0) × (size % 16 ≡ 0) × (0 < size) × (start + size < 2 ^ 64)
+-- The same addresses in both, and as many.
+abbrev pub Same : List Block → List Block → Type 0
+Same one other = ((u : ℕ) → Free one u → Free other u) × ((u : ℕ) → Free other u → Free one u) × (total one ≡ total other)
+
+-- No multiple of `unit` lies between `from` and `it`.
+abbrev pub Least : ℕ → ℕ → ℕ → Type 0
+Least start unit it = (p : ℕ) → start ≤ p → p % unit ≡ 0 → it ≤ p
+-- How much is taken for a request: at least one byte, and a multiple of 16.
+abbrev pub rounded : ℕ → ℕ
+rounded bytes = (max bytes 1 + 15) / 16 * 16
+-- Either it divides 16, or 16 divides it. Every power of two is one of these.
+abbrev pub IsAlign : ℕ → Type 0
+IsAlign align = (0 < align) × ((16 % align ≡ 0) ⊎ (align % 16 ≡ 0))
+
+-- A place within one free block that would do.
+abbrev pub Fits : List Block → ℕ → ℕ → ℕ → Type 0
+Fits [] _ _ _ = ⊥
+Fits (block ∷ rest) size align at = ((block.start ≤ at) × (at + size ≤ block.start + block.size) × (at % 16 ≡ 0) × (at % align ≡ 0)) ⊎ Fits rest size align at
+-- What was asked for is given out, if there is any place for it, and the first one at that. Every byte was free, and no longer is.
+-- All else that was free still is, and nothing more. If it isn't given out, nothing changes.
+abbrev pub Allocates : List Block → List Block → ℕ → ℕ → Option ℕ → Type 0
+Allocates old new bytes align None = (new ≡ old) × ((p : ℕ) → Fits old (rounded bytes) align p → ⊥)
+Allocates old new bytes align (Some at) = Fits old (rounded bytes) align at × ((p : ℕ) → Fits old (rounded bytes) align p → at ≤ p)
+    × ((u : ℕ) → In (record { start = at; size = rounded bytes }) u → Free old u × (Free new u → ⊥))
+    × ((u : ℕ) → Free old u → Free new u ⊎ In (record { start = at; size = rounded bytes }) u)
+    × ((u : ℕ) → Free new u → Free old u)
+    × (total old ≡ total new + rounded bytes)
+
+-- The bytes from `start` to `end`, if there are any.
+abbrev pub piece : ℕ → ℕ → List Block
+piece start end = cond (ltb start end) [ record { start = start; size = end - start } ] []
+-- What is left of a block without `size` bytes at `at`.
+abbrev pub pieces : Block → ℕ → ℕ → List Block
+pieces block at size = piece block.start at ++ piece (at + size) (block.start + block.size)
+
+-- Memory that may be added: none of it is free yet, and nodes may be kept there.
+abbrev pub Unused : (ℕ → Type 0) → List Block → ℕ → ℕ → Type 0
+Unused mine blocks start size = (0 < start) × (start + size < 2 ^ 64) × ((u : ℕ) → In (record { start = start; size = size }) u → (Free blocks u → ⊥) × mine u)
+-- These bytes are free now, and so is all that was. Nothing else is.
+abbrev pub Releases : List Block → List Block → ℕ → ℕ → Type 0
+Releases old new start size = ((u : ℕ) → Free old u → Free new u) × ((u : ℕ) → In (record { start = start; size = size }) u → Free new u)
+    × ((u : ℕ) → Free new u → Free old u ⊎ In (record { start = start; size = size }) u) × (total new ≡ total old + size)
+-- All that was free still is. What is new lies in the memory that was added, and only what is outside of whole multiples of 16 is missing.
+abbrev pub Adds : List Block → List Block → ℕ → ℕ → Type 0
+Adds old new start size = ((u : ℕ) → Free old u → Free new u) × ((u : ℕ) → Free new u → Free old u ⊎ In (record { start = start; size = size }) u)
+    × ((u : ℕ) → start + 15 ≤ u → u + 15 < start + size → Free new u)
+
+-- What the steps inside ask of each other.
+abbrev pub Cuts : (ℕ → Node) → (ℕ → Type 0) → Blocks → List Block → Block → List Block → ℕ → ℕ → ℕ → ℕ → Type 0
+Cuts holds mine list front block back before here at size = Ready holds mine list (front ++ (block ∷ back)) × Last front before × (block.start ≡ here)
+    × (here ≤ at) × (at % 16 ≡ 0) × (size % 16 ≡ 0) × (0 < size) × (at + size ≤ here + block.size)
+abbrev pub Links : (ℕ → Node) → (ℕ → Type 0) → ℕ → List Block → ℕ → ℕ → Type 0
+Links holds mine first front old before = Leads holds first front old × Good 0 front × Last front before × Owns mine front
+abbrev pub Inserts : (ℕ → Node) → (ℕ → Type 0) → Blocks → List Block → ℕ → ℕ → Type 0
+Inserts holds mine list blocks start size = Ready holds mine list blocks × IsBlock start size × Unused mine blocks start size
+-- `back` starts at the end of the new block, or behind it.
+abbrev pub Joins : (ℕ → Node) → (ℕ → Type 0) → ℕ → ℕ → ℕ → List Block → Type 0
+Joins holds mine start size after back = Leads holds after back 0 × Good (start + size - 1) back × IsBlock start size × Owns mine back
+-- `front` ends at the start of the new block, or before it.
+abbrev pub ending : ℕ → List Block → ℕ
+ending low [] = low
+ending _ (block ∷ rest) = ending (block.start + block.size) rest
+abbrev pub Attaches : (ℕ → Node) → (ℕ → Type 0) → ℕ → List Block → List Block → ℕ → ℕ → ℕ → Node → Type 0
+Attaches holds mine first front rest old before start node = Links holds mine first front old before × (ending 0 front ≤ start)
+    × IsBlock start node.size × Leads holds node.next rest 0 × Good (start + node.size) rest × mine start
