@@ -44,9 +44,19 @@ pub mod rights {
     /// Make new files in a folder, and nothing else: whoever has only this can't see what is in it,
     /// and can't change or replace anything. Like CHANGE, no folder gives it by itself.
     pub const MAKE: u8 = 16;
-    pub(crate) fn parse(rights: u8) -> Option<permits::Rights> {
+    /// Make a folder of the one name that the line is for. This and the next two go with no others, and
+    /// can't be handed on. A line with them comes from `Question::Name`.
+    pub const FOLDER: u8 = 32;
+    /// Give what has that name another one, in the same folder.
+    pub const RENAME: u8 = 64;
+    /// Remove what has that name. A folder has to be empty.
+    pub const REMOVE: u8 = 128;
+    pub(crate) fn parse(rights: u8) -> permits::Rights {
         let has = |right| rights & right != 0;
-        (rights & !(ALL | CHANGE | MAKE) == 0).then(|| permits::Rights { read: has(READ), list: has(LIST), open: has(OPEN), change: has(CHANGE), make: has(MAKE) })
+        permits::Rights {
+            read: has(READ), list: has(LIST), open: has(OPEN), change: has(CHANGE), make: has(MAKE),
+            folder: has(FOLDER), rename: has(RENAME), remove: has(REMOVE),
+        }
     }
 }
 
@@ -56,9 +66,9 @@ pub const BESIDE: &str = "beside";
 
 /// What an app takes: something that you name when you start it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Takes { File, Change, Folder, Names, About }
+pub enum Takes { File, Change, Folder, Names, About, NewFolder, Rename, Delete }
 impl Takes {
-    pub const ALL: [Takes; 5] = [Takes::File, Takes::Change, Takes::Folder, Takes::Names, Takes::About];
+    pub const ALL: [Takes; 8] = [Takes::File, Takes::Change, Takes::Folder, Takes::Names, Takes::About, Takes::NewFolder, Takes::Rename, Takes::Delete];
     /// How the app's listing calls it, and the name that the app gets its line by.
     pub fn name(self) -> &'static str {
         match self {
@@ -67,6 +77,9 @@ impl Takes {
             Takes::Folder => "folder",
             Takes::Names => "names",
             Takes::About => "about",
+            Takes::NewFolder => "newfolder",
+            Takes::Rename => "rename",
+            Takes::Delete => "delete",
         }
     }
     pub fn from_name(name: &str) -> Option<Takes> {
@@ -79,7 +92,18 @@ impl Takes {
             Takes::Folder => rights::ALL,
             Takes::Names => rights::LIST,
             Takes::About => 0,
+            Takes::NewFolder => rights::FOLDER,
+            Takes::Rename => rights::RENAME,
+            Takes::Delete => rights::REMOVE,
         }
+    }
+    /// Whether it gets a line to the name, and not to what has it.
+    pub fn is_name(self) -> bool {
+        matches!(self, Takes::NewFolder | Takes::Rename | Takes::Delete)
+    }
+    /// Whether it may change something on the disk.
+    pub fn changes(self) -> bool {
+        self == Takes::Change || self.is_name()
     }
     /// What that means, for people.
     pub fn meaning(self) -> &'static str {
@@ -89,6 +113,9 @@ impl Takes {
             Takes::Folder => "read everything in the folder that you name",
             Takes::Names => "see what is in the folder that you name, but not open it",
             Takes::About => "see the size and date of what you name, and where a link leads",
+            Takes::NewFolder => "make the folder that you name",
+            Takes::Rename => "give what you name another name in the same folder",
+            Takes::Delete => "delete the file or the empty folder that you name, once you have said yes",
         }
     }
 }
@@ -143,6 +170,8 @@ pub enum Problem {
     Exists = 17,
     /// No new file gets such a name. See `may_make`.
     BadName = 18,
+    /// Only an empty folder can be removed.
+    NotEmpty = 19,
 }
 impl Problem {
     pub fn from_code(code: u8) -> Problem {
@@ -164,6 +193,7 @@ impl Problem {
             16 => Problem::Unsound,
             17 => Problem::Exists,
             18 => Problem::BadName,
+            19 => Problem::NotEmpty,
             _ => Problem::BadQuestion,
         }
     }
@@ -187,7 +217,8 @@ impl Problem {
             Problem::Doubt => "saving went wrong earlier, so nothing more is saved",
             Problem::Unsound => "part of your disk is damaged or couldn't be read, so nothing on it is changed",
             Problem::Exists => "something has that name already",
-            Problem::BadName => "a new file can't have that name",
+            Problem::BadName => "nothing new can have that name",
+            Problem::NotEmpty => "there is something in it",
         }
     }
 }
@@ -258,8 +289,8 @@ pub trait Tree {
     fn publish(&mut self, _file: u64) -> Result<u64, Problem> {
         Err(Problem::CantChange)
     }
-    /// Whether nothing at all has this name in this folder, so that a new file can get it. The
-    /// error is for whoever can't make files here, or can't be sure.
+    /// Whether nothing at all has this name in this folder, so that something new can get it. The
+    /// error is for whoever can't change anything here, or can't be sure, or if the folder is gone.
     fn vacant(&mut self, _folder: u64, _name: &str) -> Result<bool, Problem> {
         Err(Problem::CantChange)
     }
@@ -270,6 +301,25 @@ pub trait Tree {
     /// The same as `prepare`, for a new file, which has to get its name and all of its contents in
     /// one step. This is the number that it will have, and `publish` gets that.
     fn prepare_new(&mut self, _folder: u64, _name: &str, _bytes: Vec<u8>) -> Result<u64, Problem> {
+        Err(Problem::CantChange)
+    }
+    /// The same as `prepare_new`, for an empty folder. `publish_names` gets it done.
+    fn prepare_folder(&mut self, _folder: u64, _name: &str) -> Result<u64, Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Get ready to give what has this name in this folder another one there. Nothing has that
+    /// yet. What is renamed keeps its number. An error is as for `prepare`.
+    fn prepare_rename(&mut self, _folder: u64, _name: &str, _to: &str) -> Result<(), Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Get ready to remove this name from this folder, and what has it, if that has no other. If it
+    /// is a folder, it is empty. Whoever still has its number gets `NotFound`, and nothing else ever
+    /// gets that number.
+    fn prepare_remove(&mut self, _folder: u64, _name: &str) -> Result<(), Problem> {
+        Err(Problem::CantChange)
+    }
+    /// Save what one of these three has prepared. All else is as for `publish`.
+    fn publish_names(&mut self) -> Result<(), Problem> {
         Err(Problem::CantChange)
     }
     /// Somebody new wants to use the files. Whoever can't serve them any more ends here.

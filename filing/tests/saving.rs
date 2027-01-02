@@ -1,19 +1,49 @@
 //! Saving through the desk and the side that stores, with everything that can go wrong between.
-use filing::client::{load, save, Outcome};
+use filing::client::{change, load, save, Outcome};
 use filing::rights::*;
 use filing::*;
 
 /// What goes wrong, and when.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Fails { Never, Recover(Problem), Room(Problem), Prepare(Problem), Publish }
-struct Files { files: Vec<(Vec<u8>, u64)>, names: Vec<String>, new: Option<String>, fails: Fails, lasts: Result<bool, Problem>, next: Vec<u8>, room: bool, did: Vec<&'static str> }
+/// The names stand in the order of the numbers. What was removed has an empty one. `folders` are empty,
+/// unless `full` has them.
+struct Files { files: Vec<(Vec<u8>, u64)>, names: Vec<String>, new: Option<String>, folders: Vec<u64>, full: Vec<u64>, change: Option<(u64, Option<String>)>, fails: Fails, lasts: Result<bool, Problem>, next: Vec<u8>, room: bool, did: Vec<&'static str> }
 impl Tree for Files {
     fn top(&self) -> u64 { 0 }
     fn about(&mut self, id: u64) -> Result<About, Problem> {
-        Ok(About { kind: if id == 0 { Kind::Folder } else { Kind::File }, size: self.files[id as usize].0.len() as u64, changed: 0 })
+        Ok(About { kind: if id == 0 || self.folders.contains(&id) { Kind::Folder } else { Kind::File }, size: self.files[id as usize].0.len() as u64, changed: 0 })
     }
     fn target(&mut self, _: u64) -> Result<String, Problem> { Err(Problem::NotFound) }
-    fn list(&mut self, _: u64, _: u64, _: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> { Ok(()) }
+    fn list(&mut self, id: u64, _: u64, each: &mut dyn FnMut(u64, Seen) -> bool) -> Result<(), Problem> {
+        if self.full.contains(&id) { each(1, Seen::Unusable); }
+        Ok(())
+    }
+    fn prepare_folder(&mut self, folder: u64, name: &str) -> Result<u64, Problem> {
+        let id = self.prepare_new(folder, name, vec![])?;
+        self.folders.push(id);
+        Ok(id)
+    }
+    fn prepare_rename(&mut self, _: u64, name: &str, to: &str) -> Result<(), Problem> {
+        assert!(self.find(0, to).is_err(), "{to} would be replaced");
+        self.prepare(0, vec![])?;
+        self.change = Some((self.find(0, name)?, Some(to.into())));
+        Ok(())
+    }
+    fn prepare_remove(&mut self, _: u64, name: &str) -> Result<(), Problem> {
+        self.prepare(0, vec![])?;
+        let id = self.find(0, name)?;
+        assert!(!self.full.contains(&id), "something in {name} would be lost");
+        self.change = Some((id, None));
+        Ok(())
+    }
+    fn publish_names(&mut self) -> Result<(), Problem> {
+        match self.change.take() {
+            _ if self.fails == Fails::Publish => { self.did.push("publish"); Err(Problem::Drive) }
+            None => self.publish(self.files.len() as u64).map(|_| ()),
+            Some((id, to)) => { self.did.push("publish"); self.names[id as usize] = to.unwrap_or_default(); Ok(()) }
+        }
+    }
     fn find(&mut self, _: u64, name: &str) -> Result<u64, Problem> {
         self.names.iter().position(|n| n == name).map(|i| i as u64).ok_or(Problem::NotFound)
     }
@@ -66,7 +96,7 @@ impl Tree for Files {
     }
 }
 /// What happens to the desk's questions of one kind, by the code after the first eight bytes.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Lost { Nothing, Question(u8), Answer(u8), Garbage(u8) }
 const FINISH: u8 = 0x26;
 const PROBE: u8 = 0x27;
@@ -76,7 +106,7 @@ impl Service {
         let mut desk = Desk::with_saving(2, Mark::Clean);
         let top = desk.top(0).unwrap();
         let files = vec![(vec![], 9), (b"one".to_vec(), 9), (b"two".to_vec(), 9)];
-        Service { desk, storing: Storing::default(), tree: Files { files, names: ["top", "1", "2"].map(String::from).into(), new: None, fails: Fails::Never, lasts: Ok(false), next: vec![], room: true, did: vec![] }, lost: vec![], top }
+        Service { desk, storing: Storing::default(), tree: Files { files, names: ["top", "1", "2"].map(String::from).into(), new: None, folders: vec![], full: vec![], change: None, fails: Fails::Never, lasts: Ok(false), next: vec![], room: true, did: vec![] }, lost: vec![], top }
     }
     fn say(&mut self, line: u64, q: &[u8]) -> Reply {
         let Service { desk, storing, tree, lost, .. } = self;
@@ -110,6 +140,18 @@ impl Service {
             Reply::Say(a) => Err(Answer::split(&a).unwrap_err()),
         }
     }
+    /// A line to one name, good for these.
+    fn name(&mut self, line: u64, name: &str, rights: u8) -> Result<u64, Problem> {
+        let question = Question::Name { rights, name };
+        assert_eq!(Question::parse(&question.write()), Some(question));
+        match self.say(line, &question.write()) {
+            Reply::Line(_, line) => Ok(line),
+            Reply::Say(a) => Err(Answer::split(&a).unwrap_err()),
+        }
+    }
+    fn change(&mut self, line: u64, what: Question) -> Outcome<Problem> { change(|q| self.ask(line, q), what) }
+    /// What is there, apart from the top.
+    fn names(&self) -> Vec<&str> { self.tree.names[1..].iter().map(|n| n.as_str()).filter(|n| !n.is_empty()).collect() }
     fn file(&mut self, name: &str) -> u64 {
         let Reply::Line(_, line) = self.say(self.top, &Question::Open(name).write()) else { panic!() };
         line
@@ -363,16 +405,22 @@ fn what_goes_wrong_is_said_as_it_is() {
 fn the_questions_of_the_desk_are_of_no_use_to_apps() {
     let mut s = Service::new();
     let (a, _) = s.app("1");
-    for code in 0x0B..=0xFF {
+    for code in 0x0F..=0xFF {
         for length in [0, 8, 17, 73] {
             assert_eq!(s.say(a, &[vec![code], vec![1; length]].concat()), Reply::Say(vec![Problem::BadQuestion as u8]), "{code:x}");
+        }
+    }
+    // Those before it are for a line to a name or a folder, which this one isn't.
+    for code in 0x0B..0x0F {
+        for length in [0, 8, 17, 73] {
+            assert!(matches!(s.say(a, &[vec![code], vec![1; length]].concat()), Reply::Say(answer) if Answer::split(&answer).is_err()), "{code:x}");
         }
     }
     let mut seed = 3u64;
     let mut random = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
     for _ in 0..50_000 {
         let length = (random() % 40) as usize;
-        let q: Vec<u8> = [6 + (random() % 4) as u8].into_iter().chain((0..length).map(|_| (random() % 3) as u8)).collect();
+        let q: Vec<u8> = [6 + (random() % 9) as u8].into_iter().chain((0..length).map(|_| (random() % 3) as u8)).collect();
         s.say(a, &q);
     }
     assert_eq!(s.tree.files[2], (b"two".to_vec(), 9));
@@ -452,7 +500,7 @@ fn no_folder_gives_an_app_the_right_to_change_or_make() {
     assert_eq!(s.load(file), Ok((9, b"one".to_vec())));
     assert_eq!(s.save(file, 9, b"x"), refused(Problem::NotAllowed));
     for line in [folder, file] {
-        for rights in [READ | CHANGE, CHANGE, MAKE, ALL | CHANGE | MAKE, 32] { assert_eq!(s.hand(line, rights), Err(Problem::NotAllowed)) }
+        for rights in [READ | CHANGE, CHANGE, MAKE, ALL | CHANGE | MAKE, FOLDER, RENAME, REMOVE, 255] { assert_eq!(s.hand(line, rights), Err(Problem::NotAllowed)) }
     }
 }
 
@@ -571,4 +619,158 @@ fn a_new_file_that_fails_is_not_there() {
     s.tree.lasts = Err(Problem::Unsound);
     s.again(3, Mark::Clean);
     assert_eq!(s.new_file(s.top, "new"), Err(Problem::Unsound));
+}
+
+const DONE: Outcome<Problem> = Outcome::Told(Row::Saved(1));
+#[test]
+fn names_change_as_asked() {
+    let mut s = Service::new();
+    let (reader, _) = s.app("1");
+    let one = s.name(s.top, "1", RENAME).unwrap();
+    assert_eq!(s.change(one, Question::Rename("first")), DONE);
+    assert_eq!(s.names(), ["first", "2"]);
+    // The line goes with it, and a line to the file doesn't care what it is called.
+    assert_eq!(s.change(one, Question::Rename("1st")), DONE);
+    assert_eq!(s.load(reader), Ok((9, b"one".to_vec())));
+    assert_eq!(s.names(), ["1st", "2"]);
+    let folder = s.name(s.top, "new", FOLDER).unwrap();
+    assert_eq!(s.names(), ["1st", "2"]);
+    assert_eq!(s.change(folder, Question::MakeFolder), DONE);
+    assert_eq!((s.names(), s.tree.folders.clone()), (vec!["1st", "2", "new"], vec![3]));
+    assert_eq!(s.change(folder, Question::MakeFolder), refused(Problem::Exists));
+    for (name, left) in [("new", 2), ("2", 1)] {
+        let line = s.name(s.top, name, REMOVE).unwrap();
+        assert_eq!(s.change(line, Question::Remove), DONE);
+        assert_eq!(s.names().len(), left);
+        assert_eq!(s.change(line, Question::Remove), refused(Problem::NotFound));
+    }
+    assert_eq!(s.storing.held(), 0);
+}
+
+#[test]
+fn a_line_to_a_name_is_good_for_one_thing() {
+    let mut s = Service::new();
+    let all = [(FOLDER, Question::MakeFolder), (RENAME, Question::Rename("x")), (REMOVE, Question::Remove)];
+    let (folder, _) = s.hand(s.top, ALL).unwrap();
+    let (maker, _) = s.hand(s.top, MAKE).unwrap();
+    let (file, _) = s.app("1");
+    // Nobody else can change a name, not even whoever can give others the right to.
+    for line in [s.top, folder, maker, file] {
+        for (_, question) in all { assert_eq!(s.change(line, question), refused(Problem::NotAllowed)) }
+    }
+    for line in [folder, maker, file] {
+        for (right, _) in all { assert!(matches!(s.name(line, "2", right), Err(Problem::NotAllowed | Problem::NotAFolder))) }
+    }
+    for (right, _) in all {
+        let line = s.name(s.top, if right == FOLDER { "new" } else { "1" }, right).unwrap();
+        for (other, question) in all.into_iter().filter(|a| a.0 != right) {
+            assert_eq!(s.change(line, question), refused(Problem::NotAllowed), "{other}");
+        }
+        for rights in 0..=255 { assert!(s.hand(line, rights).is_err()) }
+        assert_eq!((s.load(line), s.save(line, NOTHING, b"x")), (Err(Problem::NotAllowed), refused(Problem::NotAllowed)));
+        for question in [Question::Open("2"), Question::List { after: 0, sizes: false }, Question::New("x"), Question::Name { rights: right, name: "2" }] {
+            assert!(matches!(s.ask(line, question), Err(Problem::NotAllowed | Problem::NotAFolder)));
+        }
+    }
+    // Only these, and only one kind at a time.
+    for rights in [READ, READ | REMOVE, MAKE, CHANGE | RENAME, ALL] { assert_eq!(s.name(s.top, "1", rights), Err(Problem::NotAllowed)) }
+    assert_eq!(s.name(s.top, "x", FOLDER | REMOVE), Err(Problem::BadQuestion));
+    assert_eq!((s.name(s.top, "x", REMOVE), s.name(s.top, "1", FOLDER)), (Err(Problem::NotFound), Err(Problem::Exists)));
+    let line = s.name(s.top, "1", RENAME | REMOVE).unwrap();
+    let long = "x".repeat(61);
+    for name in ["", ".", "..", "a/b", "a\0", "caf\u{e9}", "what?", " a", "a\\b", &long] {
+        assert_eq!(s.change(line, Question::Rename(name)), refused(Problem::BadName), "{name:?}");
+        assert!(s.name(s.top, name, FOLDER) == Err(Problem::BadName) && s.name(s.top, name, REMOVE) == Err(Problem::NotFound));
+    }
+    assert_eq!(s.names(), ["1", "2"]);
+    // It ends like any other.
+    s.desk.dropped(line);
+    assert_eq!(s.change(line, Question::Remove), refused(Problem::NotAllowed));
+}
+
+#[test]
+fn nothing_else_is_replaced_or_removed() {
+    let mut s = Service::new();
+    let one = s.name(s.top, "1", RENAME | REMOVE).unwrap();
+    assert_eq!(s.change(one, Question::Rename("2")), refused(Problem::Exists));
+    assert_eq!(s.change(one, Question::Rename("1")), refused(Problem::Exists));
+    // Another got the name since.
+    (s.tree.names[1], s.tree.names[2]) = ("old".into(), "1".into());
+    for question in [Question::Remove, Question::Rename("x")] { assert_eq!(s.change(one, question), refused(Problem::Changed)) }
+    // Something happens between the two questions.
+    s.tree.names[1] = "one".into();
+    let begin = |s: &mut Service, line, question| Draft::decode(&s.ask(line, question).unwrap()).unwrap();
+    let report = |s: &mut Service, line, draft| s.ask(line, Question::Finish { draft, edits: 0 }).unwrap()[65..].to_vec();
+    let not = |why: u8| [&[why][..], &[0; 8]].concat();
+    let (one, new) = (s.name(s.top, "one", RENAME | REMOVE).unwrap(), s.name(s.top, "x", FOLDER).unwrap());
+    let (rename, folder) = (begin(&mut s, one, Question::Rename("x")), begin(&mut s, new, Question::MakeFolder));
+    assert_eq!(s.names(), ["one", "1"], "nothing has changed yet");
+    assert_eq!(report(&mut s, new, folder)[0], 1);
+    assert_eq!(report(&mut s, one, rename), not(3));
+    // A draft is of use only through its own line.
+    let remove = begin(&mut s, one, Question::Remove);
+    assert!(s.ask(new, Question::Finish { draft: remove, edits: 0 }).is_err());
+    assert_eq!(s.names(), ["one", "1", "x"]);
+    // A folder that isn't empty stays, also if that came about meanwhile.
+    let line = s.name(s.top, "x", REMOVE).unwrap();
+    let remove = begin(&mut s, line, Question::Remove);
+    s.tree.full.push(3);
+    assert_eq!(report(&mut s, line, remove), not(2));
+    assert_eq!(s.change(line, Question::Remove), refused(Problem::NotEmpty));
+    assert_eq!(s.names(), ["one", "1", "x"]);
+    s.desk.tidy(&mut |q| s.storing.answer(&mut s.tree, q));
+}
+
+/// Whatever gets lost or fails, it is only said to be done if it is.
+#[test]
+fn names_when_things_go_wrong() {
+    let all = [("new", FOLDER, Question::MakeFolder, &["1", "2", "new"][..]), ("1", RENAME, Question::Rename("x"), &["x", "2"]), ("1", REMOVE, Question::Remove, &["2"])];
+    for (name, right, question, after) in all {
+        for (lost, told) in [
+            (vec![Lost::Question(FINISH)], Row::NotSaved(Reason::NeverBegan)),
+            (vec![Lost::Answer(FINISH)], Row::Saved(1)),
+            (vec![Lost::Garbage(FINISH)], Row::Saved(1)),
+            (vec![Lost::Question(FINISH), Lost::Question(PROBE)], Row::Pending),
+            (vec![Lost::Answer(FINISH), Lost::Answer(PROBE)], Row::Pending),
+        ] {
+            let mut s = Service::new();
+            let line = s.name(s.top, name, right).unwrap();
+            s.lost = lost.clone();
+            assert_eq!(s.change(line, question), Outcome::Told(told), "{lost:?}");
+            s.lost.clear();
+            let is_done = s.names() == after;
+            assert!(is_done || s.names() == ["1", "2"]);
+            match told { Row::Saved(_) => assert!(is_done), Row::NotSaved(_) => assert!(!is_done), _ => {} }
+            // The line knows the new name, even if that was only found out now.
+            let again = s.change(line, if right == RENAME { Question::Rename("y") } else { question });
+            assert_eq!(again == DONE, !is_done || right == RENAME, "{again:?}");
+            assert_eq!(s.names(), if right == RENAME { &["y", "2"][..] } else { after });
+        }
+        for (fails, told) in [
+            (Fails::Recover(Problem::Doubt), refused(Problem::Doubt)),
+            (Fails::Room(Problem::Doubt), refused(Problem::Doubt)),
+            (Fails::Publish, Outcome::Told(Row::Doubt)),
+            (Fails::Prepare(Problem::NoRoom), Outcome::Told(Row::NotSaved(Reason::NoSpace))),
+        ] {
+            let mut s = Service::new();
+            s.tree.lasts = Ok(true);
+            s.again(2, Mark::Clean);
+            let line = s.name(s.top, name, right).unwrap();
+            assert!(s.tree.did.is_empty());
+            s.tree.fails = fails;
+            assert_eq!(s.change(line, question), told, "{fails:?}");
+            assert_eq!(s.names(), ["1", "2"]);
+            s.tree.fails = Fails::Never;
+            if s.mark() == Some(Mark::Doubt) {
+                assert_eq!((s.change(line, question), s.name(s.top, name, right)), (refused(Problem::Doubt), Err(Problem::Doubt)));
+            }
+        }
+        // On a full disk, things can still be deleted and renamed.
+        let mut s = Service::new();
+        s.tree.room = false;
+        let line = s.name(s.top, name, right).unwrap();
+        assert_eq!(s.change(line, question), if right == FOLDER { refused(Problem::NoRoom) } else { DONE });
+        s.tree.lasts = Err(Problem::Unsound);
+        assert!(matches!(s.name(s.top, name, right), Err(Problem::Unsound)));
+    }
 }

@@ -3,7 +3,7 @@
 //!
 //! The new text is kept in memory until all of it is there, and then the `Tree` gets it. Nothing
 //! is written before the barrier of `finish`, unless nothing here lasts anyway.
-use crate::{messages::{draft_bytes, number, size}, saving::{Target, NEW}, tree, Answer, Problem, Tree, NOTHING};
+use crate::{messages::{draft_bytes, number, size}, saving::{Target, NEW}, tree, Answer, Kind, Problem, Tree, NOTHING};
 use alloc::{string::String, vec, vec::Vec};
 use finish::{Draft, Error, Mark, Order, Recovery, Stage, Storage, Ticket};
 
@@ -15,8 +15,8 @@ pub(crate) enum Work<'a> {
     Room { target: Target, length: usize },
     /// Is this name free in this folder?
     Vacant { folder: u64, name: &'a str },
-    /// Keep room for this draft. For a new file, this is its folder and its name.
-    Hold { draft: Draft, length: usize, new: Option<(u64, &'a str)> },
+    /// Keep room for this draft, and what it is for.
+    Hold { draft: Draft, length: usize, target: Target },
     Piece { draft: Draft, offset: usize, bytes: &'a [u8] },
     Forget { draft: Draft },
     Finish(Order),
@@ -51,10 +51,8 @@ impl<'a> Work<'a> {
     pub fn write(&self) -> Vec<u8> {
         let (first, code, rest) = match self {
             Work::Start { birth, mark } => (*birth, 0x21, vec![mark_code(*mark)]),
-            Work::Room { target: Target::File(file), length } => (*file, 0x22, (*length as u64).to_le_bytes().into()),
-            Work::Room { target: Target::New { folder, name }, length } => (*folder, 0x29, [&(*length as u64).to_le_bytes()[..], name.as_bytes()].concat()),
-            Work::Hold { draft, length, new: None } => (*length as u64, 0x23, draft_bytes(*draft).into()),
-            Work::Hold { draft, length, new: Some((folder, name)) } => (*length as u64, 0x2A, [&draft_bytes(*draft)[..], &folder.to_le_bytes(), name.as_bytes()].concat()),
+            Work::Room { target, length } => (*length as u64, 0x22, target.write()),
+            Work::Hold { draft, length, target } => (*length as u64, 0x23, [&draft_bytes(*draft)[..], &target.write()].concat()),
             Work::Vacant { folder, name } => (*folder, 0x2B, name.as_bytes().into()),
             Work::Piece { draft, offset, bytes } => (*offset as u64, 0x24, [&draft_bytes(*draft)[..], bytes].concat()),
             Work::Forget { draft } => (0, 0x25, draft_bytes(*draft).into()),
@@ -77,13 +75,10 @@ impl<'a> Work<'a> {
         let (code, rest) = bytes.get(8..)?.split_first()?;
         Some(match (code, rest) {
             (0x21, [mark]) => Work::Start { birth: first, mark: mark_from_code(*mark)? },
-            (0x22, _) if rest.len() == 8 => Work::Room { target: Target::File(first), length: size(rest, 0)? },
-            (0x23, _) => Work::Hold { draft: Draft::decode(rest).ok()?, length: size(bytes, 0)?, new: None },
-            (0x29, _) => Work::Room { target: Target::New { folder: first, name: text(rest.get(8..)?)?.into() }, length: size(rest, 0)? },
-            (0x2A, _) => {
-                let (draft, place) = rest.split_at_checked(Draft::SIZE)?;
-                let new = (number(place, 0)?, text(place.get(8..)?)?);
-                Work::Hold { draft: Draft::decode(draft).ok()?, length: size(bytes, 0)?, new: Some(new) }
+            (0x22, _) => Work::Room { target: Target::parse(rest)?, length: size(bytes, 0)? },
+            (0x23, _) => {
+                let (draft, target) = rest.split_at_checked(Draft::SIZE)?;
+                Work::Hold { draft: Draft::decode(draft).ok()?, length: size(bytes, 0)?, target: Target::parse(target)? }
             }
             (0x2B, _) => Work::Vacant { folder: first, name: text(rest)? },
             (0x24, _) => {
@@ -102,9 +97,83 @@ fn text(bytes: &[u8]) -> Option<&str> {
     core::str::from_utf8(bytes).ok()
 }
 
-struct Held { draft: Draft, length: usize, bytes: Vec<u8>, new: Option<(u64, String)> }
-/// As the version of a new file: something has its name.
+impl Target {
+    /// What it is, the file or folder, the number of what has the name, the length of the name, and then
+    /// the name and the new one.
+    fn write(&self) -> Vec<u8> {
+        let (code, place, id, name, to) = match self {
+            Target::File(file) => (0, file, 0, "", ""),
+            Target::New { folder, name } => (1, folder, 0, name.as_str(), ""),
+            Target::Folder { folder, name } => (2, folder, 0, name.as_str(), ""),
+            Target::Rename { folder, name, id, to } => (3, folder, *id, name.as_str(), to.as_str()),
+            Target::Remove { folder, name, id } => (4, folder, *id, name.as_str(), ""),
+        };
+        [&[code][..], &place.to_le_bytes(), &id.to_le_bytes(), &(name.len() as u64).to_le_bytes(), name.as_bytes(), to.as_bytes()].concat()
+    }
+    fn parse(bytes: &[u8]) -> Option<Target> {
+        let (code, rest) = bytes.split_first()?;
+        let (folder, id, length) = (number(rest, 0)?, number(rest, 8)?, size(rest, 16)?);
+        let (name, to) = rest.get(24..)?.split_at_checked(length)?;
+        let (name, to) = (String::from(text(name)?), String::from(text(to)?));
+        Some(match code {
+            0 => Target::File(folder),
+            1 => Target::New { folder, name },
+            2 => Target::Folder { folder, name },
+            3 => Target::Rename { folder, name, id, to },
+            4 => Target::Remove { folder, name, id },
+            _ => return None,
+        })
+    }
+    /// What `finish` calls it.
+    fn file(&self) -> u64 {
+        if let Target::File(file) = self { *file } else { NEW }
+    }
+    /// The version of a file. For all others `NOTHING`, if the folder still is as it has to be, or
+    /// `TAKEN`. The error is for what can't be done at all.
+    fn version(&self, tree: &mut impl Tree) -> Result<u64, Problem> {
+        let is_free = match self {
+            Target::File(file) => return tree.revision(*file),
+            Target::New { folder, name } | Target::Folder { folder, name } => tree.vacant(*folder, name)?,
+            Target::Rename { folder, name, id, to } => {
+                is_still(tree, *folder, name, *id)?;
+                tree.vacant(*folder, to)?
+            }
+            Target::Remove { folder, name, id } => {
+                is_still(tree, *folder, name, *id)?;
+                if tree.about(*id)?.kind == Kind::Folder {
+                    let mut is_empty = true;
+                    tree.list(*id, 0, &mut |_, _| {
+                        is_empty = false;
+                        false
+                    })?;
+                    if !is_empty {
+                        return Err(Problem::NotEmpty);
+                    }
+                }
+                true
+            }
+        };
+        Ok(if is_free { NOTHING } else { TAKEN })
+    }
+}
+/// Nothing else may have got this name since somebody named it.
+fn is_still(tree: &mut impl Tree, folder: u64, name: &str, id: u64) -> Result<(), Problem> {
+    // This one also says so if nothing can be changed here.
+    if tree.vacant(folder, name)? {
+        return Err(Problem::NotFound);
+    }
+    if tree.find(folder, name)? != id {
+        return Err(Problem::Changed);
+    }
+    Ok(())
+}
+
+struct Held { draft: Draft, length: usize, bytes: Vec<u8>, target: Target }
+/// As the version of something new: something has its name.
 const TAKEN: u64 = 1;
+/// The version of a folder after a change of names. `finish` needs one that isn't `NOTHING`, and nobody
+/// else looks at it.
+const DONE: u64 = 1;
 
 /// The texts that aren't saved yet, and what became of the last one that was.
 #[derive(Default)]
@@ -112,7 +181,7 @@ pub struct Storing {
     /// None until the desk begins.
     storage: Option<Storage>,
     held: Vec<Held>,
-    /// The number of the file that was made last, and by which save.
+    /// The number of what was made last, and by which save.
     made: Option<(Ticket, u64)>,
 }
 impl Storing {
@@ -178,32 +247,31 @@ impl Storing {
                 if self.storage.as_ref().is_none_or(|s| s.stage() != Stage::Ready) {
                     return Err(Problem::Doubt);
                 }
-                let revision = match &target {
-                    Target::File(file) => tree.revision(*file)?,
-                    Target::New { folder, name } => version(tree.vacant(*folder, name)?),
-                };
+                let revision = target.version(tree)?;
                 // Nothing is done for what can't be saved anyway.
-                if revision == TAKEN && matches!(target, Target::New { .. }) {
+                if revision == TAKEN && target.file() == NEW {
                     return Err(Problem::Exists);
                 }
                 let mut room = length <= finish::MAX_BYTES && Vec::<u8>::new().try_reserve_exact(length).is_ok();
                 if room {
                     let answer = match target {
                         Target::File(file) => tree.room(file, length),
-                        Target::New { folder, .. } => tree.room_for_new(folder, length),
+                        Target::New { folder, .. } | Target::Folder { folder, .. } => tree.room_for_new(folder, length),
+                        // These need next to nothing, and a full disk is where people have to delete.
+                        Target::Rename { folder, .. } | Target::Remove { folder, .. } => tree.room_for_new(folder, 0).map(|_| true),
                     };
                     room = answer.map_err(|problem| if problem == Problem::Doubt { self.doubt() } else { problem })?;
                 }
                 return Ok([&[0][..], &revision.to_le_bytes(), &[room as u8]].concat());
             }
             Work::Vacant { folder, name } => return Ok(vec![0, tree.vacant(folder, name)? as u8]),
-            Work::Hold { draft, length, new } => {
+            Work::Hold { draft, length, target } => {
                 let mut bytes = Vec::new();
                 if length > finish::MAX_BYTES || self.held.len() >= 2 * finish::DRAFTS || bytes.try_reserve_exact(length).is_err() {
                     return Err(Problem::NoRoom);
                 }
                 self.held.retain(|h| h.draft != draft);
-                self.held.push(Held { draft, length, bytes, new: new.map(|(folder, name)| (folder, name.into())) });
+                self.held.push(Held { draft, length, bytes, target });
             }
             Work::Piece { draft, offset, bytes } => {
                 let held = self.held.iter_mut().find(|h| h.draft == draft).ok_or(Problem::BadQuestion)?;
@@ -223,20 +291,20 @@ impl Storing {
         let (ticket, save) = (order.ticket(), order.save());
         let whole = self.held.iter().position(|h| h.draft == order.draft() && h.bytes.len() == save.bytes);
         // Without all of it, or without the file, nothing may begin.
-        let Some(at) = whole.filter(|at| self.held[*at].new.is_some() == (save.file == NEW)) else { return self.probe(ticket) };
-        let now = match &self.held[at].new {
-            None => tree.revision(save.file),
-            Some((folder, name)) => tree.vacant(*folder, name).map(version),
-        };
-        let Ok(revision) = now else { return self.probe(ticket) };
+        let Some(at) = whole.filter(|at| self.held[*at].target.file() == save.file) else { return self.probe(ticket) };
+        let Ok(revision) = self.held[at].target.version(tree) else { return self.probe(ticket) };
         let storage = self.storage.as_mut().ok_or(Problem::BadQuestion)?;
         if let Some(answer) = storage.accept(order, revision)? {
             return say(answer, 0);
         }
-        let Held { bytes, new, .. } = self.held.swap_remove(at);
-        let prepared = match &new {
-            None => tree.prepare(save.file, bytes).map(|()| save.file),
-            Some((folder, name)) => tree.prepare_new(*folder, name, bytes),
+        let Held { bytes, target, .. } = self.held.swap_remove(at);
+        // The number of the file or folder, if there is one to tell.
+        let prepared = match &target {
+            Target::File(file) => tree.prepare(*file, bytes).map(|()| *file),
+            Target::New { folder, name } => tree.prepare_new(*folder, name, bytes),
+            Target::Folder { folder, name } => tree.prepare_folder(*folder, name),
+            Target::Rename { folder, name, to, .. } => tree.prepare_rename(*folder, name, to).map(|()| 0),
+            Target::Remove { folder, name, .. } => tree.prepare_remove(*folder, name).map(|()| 0),
         };
         let file = match prepared {
             Ok(file) => file,
@@ -245,10 +313,13 @@ impl Storing {
             Err(_) => return say(storage.refuse(ticket)?, 0),
         };
         storage.publish(ticket)?;
-        let confirmed = tree.publish(file).ok().and_then(|revision| storage.confirm(ticket, revision).ok());
-        match confirmed {
+        let published = match target {
+            Target::File(_) | Target::New { .. } => tree.publish(file),
+            _ => tree.publish_names().map(|()| DONE),
+        };
+        match published.ok().and_then(|revision| storage.confirm(ticket, revision).ok()) {
             Some(answer) => {
-                let made = if new.is_some() { file } else { 0 };
+                let made = if save.file == NEW { file } else { 0 };
                 self.made = Some((ticket, made));
                 say(answer, made)
             }
@@ -267,11 +338,7 @@ impl Storing {
         }
     }
 }
-/// The version of a new file, for `finish`.
-fn version(is_vacant: bool) -> u64 {
-    if is_vacant { NOTHING } else { TAKEN }
-}
-/// `made` is the number of the file, if one was made.
+/// `made` is the number of the file or folder, if one was made.
 fn say(answer: finish::Answer, made: u64) -> Result<Vec<u8>, Problem> {
     let mut out = vec![0; 1 + finish::Answer::SIZE];
     answer.encode(&mut out[1..]).map_err(|_: Error| Problem::Doubt)?;

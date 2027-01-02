@@ -12,7 +12,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 
 ### Not yet — and known weak spots
 
-- **Little saving to disk:** With a build that includes LCHFS, `edit` can save over a text file on your disk, and make new ones. Making folders, renaming and deleting don't work yet. Built-in sample files that you change are back as they were when Cairn restarts. Notes live only in memory until you turn Cairn off. This is new and was tried only in a virtual machine, so use a disk with copies of your files and not the files themselves.
+- **Little saving to disk:** With a build that includes LCHFS, `edit` can save over a text file on your disk, and make new ones. You can also make folders, rename and delete. Nothing can be moved to another folder yet, and what you delete can't be brought back. Built-in sample files that you change are back as they were when Cairn restarts. Notes live only in memory until you turn Cairn off. This is new and was tried only in a virtual machine, so use a disk with copies of your files and not the files themselves.
 - **No real PC yet:** It has never run on a real PC. There is no USB keyboard driver (it needs a PS/2-style keyboard, or a serial port in Hyper-V) and only the UK keyboard layout works.
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
@@ -116,6 +116,9 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 - **`files`** — shows what is inside a folder (names, sizes, and types, up to 5,000 entries or 1 MB of names). It cannot open any file. Examples: `files`, `files Photos`
 - **`show`** — displays a plain text file a page at a time. Refuses non-text files and shows letters that Cairn doesn't have as `?`. Example: `show Letters/hello.txt`
 - **`edit`** — changes a text file, up to 1 MB, or makes a new one. `Ctrl+S` saves. `Ctrl+N` asks for a name and saves the text as a new file in the same folder, and you go on in that one. If something there has the name already, nothing is replaced, and you can try another. To start a new file, give a name that nothing has. It isn't there until you save. On an LCHFS disk, what you save is there for good once Cairn says `Saved.`. With the built-in sample files, it is there until Cairn restarts or you stop `samples` or `desk`. Type, move with the arrow keys, `Home`, `End`, `Page Up` and `Page Down`, undo with `Ctrl+Z` and redo with `Ctrl+Y`. `Ctrl+Q` leaves, and asks first if something isn't saved. `Ctrl+C` stops at once, without saving. Without a name, it opens a practice text and keeps nothing. Examples: `edit Letters/hello.txt`, `edit Letters/new.txt`, `edit`
+- **`newfolder`** — makes a folder. If something there has the name already, nothing happens. Example: `newfolder Photos/Summer`
+- **`rename`** — gives a file or folder another name, and asks you for it. It stays in the same folder. `Up` shows the old name so that you can change it, and `Enter` alone changes nothing. If something there has the new name already, nothing is replaced, and you can try another. Example: `rename Photos/cat.jpg`
+- **`delete`** — deletes a file, a link (not what it leads to) or an empty folder. Cairn asks first, every time. **What you delete can't be brought back.** Example: `delete Photos/cat.jpg`
 - **`about`** — shows whether something is a file, folder, or link, its size, its change date (Greenwich time), and where a link leads, without reading the file. Examples: `about Photos/cat.jpg`, `about Photos/best`
 - **`check`** — reads every file inside a folder (up to 36 levels deep, 10,000 folders, 64 GB per file). It prints a line for each file with a **checksum** (a number calculated from the file's bytes, which you can compare with a copy elsewhere). The last lines say whether everything could be read. Examples: `check Letters`, `check /`. With the sample files, `check /` is meant to end with red lines: one file there is damaged on purpose, and one folder contains itself. On a large disk, check one folder at a time, since you can't scroll back.
 - **`note`** — keeps up to 500 short notes (1 to 1,000 characters each) in memory using the `notebook` service. Notes disappear when Cairn restarts or you run `stop notebook`. Examples: `note buy milk`, `note`, `note remove 1`
@@ -124,7 +127,7 @@ Cairn goes by where a key is on a British keyboard, not by what is printed on it
 
 Background services (`desk`, `samples` or `library`, `notebook`, `disk`) start automatically when needed. Typing their name tells you: `NAME works for other apps. It starts by itself when one needs it.`
 
-**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop` (also as `snoop-names`, `snoop-file`, `snoop-change` and `snoop-about`), `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
+**Test apps:** `breakout`, `rogue`, `family`, `cousin`, `snoop` (also as `snoop-names`, `snoop-file`, `snoop-change`, `snoop-newfolder`, `snoop-rename`, `snoop-delete` and `snoop-about`), `fence`, and `pest` are built-in security tests that try to break the rules — **nobody should start `rogue` with a disk that matters.**
 
 ---
 
@@ -160,6 +163,7 @@ If you built Cairn from its own source code alone, it always shows its built-in 
 - **`files`** can list one folder's names, sizes, and dates — it cannot open any file.
 - **`show`** can read only the one file you named.
 - **`edit`** can read and change only the one file you named, and make new files in the same folder. It can't see what else is there, or replace it. It can find out whether a name is taken. Nothing changes before you press `Ctrl+S`, or `Enter` after `Ctrl+N`.
+- **`newfolder`**, **`rename`** and **`delete`** can each do only that one thing, and only with the name that you typed. They can't read anything or see what else is there. `rename` can find out whether a name is taken. `delete` starts only after you said yes.
 - **`check`** can read inside the folder you named (downward only).
 - **No climbing up, no following links:** An app cannot leave its folder, and Cairn never follows symbolic links (`Cairn doesn't follow links`).
 - **Permissions end with the app:** When a foreground app finishes, its file connections are closed. For background apps (or if the file service is busy), permissions are taken back at your next command.
@@ -185,7 +189,9 @@ If you built Cairn from its own source code alone, it always shows its built-in 
 | `This disk is encrypted, and Cairn can't unlock it yet. Nothing on it was changed.` | Encrypted LCHFS disks are not supported yet. |
 | `I can't read this kind of disk...` | The drive works, but it is empty, or its files are in a form that Cairn doesn't know. Only LCHFS disks can be read, and only by a build that includes LCHFS. |
 | `part of your disk is damaged or couldn't be read, so nothing on it is changed` | `edit` doesn't open files on such a disk, so that saving can't make it worse. You can still read what is intact with `show`. |
-| `a new file can't have that name` | New names have up to 60 plain letters, digits and signs, without `?`, `/`, `\` or `"`, and without spaces at the ends or two in a row. Otherwise it could look like another name, or couldn't be typed. |
+| `a new file can't have that name`, `a new folder can't have that name` | New names have up to 60 plain letters, digits and signs, without `?`, `/`, `\` or `"`, and without spaces at the ends or two in a row. Otherwise it could look like another name, or couldn't be typed. |
+| `There is something in X, and only an empty folder can be deleted.` | Delete what is in it first, one thing at a time. |
+| `It is not certain that this was done.` | The drive failed, or a service stopped, while a name was changed. It was done or not, and never half. Restart Cairn and look. |
 | `Not saved: it was changed. Try Ctrl+N.` | Something else saved that file while you had it open. `Ctrl+N` keeps your text under a new name. |
 | `saving went wrong earlier, so nothing more is saved` | The drive failed in the middle of a save, or a service was stopped then. The file is the old or the new one, never a mixture. Restart Cairn, and look at the file before you go on. |
 | `... I found no disk drive that I can use.` | Cairn sees no drive of a kind that it supports. In QEMU, add the two disk lines from section 2 and keep `-device intel-iommu,intremap=on`. In Hyper-V, disks don't work yet. |

@@ -1,4 +1,4 @@
-//! Finds the file or folder that you name, and hands an app a line to it, and to nothing else.
+//! Finds the file or folder that you name, and hands an app a line to it, or to its name, and to nothing else.
 use super::*;
 use files::{may_make, Kind, LONGEST_SHOWN};
 
@@ -11,8 +11,10 @@ struct Target {
     unsure: Option<Problem>,
     /// The folder that it is in. None means the top.
     folder: Option<Place>,
-    /// Nothing has this name there, but a new file can get it.
+    /// Nothing has this name there, but something new can get it.
     new: Option<New>,
+    /// What it is called there, which isn't always what was typed.
+    name: String,
 }
 struct New {
     name: String,
@@ -36,12 +38,18 @@ impl Shell {
         let screen = self.screen;
         let whole = matches!(takes, Takes::File | Takes::Change | Takes::Folder);
         let one = matches!(takes, Takes::File | Takes::Change);
-        let what = if one { "file" } else { "folder" };
+        let what = if one { "file" } else if takes.is_name() && takes != Takes::NewFolder { "file or folder" } else { "folder" };
         let quoted = typed.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
         let path = match parts(quoted.unwrap_or(typed)) {
             Ok(path) => path,
             Err(why) => return none(say!(screen, "{why}")),
         };
+        if takes == Takes::NewFolder && path.is_empty() {
+            return none(say!(screen, "Say what the folder is to be called, such as {ACCENT}{app} Photos/Summer{PLAIN}"));
+        }
+        if takes.is_name() && path.is_empty() {
+            return none(say!(screen, "Say which {what}, such as {ACCENT}{app} Photos/cat.jpg{PLAIN}. {ACCENT}files{PLAIN} shows what there is."));
+        }
         // Naming nothing isn't naming everything.
         if typed.is_empty() && whole {
             say!(screen, "Say which {what}, such as {ACCENT}{app} Photos{}{PLAIN}. {ACCENT}files{PLAIN} shows what there is.", if one { "/cat.jpg" } else { "" });
@@ -61,7 +69,11 @@ impl Shell {
                 let with_them = if quoted.is_some() && !path.is_empty() { Some(look(&screen, &top, first)?) } else { None };
                 let as_it_is = with_them.as_ref().is_some_and(|l| matches!(l.found, Found::One(_) | Found::Several(_)));
                 let path = if as_it_is { parts(typed).unwrap_or_default() } else { path.clone() };
-                let mut found = find(&screen, &top, &path, takes == Takes::Change)?;
+                let mut found = find(&screen, &top, &path, match takes {
+                    Takes::Change => Some("file"),
+                    Takes::NewFolder => Some("folder"),
+                    _ => None,
+                })?;
                 // It may be there with them, in the part that can't be read.
                 if let (Some(found), Some(l), false) = (&mut found, with_them, as_it_is) {
                     found.unsure = reason(found.unsure, l.lost);
@@ -80,26 +92,34 @@ impl Shell {
                 Err(trouble) => return none(say!(screen, "{BAD}I can't look for it: {}.{PLAIN}", why(trouble))),
             };
             let name = typed;
+            if takes == Takes::NewFolder && found.new.is_none() {
+                return none(say!(screen, "There is something called {name} already. {ACCENT}about {name}{PLAIN} says what it is."));
+            }
             if let Some(problem) = found.unsure {
                 if !self.confirm(&format!("{BAD}Part of the folder can't be read, so there may be others that look like {name}: {}.{PLAIN} Take the one that I found?", problem.meaning())) {
                     return None;
                 }
             }
             if let Some(New { name: new, but }) = found.new.as_ref().filter(|new| !new.but.is_empty()) {
-                if !self.confirm(&format!("There is no {name}, {but}. Make a new file called {ACCENT}{new}{PLAIN}?")) {
+                if !self.confirm(&format!("There is no {name}, {but}. Make a new {} called {ACCENT}{new}{PLAIN}?", if one { "file" } else { "folder" })) {
                     return None;
                 }
             }
             match (takes, found.kind) {
                 _ if found.new.is_some() => {}
-                (Takes::About, _) | (Takes::File | Takes::Change, Kind::File) | (Takes::Folder | Takes::Names, Kind::Folder) => {}
+                (Takes::About | Takes::Rename | Takes::Delete, _) | (Takes::File | Takes::Change, Kind::File) | (Takes::Folder | Takes::Names, Kind::Folder) => {}
                 (_, Kind::Folder) => return none(say!(screen, "{name} is a folder. To see what is in it: {ACCENT}files {name}{PLAIN}")),
                 (_, Kind::File) => return none(say!(screen, "{name} is a file, not a folder. To see what it is: {ACCENT}about {name}{PLAIN}")),
                 (_, Kind::Link) => return none(say!(screen, "{name} is a link, and Cairn doesn't follow links. It leads to {}", clean(&found.target))),
                 (_, Kind::Other) => return none(say!(screen, "{name} is something that Cairn has no use for.")),
             }
             let folder = found.folder.as_ref().unwrap_or(&top);
+            if takes == Takes::Delete && !self.may_delete(name, &found) {
+                return None;
+            }
             let given = match &found.new {
+                // The line is to a name, and not to what has it.
+                _ if takes.is_name() => folder.name(found.new.as_ref().map_or(&found.name, |new| &new.name), takes.rights()),
                 Some(new) => folder.new_file(&new.name),
                 None => found.place.as_ref().unwrap_or(&top).hand(takes.rights()),
             };
@@ -122,6 +142,25 @@ impl Shell {
                 Err(trouble) => none(say!(screen, "{BAD}I can't open it: {}.{PLAIN}", why(trouble))),
             };
         }
+    }
+
+    /// The question comes from here and not from the app, which could do without it.
+    fn may_delete(&self, name: &str, found: &Target) -> bool {
+        let screen = self.screen;
+        let more = match found.kind {
+            Kind::Folder => {
+                let part = found.place.as_ref().and_then(|folder| folder.part(0, false).ok());
+                if part.as_ref().is_some_and(|part| !part.entries.is_empty() || part.left_out > 0) {
+                    say!(screen, "There is something in {name}, and only an empty folder can be deleted. To see what it is: {ACCENT}files {name}{PLAIN}");
+                    return false;
+                }
+                // If it can't all be read, nobody knows. It isn't deleted then, whatever the answer is.
+                if part.is_some_and(|part| part.next == 0 && part.lost.is_none()) { " It is an empty folder." } else { " It is a folder." }
+            }
+            Kind::Link => " It is a link, and what it leads to stays.",
+            _ => "",
+        };
+        self.confirm(&format!("Delete {ACCENT}{name}{PLAIN}?{more} It can't be brought back."))
     }
 
     /// A line to all files, which stays here. None if there are none, which has been said.
@@ -226,12 +265,12 @@ fn look(screen: &Screen, folder: &Place, typed: &str) -> Result<Looked, Trouble>
     Ok(Looked { found: finder.done(), lost, left_out })
 }
 
-/// Follow a path from the top. Whatever goes wrong with a name is said here. If `or_new`, the last
-/// one may be missing.
-fn find(screen: &Screen, top: &Place, path: &[&str], or_new: bool) -> Result<Option<Target>, Trouble> {
+/// Follow a path from the top. Whatever goes wrong with a name is said here. With `or_new`, the last
+/// one may be missing, and that is what would be made.
+fn find(screen: &Screen, top: &Place, path: &[&str], or_new: Option<&str>) -> Result<Option<Target>, Trouble> {
     let (mut place, mut before_it): (Option<Place>, Option<Place>) = (None, None);
     let mut kind = Kind::Folder;
-    let (mut so_far, mut unsure) = (String::new(), None);
+    let (mut so_far, mut unsure, mut last) = (String::new(), None, String::new());
     for (i, typed) in path.iter().enumerate() {
         // What to type is always the whole path.
         let up_to = if so_far.is_empty() { String::new() } else { format!("{so_far}/") };
@@ -253,9 +292,9 @@ fn find(screen: &Screen, top: &Place, path: &[&str], or_new: bool) -> Result<Opt
             Found::None(_) if let Some(problem) = lost => return Ok(none(say!(screen, "{BAD}I can't find {typed} {before}, but part of that folder can't be read: {}.{PLAIN}", problem.meaning()))),
             Found::Several(n) => return Ok(none(say!(screen, "{n} things {before} look like {typed}. Say which: {ACCENT}{up_to}{typed}  #1{PLAIN} to {ACCENT}{up_to}{typed}  #{n}{PLAIN}"))),
             // A `\` is taken for a `/` that was meant, below.
-            Found::None(guess) if or_new && i + 1 == path.len() && !typed.contains('\\') => {
+            Found::None(guess) if let Some(what) = or_new.filter(|_| i + 1 == path.len() && !typed.contains('\\')) => {
                 if !may_make(typed) {
-                    return Ok(none(say!(screen, "There is no {typed} {before}, and a new file can't have that name. It can have up to {LONGEST_SHOWN} plain letters, digits and signs, but none of {ACCENT}? / \\ \"{PLAIN}{or}")));
+                    return Ok(none(say!(screen, "There is no {typed} {before}, and a new {what} can't have that name. It can have up to {LONGEST_SHOWN} plain letters, digits and signs, but none of {ACCENT}? / \\ \"{PLAIN}{or}")));
                 }
                 let but = match (guess, left_out) {
                     (Some(guess), _) => format!("but there is {ACCENT}{up_to}{guess}{PLAIN}"),
@@ -263,7 +302,7 @@ fn find(screen: &Screen, top: &Place, path: &[&str], or_new: bool) -> Result<Opt
                     (None, _) => "but something there has a name that Cairn can't use".into(),
                 };
                 let new = Some(New { name: (*typed).into(), but });
-                return Ok(Some(Target { place: None, kind: Kind::File, target: String::new(), unsure: None, folder: place, new }));
+                return Ok(Some(Target { place: None, kind: if what == "file" { Kind::File } else { Kind::Folder }, target: String::new(), unsure: None, folder: place, new, name: String::new() }));
             }
             Found::None(Some(guess)) => return Ok(none(say!(screen, "There is no {typed} {before}. Did you mean {ACCENT}{up_to}{guess}{PLAIN}?{or}"))),
             // As people know it from elsewhere.
@@ -279,6 +318,7 @@ fn find(screen: &Screen, top: &Place, path: &[&str], or_new: bool) -> Result<Opt
             other => other?,
         };
         before_it = place.replace(next);
+        last = name;
         kind = about.kind;
         so_far = if so_far.is_empty() { (*typed).into() } else { format!("{so_far}/{typed}") };
     }
@@ -286,5 +326,5 @@ fn find(screen: &Screen, top: &Place, path: &[&str], or_new: bool) -> Result<Opt
         Some(link) if kind == Kind::Link => link.about()?.1,
         _ => String::new(),
     };
-    Ok(Some(Target { place, kind, target, unsure, folder: before_it, new: None }))
+    Ok(Some(Target { place, kind, target, unsure, folder: before_it, new: None, name: last }))
 }

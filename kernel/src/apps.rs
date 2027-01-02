@@ -30,6 +30,8 @@ macro_rules! app {
 }
 pub const SHELL: App = app!("shell", "The command prompt", [Screen, Keyboard, Clock, Launcher, Monitor, Power]);
 const FAMILY: App = app!("family", "", [Screen]);
+/// Each of the three gets a line to one name, and that is good for one thing only.
+const NAMING: App = app!("naming", "", [Screen, Keyboard]);
 const SNOOP: App = app!("snoop", "Is given a folder, and tries to get at other files", [Screen], "", ["files", "tree", "notes", "stash"]);
 /// Who has the files. LCHFS is a project of its own, which build.sh adds if it is told where it is.
 #[cfg(feature = "lchfs")]
@@ -43,6 +45,9 @@ pub const APPS: &[App] = &[
     App { takes: "names", ..app!("files", "Shows what is in a folder: files Photos", [Screen, Keyboard]) },
     App { takes: "file", ..app!("show", "Shows a text: show Letters/hello.txt", [Screen, Keyboard]) },
     App { takes: "change", ..app!("edit", "Changes a text or makes a new one: edit Letters/hello.txt, or alone to practise", [Screen, Keyboard], "", ["beside"]) },
+    App { name: "newfolder", about: "Makes a folder: newfolder Photos/Summer", takes: "newfolder", ..NAMING },
+    App { name: "rename", about: "Gives a file or folder another name: rename Photos/cat.jpg", takes: "rename", ..NAMING },
+    App { name: "delete", about: "Deletes a file or an empty folder: delete Photos/cat.jpg", takes: "delete", ..NAMING },
     App { takes: "about", ..app!("about", "Says what a file is, how large, and how old", [Screen]) },
     App { takes: "folder", ..app!("check", "Reads everything in a folder, to see that it can be read", [Screen]) },
     FILES,
@@ -60,6 +65,9 @@ pub const APPS: &[App] = &[
     App { name: "snoop-names", about: "The same with only the names in a folder", takes: "names", uses: &[], ..SNOOP },
     App { name: "snoop-file", about: "The same with only one file", takes: "file", uses: &[], ..SNOOP },
     App { name: "snoop-change", about: "The same with one file that it may change", takes: "change", uses: &["beside"], ..SNOOP },
+    App { name: "snoop-newfolder", about: "The same with only the name of a new folder", takes: "newfolder", uses: &[], ..SNOOP },
+    App { name: "snoop-rename", about: "The same with only the right to rename something", takes: "rename", uses: &[], ..SNOOP },
+    App { name: "snoop-delete", about: "The same with only the right to delete something", takes: "delete", uses: &[], ..SNOOP },
     App { name: "snoop-about", about: "The same with only the size and date of something", takes: "about", uses: &[], ..SNOOP },
     app!("fence", "Keeps what snoop passes on, to check that it is of no use", [], "stash", ["tree"]),
     app!("pest", "Misuses a service, to check that it copes", [Screen], "", ["notes"]),

@@ -25,7 +25,7 @@ struct Service {
     ready: bool,
 }
 
-/// An app in the background, and what it was handed.
+/// An app in the background, and what it was handed. `changes` is whether it may change something on the disk.
 struct Background { name: String, running: Running, handed: Vec<Handed>, changes: bool }
 
 /// A line that an app was given, to files or to another service. When the app ends, it is
@@ -201,7 +201,7 @@ impl Shell {
         let _ = self.take_back();
     }
     /// Start an app. What it was given goes into `handed`, also if it comes to nothing. The last
-    /// part is whether it can change a file.
+    /// part is whether it can change something on the disk.
     fn begin(&mut self, line: &str, background: bool, handed: &mut Vec<Handed>) -> Option<(String, Running, bool)> {
         let screen = self.screen;
         let name = line.split(' ').next().unwrap_or("").to_ascii_lowercase();
@@ -266,7 +266,7 @@ impl Shell {
         if background {
             say!(screen, "{GOOD}{name} is running in the background.{PLAIN}");
         }
-        let changes = app.takes == Some(Takes::Change) && place.is_some();
+        let changes = app.takes.is_some_and(Takes::changes) && place.is_some();
         Some((name, running, changes))
     }
 

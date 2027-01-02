@@ -63,7 +63,8 @@ fn try_to(tree: &mut impl Tree, question: &[u8]) -> Result<Vec<u8>, Problem> {
             out.truncate(1 + VERSION + got.min(length));
         }
         // These are the desk's business, and what it then wants has questions of its own.
-        Question::Hand { .. } | Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } | Question::New(_) => return Err(Problem::BadQuestion),
+        Question::Hand { .. } | Question::Begin { .. } | Question::Piece { .. } | Question::Finish { .. } | Question::New(_)
+        | Question::Name { .. } | Question::MakeFolder | Question::Rename(_) | Question::Remove => return Err(Problem::BadQuestion),
     }
     Ok(out)
 }
