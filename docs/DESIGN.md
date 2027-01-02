@@ -174,9 +174,12 @@ A turn lasts for 10 ms. The rules are in `kernel/src/turns.rs`.
 A device can read and write memory by itself, so whoever controls one could control
 everything. Cairn uses the PC's **IOMMU**, which gives devices page tables of their own.
 
-- With a drive that Cairn can use, no device it covers may touch any memory or raise any
-  interrupt from the start. Without one, the IOMMU stays as the firmware left it: on a real PC,
-  the chip that shows the picture or the firmware's USB keyboard may rest on it.
+- From the start, no device may touch any memory or raise any interrupt, whether there is a drive
+  for Cairn or not. A PC can have several IOMMUs, each for some of its devices, and all are switched on.
+- The exception is memory that the firmware says a device still needs, such as that of the chip
+  that shows the picture. That device reaches this and nothing else, nobody else gets that memory, and
+  no driver gets that device. If Cairn itself lies there, the firmware is wrong, and the device gets nothing.
+- `status` says whether all devices are held back, only some, or none.
 - A driver is a container that holds the device in a slot. It can use its registers,
   and can share its own pages with it. The device sees those pages and nothing else.
 - **What a device put into shared memory can only be copied out, once for each answer.** It could

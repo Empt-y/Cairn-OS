@@ -589,6 +589,10 @@ impl Monitor {
     pub fn memory(&self) -> [u64; 3] {
         [0, 1, 2].map(|n| ask_kernel(call::MEMORY, [self.0, n]).unwrap_or(0))
     }
+    /// How many devices can't reach memory that isn't theirs: 0 = none, 1 = some, 2 = all.
+    pub fn devices_held(&self) -> u64 {
+        ask_kernel(call::MEMORY, [self.0, 3]).unwrap_or(0)
+    }
 }
 impl Power {
     pub fn off(&self) {

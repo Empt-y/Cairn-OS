@@ -44,9 +44,16 @@ own set-up: **Secure Boot and BitLocker**.
 
 - **The screen stays black, or nothing reacts:** hold the power button for ten seconds. That also
   goes for `off`, if it shows an error instead. Nothing can be lost by it.
-- **Small blocks at the top left** show how far the start got. Up to five are orange, one for each
+- **Small blocks at the top left** show how far the start got. Up to six are orange, one for each
   step, and a red one is a step that failed. When Cairn stops later, the screen says why. In both
   cases a photo helps most.
+- **The picture goes dark after the sixth block**, or soon after: then the firmware may not have said that the
+  graphics chip still needs memory, and Cairn cut it off. Switch *VT-d* off in the firmware's settings (also
+  called *Intel Virtualization Technology for Directed I/O*), and try again. Cairn then starts without
+  holding devices back, and `status` says so. Switch it on again afterwards, since Windows may use it.
+  This is less likely when the screen hangs on a graphics card of its own, such as Nvidia's: the picture should
+  then lie in the card's memory, which the IOMMU doesn't touch. In many laptops with such a card, the built-in screen
+  still hangs on Intel's graphics chip. Neither has been tried.
 - **The PC restarts by itself:** go to the firmware's settings at once, as below, before Windows
   starts.
 
@@ -63,5 +70,7 @@ is on, and try again, or type in the key.
 
 - Whether the picture, the keyboard, the clock's speed and switching off work outside of
   emulators.
-- **Devices aren't held back.** Cairn confines them only if there is a drive for it to use, since
-  on a real PC the firmware may still need some. So don't plug in devices that you don't trust.
+- **Whether devices are held back.** On a PC with Intel's VT-d, Cairn lets devices reach only the memory
+  that the firmware says they need. This was only tried in QEMU, with a table like that of a real PC.
+  The last line of `status` says how it went. Please note it down. With AMD's IOMMU, or none, devices aren't held
+  back, so don't plug in any that you don't trust.

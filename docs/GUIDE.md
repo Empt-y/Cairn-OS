@@ -17,7 +17,7 @@ Every app runs in its own **container** — a closed box with its own memory and
 - **Text only:** It is a text screen, not windows. It has the letters of most European languages, also Greek and Cyrillic. Others, such as Chinese, Arabic and emoji, appear as `?`. You can type plain English letters only so far.
 - **Other limits:** One processor only. Apps are built into the system and unsigned. No networking. Cairn needs about 80 MB of memory to start.
 - **Safety limits today:**
-  - Without a drive that Cairn can use, devices are not held back from memory. Only one Intel IOMMU (the hardware that restricts device memory access) is supported, not AMD's. Under QEMU 8.2, a rogue driver can still reset the machine.
+  - Devices are held back from memory only on PCs with an Intel IOMMU (the hardware that restricts device memory access), not with AMD's. `status` says whether they are. Under QEMU 8.2, a rogue driver can still reset the machine.
   - Any app that can write to the screen can imitate Cairn's own messages, or keep writing after being started in the background.
   - A serious bug in the kernel could switch off memory protection (a small guard beneath the kernel is planned, not built yet). There is no defence against processor side channels such as Meltdown or Spectre.
   - When a background app ends (or when the file service is busy), its file permissions are taken back at your next command, not at once. An app given a folder can keep what it already read.
@@ -97,7 +97,7 @@ Try these commands in order (using the built-in sample files):
 
 - **`help`** — shows the short command list and keys.
 - **`apps`** — lists every app built into Cairn, what it does, and what it may use (`May: ...`). The list is long, and Cairn can't scroll back, so its first lines may be gone. They are in the list below.
-- **`status`** — shows running containers, what each is doing, memory used, processor time used, and free memory (`... of ... MB of memory is free.`).
+- **`status`** — shows running containers, what each is doing, memory used, processor time used, free memory (`... of ... MB of memory is free.`), and whether devices are kept away from memory that isn't theirs.
 - **`start NAME`** — runs an app in the background (example: `start busy`). It prints `busy is running in the background.` Apps that need the keyboard cannot run in the background.
 - **`stop NAME`** — stops a background app or a running service (example: `stop busy`, `stop notebook`). Stopping a service asks for confirmation first.
 - **`clear`** — clears the screen.

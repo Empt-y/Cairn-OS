@@ -112,14 +112,12 @@ const OURS: [u32; 2] = [
     0x0010_1B36, // QEMU's own NVMe drive
 ];
 pub fn find_disks() -> Vec<Device> {
-    let mut found = Vec::new();
-    for slot in 0..1u32 << 13 {
-        let first = Device((slot << 3) as u16);
-        if first.config(0) & 0xFFFF == 0xFFFF {
-            continue;
-        }
+    devices().filter(|d| OURS.contains(&d.config(0))).collect()
+}
+/// All devices that there are.
+pub(crate) fn devices() -> impl Iterator<Item = Device> {
+    (0..1u32 << 13).map(|slot| Device((slot << 3) as u16)).filter(|first| first.config(0) & 0xFFFF != 0xFFFF).flat_map(|first| {
         let functions = if first.config(12) >> 23 & 1 == 1 { 8 } else { 1 };
-        found.extend((0..functions).map(|f| Device(first.0 | f)).filter(|d| OURS.contains(&d.config(0))));
-    }
-    found
+        (0..functions).map(move |f| Device(first.0 | f)).filter(|d| d.config(0) & 0xFFFF != 0xFFFF)
+    })
 }

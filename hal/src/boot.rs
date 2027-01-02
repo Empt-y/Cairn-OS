@@ -1,6 +1,6 @@
 //! From the firmware to the kernel. The kernel is itself a UEFI program: it
 //! asks for what it needs, dismisses the firmware, and carries on alone.
-use crate::{cpu, devices, iommu, memory, pci, space::{KernelAccess, KernelMap}, Framebuffer, Global};
+use crate::{cpu, devices, iommu::{self, Held}, memory, space::{KernelAccess, KernelMap}, Framebuffer, Global};
 use core::{ffi::c_void, sync::atomic::{AtomicU64, Ordering::Relaxed}};
 
 /// What the kernel starts with.
@@ -166,6 +166,25 @@ struct Region { kind: u32, start: u64, end: u64, runtime: bool }
 /// The firmware's ACPI root pointer, and then the IOMMU that it led to.
 static TABLES: Global<u64> = Global::new(0);
 static IOMMU: Global<Option<iommu::Found>> = Global::new(None);
+/// Memory that devices of the firmware's still need, in order and with gaps between. Nobody else
+/// gets it. Empty places are at the end.
+static KEPT: Global<[(u64, u64); 64]> = Global::new([NOTHING; 64]);
+const NOTHING: (u64, u64) = (u64::MAX, u64::MAX);
+/// Put these in order and join those that touch. If there are too many, the last are left out.
+fn in_order(all: impl Iterator<Item = (u64, u64)>, to: &mut [(u64, u64); 64]) {
+    to.iter_mut().zip(all).for_each(|(to, r)| *to = r);
+    to.sort_unstable();
+    let mut last = 0;
+    for i in 1..to.len() {
+        let r = core::mem::replace(&mut to[i], NOTHING);
+        if r.0 <= to[last].1 && r != NOTHING {
+            to[last].1 = to[last].1.max(r.1);
+        } else if r != NOTHING {
+            last += 1;
+            to[last] = r;
+        }
+    }
+}
 /// Size and stride of the memory map in MAP.
 static LAYOUT: Global<(usize, usize)> = Global::new((0, 0));
 
@@ -185,6 +204,15 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     // Type 7 is memory nobody uses. Leave out the first megabyte, which old
     // hardware conventions still touch.
     let unused = regions.clone().filter(|r| r.kind == 7 && r.end > 1 << 20).map(|r| (r.start.max(1 << 20), r.end));
+    // SAFETY: the firmware's own pointer. Its tables stay mapped until `write_cr3` below.
+    let devices = unsafe { iommu::Description::open(TABLES.with(|t| *t) as *const c_void) };
+    let kept = KEPT.with(|k| {
+        // If the kernel itself lies there, the firmware is wrong, and the device doesn't get it.
+        let ours = |m: &(u64, u64)| regions.clone().any(|r| matches!(r.kind, 1 | 2) && r.start < m.1 && m.0 < r.end);
+        in_order(devices.iter().flat_map(|d| d.kept()).filter(|m| !ours(m)), k);
+        *k
+    });
+    let unused = unused.flat_map(|r| memory::without(r, &kept));
     // SAFETY: the firmware says so, and its own tables map all of it.
     unsafe { memory::init(unused) };
 
@@ -192,17 +220,17 @@ unsafe fn start(map: &[u8], stride: usize, apic: u64) -> ! {
     for r in regions.clone().filter(|r| r.runtime || matches!(r.kind, 1..=7 | 9 | 10)) {
         tables.add(r.start, r.end);
     }
-    for r in regions.filter(|r| r.kind == 5) {
+    for r in regions.clone().filter(|r| r.kind == 5) {
         tables.protect(r.start, r.end, KernelAccess::Read); // until `wake_firmware`
     }
     for s in screens() {
         tables.protect(s.base, s.end(), KernelAccess::Screen);
     }
     tables.protect(apic, apic + 4096, KernelAccess::Device);
-    // SAFETY: the firmware's own pointer; its tables are still mapped.
-    let iommu = unsafe { iommu::find(TABLES.with(|t| *t) as *const c_void) };
-    if let Some(found) = &iommu {
-        tables.protect(found.base, found.base + 4096, KernelAccess::Device);
+    // Devices only get what was set apart above.
+    let iommu = devices.and_then(|d| d.find(|start, end| kept.iter().any(|k| k.0 <= start && end <= k.1)));
+    for base in iommu.iter().flat_map(|found| found.registers()) {
+        tables.protect(base, base + 4096, KernelAccess::Device);
     }
     IOMMU.with(|i| *i = iommu);
     tables.protect(0, 4096, KernelAccess::None); // null pointers fault
@@ -245,20 +273,21 @@ pub(crate) fn wake_firmware() {
 }
 
 extern "sysv64" fn enter_kernel() -> ! {
-    // The IOMMU cuts off every device, and on a real PC that includes what the firmware still
-    // uses, perhaps the chip that shows the picture. So without a drive for us, leave it alone.
-    let found = IOMMU.with(|i| i.take()).filter(|_| !pci::find_disks().is_empty());
+    // From here on, no device can touch memory, but for what the firmware says it still needs. If
+    // it forgot the chip that shows the picture, that goes dark now, just after the last mark.
     // SAFETY: mapped as device memory above, and `take` makes it happen once.
-    let confined = found.is_some_and(|found| unsafe { iommu::init(found) });
+    let held = IOMMU.with(|i| i.take()).map_or(Held::None, |found| unsafe { iommu::init(found) });
+    mark(5, REACHED);
     // The firmware's own memory is unused now: we left its stack and tables. But it should have
     // stopped all of its devices, and not every firmware does. So while they can still reach
     // memory, use that only if there is little else.
-    if confined || memory::free_frames() < PLENTY {
+    if held == Held::All || memory::free_frames() < PLENTY {
         let (bytes, stride) = LAYOUT.with(|l| *l);
+        let kept = KEPT.with(|k| *k);
         MAP.with(|m| {
             let old = regions(&m.0[..bytes], stride).filter(|r| matches!(r.kind, 3 | 4) && !r.runtime && r.start >= 1 << 20);
             // SAFETY: UEFI 2.10, table 7.6: boot services memory is free after ExitBootServices.
-            unsafe { memory::reclaim(old.map(|r| (r.start, r.end))) }
+            unsafe { memory::reclaim(old.flat_map(|r| memory::without((r.start, r.end), &kept))) }
         });
     }
     kernel_main(Machine { screen: screen_for_last_words() })
